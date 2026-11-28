@@ -2,10 +2,10 @@ use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
   App, AppContext, Axis, Bounds, ClickEvent, Context, Div, DragMoveEvent, EventEmitter,
-  FocusHandle, Focusable, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
-  MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
-  StatefulInteractiveElement as _, Styled, Task, TextStyle, UniformListScrollHandle, Window, div,
-  prelude::FluentBuilder, px, rems, uniform_list,
+  FocusHandle, Focusable, InteractiveElement, IntoElement, IsZero as _, ListSizingBehavior,
+  MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy,
+  SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task, TextStyle,
+  UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, rems, uniform_list,
 };
 
 use super::*;
@@ -1153,6 +1153,30 @@ where
     self.set_selected_col(selected_col, cx);
   }
 
+  /// Forwards horizontal wheel input over the rows area to the column offset.
+  ///
+  /// Rows apply the horizontal offset themselves (each one is translated by
+  /// `horizontal_scroll_handle.offset().x`), so the rows area is not a GPUI
+  /// overflow container and GPUI cannot drive it the way it drives the header.
+  /// The vertical wheel stays with the row list underneath, which is why only
+  /// the horizontal component is taken here.
+  fn on_body_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    let delta = event.delta.pixel_delta(window.line_height());
+    if delta.x.is_zero() {
+      return;
+    }
+
+    let max_offset = self.horizontal_scroll_handle.max_offset().x;
+    let mut offset = self.horizontal_scroll_handle.offset();
+    offset.x = (offset.x + delta.x).clamp(-max_offset, px(0.));
+    if offset == self.horizontal_scroll_handle.offset() {
+      return;
+    }
+
+    self.horizontal_scroll_handle.set_offset(offset);
+    cx.notify();
+  }
+
   /// Scroll table when mouse position is near the edge of the table bounds.
   fn scroll_table_by_col_resizing(&mut self, mouse_position: Point<Pixels>, col_group: &ColGroup) {
     // Do nothing if pos out of the table bounds right for avoid scroll to the
@@ -2037,68 +2061,75 @@ where
           this.children(empty_view)
         } else {
           this.child(
-            uniform_list(
-              "table-uniform-list",
-              render_rows_count,
-              cx.processor(move |table, visible_range: Range<usize>, window, cx| {
-                let col_sizes = table.scrolled_col_sizes(left_columns_count);
+            div()
+              .id("table-body")
+              .flex_grow(1.)
+              .size_full()
+              .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                this.on_body_scroll(event, window, cx)
+              }))
+              .child(
+                uniform_list(
+                  "table-uniform-list",
+                  render_rows_count,
+                  cx.processor(move |table, visible_range: Range<usize>, window, cx| {
+                    let col_sizes = table.scrolled_col_sizes(left_columns_count);
 
-                table.load_more_if_need(rows_count, visible_range.end, window, cx);
-                table.update_visible_range_if_need(
-                  visible_range.clone(),
-                  Axis::Vertical,
-                  window,
-                  cx,
-                );
+                    table.load_more_if_need(rows_count, visible_range.end, window, cx);
+                    table.update_visible_range_if_need(
+                      visible_range.clone(),
+                      Axis::Vertical,
+                      window,
+                      cx,
+                    );
 
-                // Clamp the scroll position only when the data has shrunk:
-                // the uniform list row count includes stripe/gap padding
-                // rows, so `visible_range.end > rows_count` is the common
-                // case and must not re-trigger scrolling every frame.
-                let data_shrunk = rows_count < table.last_rows_count;
-                table.last_rows_count = rows_count;
-                if data_shrunk && visible_range.end > rows_count {
-                  table.scroll_to_row(
-                    std::cmp::min(visible_range.start, rows_count.saturating_sub(1)),
-                    cx,
-                  );
-                }
-
-                let mut items =
-                  Vec::with_capacity(visible_range.end.saturating_sub(visible_range.start));
-
-                visible_range.for_each(|row_ix| {
-                  // Render bottom gap placeholder
-                  if row_ix >= rows_count + extra_rows_count {
-                    if let Some(gap) = bottom_gap {
-                      items.push(div().h(gap).into_any_element());
-                    }
-                    return;
-                  }
-
-                  items.push(
-                    table
-                      .render_table_row(
-                        row_ix,
-                        rows_count,
-                        left_columns_count,
-                        col_sizes.clone(),
-                        columns_count,
-                        window,
+                    // Clamp the scroll position only when the data has shrunk:
+                    // the uniform list row count includes stripe/gap padding
+                    // rows, so `visible_range.end > rows_count` is the common
+                    // case and must not re-trigger scrolling every frame.
+                    let data_shrunk = rows_count < table.last_rows_count;
+                    table.last_rows_count = rows_count;
+                    if data_shrunk && visible_range.end > rows_count {
+                      table.scroll_to_row(
+                        std::cmp::min(visible_range.start, rows_count.saturating_sub(1)),
                         cx,
-                      )
-                      .into_any_element(),
-                  );
-                });
+                      );
+                    }
 
-                items
-              }),
-            )
-            .flex_grow(1.)
-            .size_full()
-            .with_sizing_behavior(ListSizingBehavior::Auto)
-            .track_scroll(&self.vertical_scroll_handle.clone())
-            .into_any_element(),
+                    let mut items =
+                      Vec::with_capacity(visible_range.end.saturating_sub(visible_range.start));
+
+                    visible_range.for_each(|row_ix| {
+                      // Render bottom gap placeholder
+                      if row_ix >= rows_count + extra_rows_count {
+                        if let Some(gap) = bottom_gap {
+                          items.push(div().h(gap).into_any_element());
+                        }
+                        return;
+                      }
+
+                      items.push(
+                        table
+                          .render_table_row(
+                            row_ix,
+                            rows_count,
+                            left_columns_count,
+                            col_sizes.clone(),
+                            columns_count,
+                            window,
+                            cx,
+                          )
+                          .into_any_element(),
+                      );
+                    });
+
+                    items
+                  }),
+                )
+                .size_full()
+                .with_sizing_behavior(ListSizingBehavior::Auto)
+                .track_scroll(&self.vertical_scroll_handle.clone()),
+              ),
           )
         }
       })
@@ -2194,5 +2225,119 @@ where
             ),
         )
       })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui::{
+    App, Context, Entity, IntoElement, Modifiers, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    ScrollSource, TestAppContext, TouchPhase, VisualTestContext, Window, div, point, px,
+  };
+
+  use super::*;
+  use crate::{ScrollbarHandle as _, Table};
+
+  /// Three columns of 200px in a 320px viewport, and more rows than fit in the
+  /// 240px table: both axes always have an extent to scroll.
+  struct WideDelegate;
+
+  impl TableDelegate for WideDelegate {
+    fn columns_count(&self, _: &App) -> usize {
+      3
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+      200
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+      Column::new(format!("col-{col_ix}"), format!("Column {col_ix}")).width(px(200.))
+    }
+
+    fn render_td(
+      &mut self, row_ix: usize, col_ix: usize, _: &mut Window, _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+      div().child(format!("{row_ix}:{col_ix}"))
+    }
+  }
+
+  struct Probe {
+    table: Entity<TableState<WideDelegate>>,
+  }
+
+  impl Render for Probe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().w(px(320.)).h(px(240.)).child(Table::new(&self.table))
+    }
+  }
+
+  /// Renders the probe and hands back the table state.
+  fn open_table(
+    cx: &mut TestAppContext,
+  ) -> (Entity<TableState<WideDelegate>>, &mut VisualTestContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| Probe {
+      table: cx.new(|cx| TableState::new(WideDelegate, window, cx)),
+    });
+    cx.run_until_parked();
+
+    let table = cx.update(|_, cx| probe.read(cx).table.clone());
+    (table, cx)
+  }
+
+  fn scroll(cx: &mut VisualTestContext, position: Point<Pixels>, delta: Point<Pixels>) {
+    // The probe is the root view, so the table starts at the origin: y = 8 is
+    // the header row, y = 120 is inside the rows area.
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_event(ScrollEvent {
+      position,
+      delta: ScrollDelta::Pixels(delta),
+      modifiers: Modifiers::none(),
+      touch_phase: TouchPhase::Moved,
+      source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+  }
+
+  #[gpui::test]
+  fn horizontal_wheel_over_the_rows_scrolls_the_columns(cx: &mut TestAppContext) {
+    let (table, cx) = open_table(cx);
+
+    scroll(cx, point(px(60.), px(120.)), point(px(-64.), px(0.)));
+
+    let offset = cx.update(|_, cx| table.read(cx).horizontal_scroll_handle.offset().x);
+    assert_eq!(
+      offset,
+      px(-64.),
+      "a horizontal wheel over the rows should move the columns once"
+    );
+  }
+
+  #[gpui::test]
+  fn horizontal_wheel_over_the_header_scrolls_once(cx: &mut TestAppContext) {
+    let (table, cx) = open_table(cx);
+
+    scroll(cx, point(px(60.), px(8.)), point(px(-64.), px(0.)));
+
+    let offset = cx.update(|_, cx| table.read(cx).horizontal_scroll_handle.offset().x);
+    assert_eq!(
+      offset,
+      px(-64.),
+      "the header is a scroll container of its own; the rows forwarder must not double it"
+    );
+  }
+
+  #[gpui::test]
+  fn vertical_wheel_over_the_rows_still_scrolls_the_rows(cx: &mut TestAppContext) {
+    let (table, cx) = open_table(cx);
+
+    scroll(cx, point(px(60.), px(120.)), point(px(0.), px(-64.)));
+
+    let offset = cx.update(|_, cx| table.read(cx).vertical_scroll_handle.offset().y);
+    assert!(
+      offset < px(0.),
+      "the rows forwarder only owns the horizontal axis, offset was {offset:?}"
+    );
   }
 }
