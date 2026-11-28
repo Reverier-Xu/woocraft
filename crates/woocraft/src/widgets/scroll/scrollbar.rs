@@ -259,6 +259,33 @@ impl ScrollbarAxis {
   }
 }
 
+/// A themed scrollbar drawn on top of an existing scroll region.
+///
+/// This is the drawing half of the scroll story; [`Scroll`](crate::Scroll) is
+/// the container half and uses this element internally. Reach for `Scrollbar`
+/// directly when something else produces the region — a virtual list, a table
+/// with a fixed header, a viewport that paints its own content — so it still
+/// gets the same thumb, hover and drag behaviour.
+///
+/// The element positions itself: it fills the padding box of the nearest
+/// positioned ancestor, so it is added as a **sibling** of the scroll
+/// container inside a `relative` box. It must not be nested inside the scroll
+/// container itself, where GPUI would offset it by the scroll offset (see
+/// [`Scroll`](crate::Scroll), which encapsulates that structure).
+///
+/// ```rust,ignore
+/// div()
+///   .relative()
+///   .child(div().size_full().overflow_y_scroll().track_scroll(&handle).child(content))
+///   .child(Scrollbar::vertical(&handle))
+/// ```
+///
+/// A region that applies the offset itself — a virtualised body, a
+/// custom-painted viewport — is not a GPUI overflow container, so GPUI will
+/// not scroll it on wheel input. Attach
+/// [`on_scroll`](gpui::InteractiveElement::on_scroll) to that region and move
+/// the handle yourself; see `TableState::on_body_scroll` for an example that
+/// takes only the axis it owns.
 pub struct Scrollbar {
   pub(crate) id: ElementId,
   axis: ScrollbarAxis,
@@ -435,6 +462,11 @@ impl Element for Scrollbar {
       flex_shrink: 1.0,
       ..Default::default()
     };
+    // Pin to the padding box of the nearest positioned ancestor so the element
+    // can be added as a direct child of the scroll region's box: no wrapper is
+    // needed to give it its bounds.
+    style.inset.top = px(0.).into();
+    style.inset.left = px(0.).into();
     style.size.width = relative(1.).into();
     style.size.height = relative(1.).into();
 

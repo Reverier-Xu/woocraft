@@ -8,7 +8,7 @@ use gpui::{
 
 use super::player::{Player, PlaylistEntry};
 use crate::{
-  ActiveTheme as _, Icon, IconName, Label, ScrollableElement, Sizable, Size, StyleSized, StyledExt,
+  ActiveTheme as _, Icon, IconName, Label, Scroll, Sizable, Size, StyleSized, StyledExt,
   TableThemeExt, Theme, h_flex, v_flex,
 };
 
@@ -67,13 +67,13 @@ impl RenderOnce for PlayerPlaylist {
         .map(|entry| playlist_row(entry, &player, player_id, size, &theme)),
     );
 
-    v_flex()
+    Scroll::vertical()
       .id(self.id)
       .w_full()
       .min_h_0()
       .flex_1()
       .refine_style(&self.style)
-      .child(rows.overflow_y_scrollbar())
+      .child(rows)
   }
 }
 

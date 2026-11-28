@@ -11,7 +11,7 @@ use gpui::{
 use super::*;
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, ElementExt, Icon, IconName, MenuExt as _, PopupMenu,
-  ScrollableMask, Scrollbar, Selectable, Sizable, StyleSized as _, StyledExt, TableThemeExt,
+  Scrollbar, Selectable, Sizable, StyleSized as _, StyledExt, TableThemeExt,
   VirtualListScrollHandle,
   actions::{
     Cancel, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp,
@@ -2168,10 +2168,6 @@ where
       .when(!loading, |this| {
         this
           .child(inner_table)
-          .child(ScrollableMask::new(
-            Axis::Horizontal,
-            &self.horizontal_scroll_handle,
-          ))
           .when(has_right_click_target, |this| {
             this.on_mouse_down_out(cx.listener(|this, e, window, cx| {
               this.on_row_right_click(e, None, window, cx);

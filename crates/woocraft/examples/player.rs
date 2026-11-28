@@ -91,10 +91,10 @@ use gpui::{
 use woocraft::{
   ActiveTheme as _, Button, ButtonVariants as _, Disableable, Divider, Icon, IconLabel, IconName,
   Input, InputEvent, InputState, Player, PlayerEvent, PlayerOptions, PlayerPlaylist,
-  PlayerTrackMenu, PlayerTransport, PlayerView, PopupMenuItem, Presence, PropertyValue,
-  ScrollableElement, ScrollbarShow, SeekPreview, Sizable, Size, Slider, SliderEvent, SliderOrigin,
-  SliderState, StyleSized, Switch, Theme, ThemeMode, TitleBar, Tooltip, Track, TrackKind,
-  Transition, TransportControl, VideoTransport, h_flex, init, translate, v_flex, window_border,
+  PlayerTrackMenu, PlayerTransport, PlayerView, PopupMenuItem, Presence, PropertyValue, Scroll,
+  ScrollbarShow, SeekPreview, Sizable, Size, Slider, SliderEvent, SliderOrigin, SliderState,
+  StyleSized, Switch, Theme, ThemeMode, TitleBar, Tooltip, Track, TrackKind, Transition,
+  TransportControl, VideoTransport, h_flex, init, translate, v_flex, window_border,
 };
 
 /// The decoder menu entries, as mpv `hwdec` values: the four generic modes
@@ -976,51 +976,50 @@ impl PlayerApp {
   /// The control panel: one group per area of the `Player` API.
   ///
   /// The chrome (surface, border, radius, shadow) and the padding sit on an
-  /// outer box that owns the column height; the scrolling content is a
-  /// separate `Scrollable` whose own styles — applied *after*
-  /// `overflow_y_scrollbar()` wraps it — are what give the scroll area a
-  /// bounded height. Sizing the inner `v_flex` instead leaves the wrapper
-  /// auto-height and the panel cannot scroll.
+  /// outer box that owns the column height. Inside it, [`Scroll`] is the scroll
+  /// region: it is a single box, so the sizing styles on it (`h_full`,
+  /// `min_h_0`, `w_full`) bound the viewport, and the content column is its
+  /// child.
   ///
   /// The box fills whatever the overlay lays out (it set the width); it draws
   /// itself like a popover because that is what it is: a layer above the
   /// picture, not a docked column.
   fn control_panel(&self, size: Size, theme: &Theme, cx: &Context<Self>) -> AnyElement {
-    let content = v_flex()
+    let content = Scroll::vertical()
       .id("control-panel-scroll")
-      .w_full()
-      .container_gap_y(size)
-      .child(self.playback_group(size, theme, cx))
-      .child(Divider::horizontal())
-      .child(self.audio_group(size, theme, cx))
-      .child(Divider::horizontal())
-      .child(self.subtitle_group(size, theme, cx))
-      .child(Divider::horizontal())
-      .child(self.video_group(size, theme, cx))
-      .child(Divider::horizontal())
-      .child(
-        v_flex()
-          .w_full()
-          .container_gap_y(size)
-          .child(sub_header(t("media.tracks"), size, theme))
-          .child(PlayerTrackMenu::new(&self.player).with_size(size)),
-      )
-      .child(Divider::horizontal())
-      .child(
-        v_flex()
-          .w_full()
-          .container_gap_y(size)
-          .child(sub_header(t("media.playlist"), size, theme))
-          .child(PlayerPlaylist::new(&self.player).with_size(size)),
-      )
-      .child(Divider::horizontal())
-      .child(self.info_group(size, theme, cx))
-      .overflow_y_scrollbar()
-      // `Scrollable` renders its own wrapper and applies these to it, which is
-      // what bounds the scroll area inside the row.
       .h_full()
       .min_h_0()
-      .w_full();
+      .w_full()
+      .child(
+        v_flex()
+          .w_full()
+          .container_gap_y(size)
+          .child(self.playback_group(size, theme, cx))
+          .child(Divider::horizontal())
+          .child(self.audio_group(size, theme, cx))
+          .child(Divider::horizontal())
+          .child(self.subtitle_group(size, theme, cx))
+          .child(Divider::horizontal())
+          .child(self.video_group(size, theme, cx))
+          .child(Divider::horizontal())
+          .child(
+            v_flex()
+              .w_full()
+              .container_gap_y(size)
+              .child(sub_header(t("media.tracks"), size, theme))
+              .child(PlayerTrackMenu::new(&self.player).with_size(size)),
+          )
+          .child(Divider::horizontal())
+          .child(
+            v_flex()
+              .w_full()
+              .container_gap_y(size)
+              .child(sub_header(t("media.playlist"), size, theme))
+              .child(PlayerPlaylist::new(&self.player).with_size(size)),
+          )
+          .child(Divider::horizontal())
+          .child(self.info_group(size, theme, cx)),
+      );
 
     div()
       .w_full()

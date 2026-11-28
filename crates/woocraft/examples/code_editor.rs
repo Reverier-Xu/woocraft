@@ -11,7 +11,7 @@ use woocraft::{
   h_flex, init, tree, v_flex, window_border,
 };
 #[cfg(debug_assertions)]
-use woocraft::{ScrollableElement, StyledExt};
+use woocraft::{Scroll, StyledExt};
 
 // ---------------------------------------------------------------------------
 // Actions
@@ -272,9 +272,8 @@ fn setup_inspector_renderer(cx: &mut App) {
       )
       .child(div().min_w_0().truncate().text_xs().child(active_element))
       .child(
-        div()
+        Scroll::vertical()
           .min_w_0()
-          .overflow_y_scrollbar()
           .flex_1()
           .min_h_0()
           .child(state_view),

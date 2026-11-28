@@ -885,11 +885,11 @@ pub(super) fn highlighted_runs(
 /// wrap it in a scroll container to make long documents scrollable.
 ///
 /// ```rust,ignore
-/// use woocraft::Markdown;
+/// use woocraft::{Markdown, Scroll};
 ///
-/// div().p_6().overflow_y_scrollbar().child(
-///   Markdown::new("# Title\n\nParagraph with a [link](https://example.com)."),
-/// );
+/// Scroll::vertical().flex_1().child(Markdown::new(
+///   "# Title\n\nParagraph with a [link](https://example.com).",
+/// ));
 /// ```
 /// Text selection inside one rendered markdown document.
 ///

@@ -1329,17 +1329,9 @@ impl Render for PopupMenu {
       .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
       .child(
         div().relative().child(items).child(
-          div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .child(
-              Scrollbar::new(&self.scroll_handle)
-                .id("popup-menu-scrollbar")
-                .axis(ScrollbarAxis::Vertical),
-            ),
+          Scrollbar::new(&self.scroll_handle)
+            .id("popup-menu-scrollbar")
+            .axis(ScrollbarAxis::Vertical),
         ),
       )
       .on_prepaint(move |bounds, _, cx| {

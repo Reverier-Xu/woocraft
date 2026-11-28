@@ -11,9 +11,9 @@ use woocraft::{
   IconLabel, IndexPath, Input, InputState, Kbd, Label, Link, List, ListDelegate, ListItem,
   ListState, Matcher, Notification, NotificationCenter, NotificationPlacement, NotificationState,
   NotificationType, NumberInput, OtpInput, OtpState, Pagination, Popover, PopupMenuItem, Progress,
-  ProgressCircle, Radio, RadioGroup, RadioOption, ScrollableElement, Selectable, Sizable, Slider,
-  SliderState, Spinner, StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup,
-  h_flex, init, v_flex, window_border,
+  ProgressCircle, Radio, RadioGroup, RadioOption, Scroll, Selectable, Sizable, Slider, SliderState,
+  Spinner, StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup, h_flex, init,
+  v_flex, window_border,
 };
 
 #[derive(Clone)]
@@ -558,20 +558,19 @@ impl Render for ControlsWindow {
           .min_h_0()
           .child(self.render_title_bar())
           .child(
-            v_flex()
-              .p_6()
-              .gap_4()
-              .overflow_y_scrollbar()
-              .flex_1()
-              .min_h_0()
-              .child(self.render_overview(cx))
-              .child(self.render_inputs(cx))
-              .child(Divider::horizontal_dashed().label("newly added capabilities"))
-              .child(self.render_avatars())
-              .child(self.render_buttons(cx))
-              .child(Divider::horizontal_dashed().label("time components"))
-              .child(self.render_time_components(cx))
-              .child(self.render_summary(cx)),
+            Scroll::vertical().flex_1().min_h_0().child(
+              v_flex()
+                .p_6()
+                .gap_4()
+                .child(self.render_overview(cx))
+                .child(self.render_inputs(cx))
+                .child(Divider::horizontal_dashed().label("newly added capabilities"))
+                .child(self.render_avatars())
+                .child(self.render_buttons(cx))
+                .child(Divider::horizontal_dashed().label("time components"))
+                .child(self.render_time_components(cx))
+                .child(self.render_summary(cx)),
+            ),
           ),
       )
       .child(
@@ -748,8 +747,7 @@ impl ControlsWindow {
         .gap_2()
         .child(div().text_sm().child("Scroll System"))
         .child(
-          div()
-            .overflow_y_scrollbar()
+          Scroll::vertical()
             .h(px(140.))
             .w(px(360.))
             .border_1()

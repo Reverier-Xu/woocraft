@@ -5,8 +5,8 @@ use gpui::{
   Styled, Window, WindowBounds, WindowOptions, div, px,
 };
 use woocraft::{
-  ActiveTheme, Button, Markdown, ParsedMarkdown, ScrollableElement as _, Selectable, Theme,
-  ThemeMode, TitleBar, h_flex, init, v_flex, window_border,
+  ActiveTheme, Button, Markdown, ParsedMarkdown, Scroll, Selectable, Theme, ThemeMode, TitleBar,
+  h_flex, init, v_flex, window_border,
 };
 
 const SAMPLE: &str = r##"# Woocraft Markdown
@@ -181,13 +181,8 @@ impl Render for MarkdownWindow {
             ),
         )
         .child(
-          v_flex()
-            .p_6()
-            .gap_4()
-            .overflow_y_scrollbar()
-            .flex_1()
-            .min_h_0()
-            .child(
+          Scroll::vertical().flex_1().min_h_0().child(
+            v_flex().p_6().gap_4().child(
               Markdown::from_shared(self.parsed.clone())
                 .on_link_click(move |url, _window, cx| {
                   *last_link.borrow_mut() = Some(url.to_string());
@@ -205,6 +200,7 @@ impl Render for MarkdownWindow {
                   menu.separator().item(woocraft::PopupMenuItem::new(label))
                 }),
             ),
+          ),
         ),
     )
   }

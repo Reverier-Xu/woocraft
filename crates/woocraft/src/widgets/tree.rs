@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::{
-  ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, ScrollableElement,
+  ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, Scrollbar,
   Selectable, Size, StyleSized, StyledExt, TreeEntry, TreeItem, TreeModel,
   actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
   h_flex,
@@ -782,7 +782,7 @@ impl RenderOnce for Tree {
       .size_full()
       .child(self.state)
       .refine_style(&self.style)
-      .vertical_scrollbar(&scroll_handle)
+      .child(Scrollbar::vertical(&scroll_handle))
       .menu(move |menu, window, cx| {
         let state = tree_view.read(cx);
         let builder = state.context_menu_builder.clone();

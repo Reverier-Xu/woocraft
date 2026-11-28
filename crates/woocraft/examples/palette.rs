@@ -10,8 +10,8 @@ use gpui::{
   px, size, white,
 };
 use woocraft::{
-  ActiveTheme, Button, ScrollableElement as _, Selectable, Sizable, StyledExt, SyntaxTokenHues,
-  Theme, ThemeMode, TitleBar, h_flex, v_flex, window_border,
+  ActiveTheme, Button, Scroll, Selectable, Sizable, StyledExt, SyntaxTokenHues, Theme, ThemeMode,
+  TitleBar, h_flex, v_flex, window_border,
 };
 use woocraft_colors::{Hct, Tone};
 
@@ -450,65 +450,64 @@ impl Render for PaletteWindow {
             .zoom_button(true),
         )
         .child(
-          v_flex()
-            .p_6()
-            .gap_6()
-            .overflow_y_scrollbar()
-            .flex_1()
-            .min_h_0()
-            .child(
-              h_flex()
-                .items_center()
-                .justify_between()
-                .child(div().text_xl().font_semibold().child("Theme Palette"))
-                .child(
-                  h_flex()
-                    .gap_2()
-                    .child(
-                      Button::new("theme-light")
-                        .label("Light")
-                        .selected(!is_dark)
-                        .small()
-                        .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-                    )
-                    .child(
-                      Button::new("theme-dark")
-                        .label("Dark")
-                        .selected(is_dark)
-                        .small()
-                        .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
-                    ),
-                ),
-            )
-            .child(
-              div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                  "tokens: primary={}° accent={}° secondary={}° chroma={} \
+          Scroll::vertical().flex_1().min_h_0().child(
+            v_flex()
+              .p_6()
+              .gap_6()
+              .child(
+                h_flex()
+                  .items_center()
+                  .justify_between()
+                  .child(div().text_xl().font_semibold().child("Theme Palette"))
+                  .child(
+                    h_flex()
+                      .gap_2()
+                      .child(
+                        Button::new("theme-light")
+                          .label("Light")
+                          .selected(!is_dark)
+                          .small()
+                          .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
+                      )
+                      .child(
+                        Button::new("theme-dark")
+                          .label("Dark")
+                          .selected(is_dark)
+                          .small()
+                          .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
+                      ),
+                  ),
+              )
+              .child(
+                div()
+                  .text_xs()
+                  .text_color(cx.theme().muted_foreground)
+                  .child(format!(
+                    "tokens: primary={}° accent={}° secondary={}° chroma={} \
                    fill tone(l/d)={}/{} bg tone(l/d)={}/{} surface chroma={} \
                    | hues: error={}° warning={}° success={}° info={}°",
-                  tokens.primary,
-                  tokens.accent,
-                  tokens.secondary,
-                  tokens.chroma,
-                  tokens.light_fill_tone,
-                  tokens.dark_fill_tone,
-                  tokens.light_bg_tone,
-                  tokens.dark_bg_tone,
-                  tokens.surface_chroma,
-                  tokens.error,
-                  tokens.warning,
-                  tokens.success,
-                  tokens.info,
-                )),
-            )
-            .child(hue_bar(&tokens, tokens.fill_tone(is_dark), cx))
-            .children(
-              sections
-                .into_iter()
-                .map(|(title, colors)| section(title, colors, cx)),
-            ),
+                    tokens.primary,
+                    tokens.accent,
+                    tokens.secondary,
+                    tokens.chroma,
+                    tokens.light_fill_tone,
+                    tokens.dark_fill_tone,
+                    tokens.light_bg_tone,
+                    tokens.dark_bg_tone,
+                    tokens.surface_chroma,
+                    tokens.error,
+                    tokens.warning,
+                    tokens.success,
+                    tokens.info,
+                  )),
+              )
+              .child(hue_bar(&tokens, tokens.fill_tone(is_dark), cx))
+              .children(
+                sections
+                  .into_iter()
+                  .map(|(title, colors)| section(title, colors, cx)),
+              ),
+          ),
         ),
     )
   }

@@ -3,9 +3,8 @@ use gpui::{
   Styled, Window, WindowBounds, WindowOptions, div, px,
 };
 use woocraft::{
-  ActiveTheme, Button, ButtonVariants as _, Disableable, Icon, IconName, ScrollableElement as _,
-  Selectable, Sizable as _, StyledExt, Theme, ThemeMode, TitleBar, h_flex, init, v_flex,
-  window_border,
+  ActiveTheme, Button, ButtonVariants as _, Disableable, Icon, IconName, Scroll, Selectable,
+  Sizable as _, StyledExt, Theme, ThemeMode, TitleBar, h_flex, init, v_flex, window_border,
 };
 
 #[derive(Default)]
@@ -35,118 +34,117 @@ impl Render for ButtonWindow {
             .zoom_button(true),
         )
         .child(
-          v_flex()
-            .p_6()
-            .gap_4()
-            .overflow_y_scrollbar()
-            .flex_1()
-            .min_h_0()
-            .child(
-              div()
-                .text_xl()
-                .font_semibold()
-                .child("Woocraft Button Preview"),
-            )
-            .child(div().child("Theme"))
-            .child(
-              h_flex()
-                .gap_3()
-                .child(
-                  Button::new("btn-theme-light")
-                    .label("Light")
-                    .selected(!is_dark)
-                    .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-                )
-                .child(
-                  Button::new("btn-theme-dark")
-                    .label("Dark")
-                    .selected(is_dark)
-                    .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
-                ),
-            )
-            .child(
-              div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("Last click count: {}", self.clicks)),
-            )
-            .child(div().text_sm().child("Variants"))
-            .child(
-              h_flex()
-                .gap_3()
-                .child(Button::new("btn-default").label("Default").default())
-                .child(Button::new("btn-down").label("Down").default())
-                .child(Button::new("btn-link").label("Link").link())
-                .child(Button::new("btn-flat").label("Flat").flat())
-                .child(
-                  Button::new("btn-primary")
-                    .label("Primary")
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                      this.clicks += 1;
-                      cx.notify();
-                    })),
-                )
-                .child(Button::new("btn-success").label("Success").success())
-                .child(Button::new("btn-warning").label("Warning").warning())
-                .child(Button::new("btn-danger").label("Danger").danger())
-                .child(
-                  Button::new("btn-disabled")
-                    .label("Disabled")
-                    .primary()
-                    .disabled(true),
-                ),
-            )
-            .child(div().text_sm().child("Sizes"))
-            .child(
-              h_flex()
-                .items_end()
-                .gap_3()
-                .child(Button::new("btn-sm").label("Small").small())
-                .child(Button::new("btn-md").label("Medium"))
-                .child(Button::new("btn-lg").label("Large").large()),
-            )
-            .child(div().text_sm().child("States"))
-            .child(
-              h_flex()
-                .gap_3()
-                .child(
-                  Button::new("btn-outline")
-                    .label("Outline")
-                    .default()
-                    .outline(true),
-                )
-                .child(
-                  Button::new("btn-selected")
-                    .label("Selected")
-                    .default()
-                    .selected(true),
-                )
-                .child(
-                  Button::new("btn-loading")
-                    .label("Loading")
-                    .primary()
-                    .loading(true),
-                )
-                .child(
-                  Button::new("btn-loading-custom")
-                    .label("Loading Custom")
-                    .default()
-                    .loading(true)
-                    .icon(Icon::new(IconName::Search)),
-                ),
-            )
-            .child(div().text_sm().child("Icon"))
-            .child(
-              h_flex()
-                .gap_3()
-                .child(Button::new("btn-icon").icon(Icon::new(IconName::Settings)))
-                .child(
-                  Button::new("btn-label-icon")
-                    .icon(Icon::new(IconName::SpinnerIos))
-                    .label("Search"),
-                ),
-            ),
+          Scroll::vertical().flex_1().min_h_0().child(
+            v_flex()
+              .p_6()
+              .gap_4()
+              .child(
+                div()
+                  .text_xl()
+                  .font_semibold()
+                  .child("Woocraft Button Preview"),
+              )
+              .child(div().child("Theme"))
+              .child(
+                h_flex()
+                  .gap_3()
+                  .child(
+                    Button::new("btn-theme-light")
+                      .label("Light")
+                      .selected(!is_dark)
+                      .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
+                  )
+                  .child(
+                    Button::new("btn-theme-dark")
+                      .label("Dark")
+                      .selected(is_dark)
+                      .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
+                  ),
+              )
+              .child(
+                div()
+                  .text_sm()
+                  .text_color(cx.theme().muted_foreground)
+                  .child(format!("Last click count: {}", self.clicks)),
+              )
+              .child(div().text_sm().child("Variants"))
+              .child(
+                h_flex()
+                  .gap_3()
+                  .child(Button::new("btn-default").label("Default").default())
+                  .child(Button::new("btn-down").label("Down").default())
+                  .child(Button::new("btn-link").label("Link").link())
+                  .child(Button::new("btn-flat").label("Flat").flat())
+                  .child(
+                    Button::new("btn-primary")
+                      .label("Primary")
+                      .primary()
+                      .on_click(cx.listener(|this, _, _, cx| {
+                        this.clicks += 1;
+                        cx.notify();
+                      })),
+                  )
+                  .child(Button::new("btn-success").label("Success").success())
+                  .child(Button::new("btn-warning").label("Warning").warning())
+                  .child(Button::new("btn-danger").label("Danger").danger())
+                  .child(
+                    Button::new("btn-disabled")
+                      .label("Disabled")
+                      .primary()
+                      .disabled(true),
+                  ),
+              )
+              .child(div().text_sm().child("Sizes"))
+              .child(
+                h_flex()
+                  .items_end()
+                  .gap_3()
+                  .child(Button::new("btn-sm").label("Small").small())
+                  .child(Button::new("btn-md").label("Medium"))
+                  .child(Button::new("btn-lg").label("Large").large()),
+              )
+              .child(div().text_sm().child("States"))
+              .child(
+                h_flex()
+                  .gap_3()
+                  .child(
+                    Button::new("btn-outline")
+                      .label("Outline")
+                      .default()
+                      .outline(true),
+                  )
+                  .child(
+                    Button::new("btn-selected")
+                      .label("Selected")
+                      .default()
+                      .selected(true),
+                  )
+                  .child(
+                    Button::new("btn-loading")
+                      .label("Loading")
+                      .primary()
+                      .loading(true),
+                  )
+                  .child(
+                    Button::new("btn-loading-custom")
+                      .label("Loading Custom")
+                      .default()
+                      .loading(true)
+                      .icon(Icon::new(IconName::Search)),
+                  ),
+              )
+              .child(div().text_sm().child("Icon"))
+              .child(
+                h_flex()
+                  .gap_3()
+                  .child(Button::new("btn-icon").icon(Icon::new(IconName::Settings)))
+                  .child(
+                    Button::new("btn-label-icon")
+                      .icon(Icon::new(IconName::SpinnerIos))
+                      .label("Search"),
+                  ),
+              ),
+          ),
         ),
     )
   }
