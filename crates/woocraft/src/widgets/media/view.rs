@@ -363,14 +363,6 @@ struct VideoStageState {
   attached_bounds: Option<(Bounds<Pixels>, f32)>,
 }
 
-impl IntoElement for VideoStage {
-  type Element = Self;
-
-  fn into_element(self) -> Self::Element {
-    self
-  }
-}
-
 impl Element for VideoStage {
   type RequestLayoutState = Style;
   type PrepaintState = ();

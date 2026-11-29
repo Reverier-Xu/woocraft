@@ -144,9 +144,15 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-  use ashpd::desktop::settings::{ReducedMotion, Settings};
   use futures::StreamExt as _;
   use gpui::App;
+  use zbus::{Connection, OwnedVariant, Proxy};
+
+  const PORTAL_SERVICE: &str = "org.freedesktop.portal.Desktop";
+  const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+  const PORTAL_INTERFACE: &str = "org.freedesktop.portal.Settings";
+  const APPEARANCE_NAMESPACE: &str = "org.freedesktop.appearance";
+  const REDUCED_MOTION_KEY: &str = "reduced-motion";
 
   /// The portal answers asynchronously; [`follow`] applies the first reading.
   pub(super) fn read() -> Option<bool> {
@@ -155,20 +161,52 @@ mod platform {
 
   pub(super) fn follow(cx: &mut App) {
     cx.spawn(async move |cx| {
-      let settings = Settings::new().await.ok()?;
-      let current = settings.reduced_motion().await.ok()?;
-      cx.update(|cx| super::apply_preference(Some(reduces(current)), cx));
-      let mut changes = settings.receive_reduced_motion_changed().await.ok()?;
-      while let Some(preference) = changes.next().await {
-        cx.update(|cx| super::apply_preference(Some(reduces(preference)), cx));
+      let settings = portal().await?;
+      if let Some(current) = read_reduced_motion(&settings).await {
+        cx.update(|cx| super::apply_preference(Some(current), cx));
+      }
+
+      let mut changes = settings.receive_signal("SettingChanged").await.ok()?;
+      while let Some(message) = changes.next().await {
+        let Ok((namespace, key, value)) = message
+          .body()
+          .deserialize::<(String, String, OwnedVariant)>()
+        else {
+          continue;
+        };
+        if namespace != APPEARANCE_NAMESPACE || key != REDUCED_MOTION_KEY {
+          continue;
+        }
+        if let Some(reduce) = reduces(value) {
+          cx.update(|cx| super::apply_preference(Some(reduce), cx));
+        }
       }
       Some(())
     })
     .detach();
   }
 
-  fn reduces(preference: ReducedMotion) -> bool {
-    matches!(preference, ReducedMotion::ReducedMotion)
+  /// A proxy for the portal's Settings interface; it keeps the connection
+  /// alive on its own, so the handle built here can go out of scope.
+  async fn portal() -> Option<Proxy<'static>> {
+    let connection = Connection::session().await.ok()?;
+    Proxy::new(&connection, PORTAL_SERVICE, PORTAL_PATH, PORTAL_INTERFACE)
+      .await
+      .ok()
+  }
+
+  async fn read_reduced_motion(settings: &Proxy<'_>) -> Option<bool> {
+    let reply = settings
+      .call_method("ReadOne", &(APPEARANCE_NAMESPACE, REDUCED_MOTION_KEY))
+      .await
+      .ok()?;
+    reduces(reply.body().deserialize().ok()?)
+  }
+
+  /// The portal reports `1` for reduced motion, `0` when the user has no
+  /// preference and `2` when they asked for full motion.
+  fn reduces(value: OwnedVariant) -> Option<bool> {
+    Some(u32::try_from(value).ok()? == 1)
   }
 }
 

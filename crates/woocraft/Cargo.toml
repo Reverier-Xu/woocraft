@@ -14,11 +14,6 @@ rust-version = { workspace = true }
 version      = { workspace = true }
 
 [dependencies]
-# In-memory RGBA bitmaps. The color picker's 2-D plane is drawn as one image
-# rather than thousands of quads, so this is needed by the default build; the
-# `media` and `tray` features add the decoders they need on top.
-image = { version = "0.25", default-features = false }
-
 aho-corasick                  = { workspace = true }
 anyhow                        = { workspace = true }
 async-channel                 = { workspace = true }
@@ -28,8 +23,9 @@ enum-iterator                 = { workspace = true }
 gpui                          = { workspace = true }
 gpui-macros                   = { workspace = true }
 gpui_sum_tree                 = { workspace = true }
-libmpv2                       = { version = "7.0.1", optional = true, default-features = false }
-libmpv2-sys                   = { version = "4.0.1", optional = true }
+image                         = { workspace = true }
+libmpv2                       = { workspace = true, optional = true }
+libmpv2-sys                   = { workspace = true, optional = true }
 lsp-types                     = { workspace = true }
 num-traits                    = { workspace = true }
 pulldown-cmark                = { workspace = true, optional = true }
@@ -88,8 +84,8 @@ tree-sitter-yaml              = { workspace = true, optional = true }
 tree-sitter-zig               = { workspace = true, optional = true }
 unicode-segmentation          = { workspace = true }
 
-woocraft-colors = { path = "../colors", version = "0.9.0" }
-woocraft-terminal = { path = "../terminal", version = "0.9.0", optional = true }
+woocraft-colors   = { workspace = true }
+woocraft-terminal = { workspace = true, optional = true }
 
 # For assets embedding, optional and workspace to avoid unnecessary dependency for users who don't need it.
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
@@ -98,53 +94,32 @@ rust-i18n     = { workspace = true }
 zstd          = { workspace = true, optional = true }
 
 [dev-dependencies]
-toml = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
-# Native file chooser for the media example; the portal backend keeps it
-# consistent with the rest of the desktop integration on Linux.
-rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-# The player example wires the library's `tracing` lines (transport
-# negotiation and fallback among them) to stderr through RUST_LOG.
-tracing-subscriber = { version = "0.3", default-features = false, features = [
+rfd  = { workspace = true, features = ["xdg-portal"] }
+toml = { workspace = true }
+tracing-subscriber = { workspace = true, features = [
   "env-filter",
   "fmt",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# GPU video transport for the `media` feature: an OpenGL context owned by the
-# player renders mpv frames straight into a gpui composition surface. Linux
-# only; other platforms report the composition transport as unsupported and
-# stay on the software path.
-glutin = { version = "0.32", optional = true, default-features = false, features = [
-  "egl",
-  "wayland",
-] }
-# Version-locked to the raw-window-handle gpui uses, so the handles handed over
-# by `PlatformSurfaceAttachment::platform_handle` downcast to the same types.
-raw-window-handle = { version = "0.6", optional = true }
+# OpenGL context for the `media` feature's GPU video transport. Linux only;
+# other platforms report the composition transport as unsupported and stay on
+# the software path.
+glutin = { workspace = true, optional = true, features = ["egl", "wayland"] }
+raw-window-handle = { workspace = true, optional = true }
 
-# The reduced-motion preference, read through the XDG desktop portal's
-# Settings interface. The same version and features `gpui-fast-linux` (and
-# `oo7`) already pull in, so this adds no new code to the build. Stay on the
-# 0.13 series until gpui-fast moves: 0.14 switched to the zbus 6 stack, which
-# would put a second copy of zbus/zvariant into the build (see the zbus note
-# below).
-ashpd = { version = "0.13", default-features = false, features = [
-  "async-io",
-  "settings",
-] }
-# Stream combinators for the portal change signal (already in the tree via gpui).
-futures = "0.3"
-# Stay on zbus 5: 6.0 removed the blocking API the tray service is built on, and
-# every other zbus consumer in the tree (`gpui-fast-linux` via accesskit/atspi/
-# notify-rust, `ashpd`, `oo7`) still requires ^5, so a v6 tray dependency would
-# put a second copy of zbus and zvariant into the build.
-zbus = { version = "5", features = ["blocking"], optional = true }
+# Stream combinators for the portal's change signal (already in the tree via
+# gpui).
+futures = { workspace = true }
+# The tray service and the reduced-motion preference read from the XDG portal,
+# both asynchronous. `proxy` is for the calls we make (`StatusNotifierWatcher`,
+# the portal Settings interface) and `service` serves the tray's own objects.
+zbus = { workspace = true, features = ["proxy", "service"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "0.6", optional = true }
-# Tray support plus the reduced-motion preference (NSWorkspace).
-objc2-app-kit = { version = "0.3", features = [
+objc2 = { workspace = true, optional = true }
+objc2-app-kit = { workspace = true, features = [
   "NSApplication",
   "NSImage",
   "NSMenu",
@@ -153,14 +128,13 @@ objc2-app-kit = { version = "0.3", features = [
   "NSStatusItem",
   "NSWorkspace",
 ] }
-objc2-foundation = { version = "0.3", optional = true, features = [
+objc2-foundation = { workspace = true, optional = true, features = [
   "NSData",
   "NSString",
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# Tray support plus the reduced-motion preference (SystemParametersInfoW).
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
@@ -294,7 +268,6 @@ tray = [
   "dep:crossbeam-channel",
   "image/png",
   "image/ico",
-  "dep:zbus",
   "dep:objc2",
   "dep:objc2-foundation",
 ]

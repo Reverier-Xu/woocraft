@@ -397,9 +397,9 @@ impl Pixmap {
   }
 }
 
-impl From<Pixmap> for zbus::zvariant::Structure<'_> {
+impl From<Pixmap> for zbus::Structure<'_> {
   fn from(value: Pixmap) -> Self {
-    zbus::zvariant::StructureBuilder::new()
+    zbus::Structure::builder()
       .add_field(value.width)
       .add_field(value.height)
       .add_field(value.data)

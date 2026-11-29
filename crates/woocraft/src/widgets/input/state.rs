@@ -1358,14 +1358,6 @@ impl InputPaintBindings {
   }
 }
 
-impl IntoElement for InputPaintBindings {
-  type Element = Self;
-
-  fn into_element(self) -> Self::Element {
-    self
-  }
-}
-
 impl Element for InputPaintBindings {
   type RequestLayoutState = ();
   type PrepaintState = ();

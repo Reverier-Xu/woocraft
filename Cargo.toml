@@ -24,14 +24,22 @@ strip         = true
 aho-corasick = "1.1"
 # crates.io cannot ship git deps; `crow-alacritty-terminal` is a bit-for-bit
 # publication of zed's pinned rev (4c129667), verified against the git checkout.
-alacritty_terminal            = { version = "0.2.0", package = "crow-alacritty-terminal" }
-anyhow                        = "1.0"
-async-channel                 = "2"
-chrono                        = "0.4"
-crossbeam-channel             = "0.5"
-enum-iterator                 = "2.3"
-lsp-types                     = { version = "0.97", features = ["proposed"] }
-num-traits                    = "0.2"
+alacritty_terminal = { version = "0.2.0", package = "crow-alacritty-terminal" }
+anyhow             = "1.0"
+async-channel      = "2"
+chrono             = "0.4"
+crossbeam-channel  = "0.5"
+enum-iterator      = "2.3"
+futures            = "0.3"
+# In-memory RGBA bitmaps. The color picker's 2-D plane is drawn as one image
+# rather than thousands of quads, so this is needed by the default build; the
+# `media` and `tray` features add the decoders they need on top.
+image = { version = "0.25", default-features = false }
+lsp-types          = { version = "0.97", features = ["proposed"] }
+num-traits         = "0.2"
+# Version-locked to the raw-window-handle gpui uses, so the handles handed over
+# by `PlatformSurfaceAttachment::platform_handle` downcast to the same types.
+raw-window-handle = "0.6"
 # Markdown parsing for the `markdown` component. Default features are off: the
 # HTML renderer is not needed, the component builds gpui elements instead.
 pulldown-cmark                = { version = "0.13", default-features = false }
@@ -44,12 +52,15 @@ smallvec                      = "1.16"
 thiserror                     = "2.0"
 toml                          = "1.2"
 tracing                       = "0.1"
+# Wires the library's `tracing` lines (transport negotiation and fallback among
+# them) to stderr in the examples through RUST_LOG.
+tracing-subscriber = { version = "0.3", default-features = false }
 tree-sitter                   = "0.27"
 tree-sitter-agda              = "1.3"
 tree-sitter-astro-next        = "0.1"
 tree-sitter-bash              = "0.25"
 tree-sitter-c                 = "0.24"
-tree-sitter-c-sharp           = "0.23"
+tree-sitter-c-sharp           = "0.24"
 tree-sitter-cmake             = "0.7"
 tree-sitter-cpp               = "0.23"
 tree-sitter-css               = "0.25"
@@ -92,24 +103,66 @@ unicode-segmentation          = "1.13"
 vte                           = { version = "0.15", features = ["ansi"] }
 zstd                          = "0.14"
 
+# Platform-gated desktop integration. Versions live here so a member manifest
+# only says which pieces it needs; the feature lists stay with the code that
+# relies on them.
+#
+# `glutin` + `libmpv2*`: the `media` feature. An OpenGL context owned by the
+# player renders mpv frames straight into a gpui composition surface (Linux
+# only; other platforms stay on the software path).
+#
+# `zbus` carries both Linux D-Bus users: the tray service (StatusNotifierItem +
+# `com.dbusmenu`) and the reduced-motion preference from the XDG portal's
+# Settings interface. Taking the 6 series means the asynchronous API only, so
+# both call `zbus::block_on` from their own thread or await inside a gpui task.
+# zbus 5 stays in the build regardless (`accesskit_unix` and `atspi` for
+# accessibility, plus `oo7` and the copy of `ashpd` that `gpui-fast-linux`
+# pulls in), so this choice neither adds nor removes a copy.
+glutin      = { version = "0.32", default-features = false }
+libmpv2     = { version = "7.0", default-features = false }
+libmpv2-sys = "4.0"
+zbus        = "6"
+
+# macOS: tray support, the reduced-motion preference (NSWorkspace) and the
+# image/file conversions that go with them.
+objc2            = "0.6"
+objc2-app-kit    = "0.3"
+objc2-foundation = "0.3"
+
+# Windows: tray support and the reduced-motion preference (SystemParametersInfoW).
+windows = "0.62"
+
+# Native file chooser for the media example; the portal backend keeps it
+# consistent with the rest of the desktop integration on Linux.
+rfd = { version = "0.18", default-features = false }
+
+# Intra-workspace crates, so member manifests never restate a path or version.
+# The `version` here is bumped together with `[workspace.package].version` when
+# releasing: cargo resolves path deps locally, but needs the published version
+# to write a correct requirement for crates.io.
+woocraft-colors   = { path = "crates/colors", version = "0.9.0" }
+woocraft-terminal = { path = "crates/terminal", version = "0.9.0" }
+
 # GPUI comes from Longbridge's `gpui-fast` fork (crates.io), not from the plain
-# `gpui-pre-*` snapshots: v0.1.13 tracks the same zed revision as `gpui-pre`
-# 0.3.11 and adds incremental (retained) rendering plus native window
-# composition (zed-industries/zed#62379) without changing upstream's public API.
+# `gpui-pre-*` snapshots: 0.1.19 tracks the `gpui-pre` 0.3.14 revision and adds
+# incremental (retained) rendering plus native window composition
+# (zed-industries/zed#62379) without changing upstream's public API.
 # The fork keeps its additions in `crates/gpui/src/fast/` behind one-line hooks
 # into upstream files and enforces that with a diff budget, which is what makes
 # syncing to newer zed revisions mechanical.
 #
 # Exact pins are required: every 0.1.x release moves the zed revision it tracks
-# and may contain breaking API changes. The helper crates (`collections`,
-# `sum-tree`, `util`, `scheduler`, `refineable`, `shared-string`, `http-client`)
-# stay on the `gpui-pre-*` 0.3.11 snapshots that gpui-fast itself depends on.
-gpui          = { version = "=0.1.13", package = "gpui-fast" }
-gpui-macros   = { version = "=0.1.13", package = "gpui-fast-macros" }
-gpui_platform = { version = "=0.1.13", package = "gpui-fast-platform" }
-gpui_sum_tree = { version = "=0.3.11", package = "gpui-pre-sum-tree" }
+# and may contain breaking API changes. The helper crates we name follow it:
+# `sum-tree` (and `collections`/`util`/`shared-string`/`refineable`/
+# `http-client`/`bench-metrics`) are the `gpui-pre-*` 0.3.14 snapshots 0.1.19 is
+# built against, while `macros` and the scheduler moved to the `gpui-fast-*`
+# 0.1.19 line.
+gpui          = { version = "=0.1.19", package = "gpui-fast" }
+gpui-macros   = { version = "=0.1.19", package = "gpui-fast-macros" }
+gpui_platform = { version = "=0.1.19", package = "gpui-fast-platform" }
+gpui_sum_tree = { version = "=0.3.14", package = "gpui-pre-sum-tree" }
 
-rust-embed = { version = "8.13", features = [
+rust-embed = { version = "8.14", features = [
   "interpolate-folder-path",
   "include-exclude",
 ] }

@@ -122,9 +122,7 @@ impl<T> Line<T> {
     )
   }
 
-  fn path(
-    &self, bounds: &Bounds<Pixels>, rem_size: Pixels,
-  ) -> (Option<Path<Pixels>>, Vec<PaintQuad>) {
+  fn path(&self, bounds: &Bounds<Pixels>, rem_size: Pixels) -> (Option<Path>, Vec<PaintQuad>) {
     let origin = bounds.origin;
     let dot_size = self.dot_size.to_pixels(rem_size);
     let mut builder = PathBuilder::stroke(self.stroke_width);

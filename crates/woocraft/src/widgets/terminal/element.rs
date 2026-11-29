@@ -7,10 +7,10 @@ use std::{collections::HashMap, ops::Range as StdRange};
 
 use gpui::{
   App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, FontStyle, FontWeight,
-  GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, Interactivity,
-  IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-  ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, StrikethroughStyle, TextAlign,
-  TextRun, UnderlineStyle, Window, fill, px,
+  GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
+  MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+  ShapedLine, SharedString, StatefulInteractiveElement, StrikethroughStyle, TextAlign, TextRun,
+  UnderlineStyle, Window, fill, px,
 };
 use woocraft_terminal::{
   Cell, CellColor, CellFlags, Content, CursorShape, NamedColor, SelectionRange, TerminalBounds,
@@ -1340,14 +1340,6 @@ impl Element for TerminalElement {
         },
       );
     });
-  }
-}
-
-impl IntoElement for TerminalElement {
-  type Element = Self;
-
-  fn into_element(self) -> Self {
-    self
   }
 }
 

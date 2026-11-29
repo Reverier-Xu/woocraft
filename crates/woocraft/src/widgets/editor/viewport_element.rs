@@ -2,10 +2,10 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{
   App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font,
-  GlobalElementId, HighlightStyle, Hsla, IndentAdjustment, IntoElement, LayoutId, LineFragment,
-  MouseButton, MouseMoveEvent, MouseUpEvent, Path, Pixels, Rems, ShapedLine, SharedString,
-  StrikethroughStyle, Style, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, fill, point,
-  px, relative, rems, size,
+  GlobalElementId, HighlightStyle, Hsla, IndentAdjustment, LayoutId, LineFragment, MouseButton,
+  MouseMoveEvent, MouseUpEvent, Path, Pixels, Rems, ShapedLine, SharedString, StrikethroughStyle,
+  Style, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, fill, point, px, relative, rems,
+  size,
 };
 use ropey::Rope;
 use smallvec::SmallVec;
@@ -36,13 +36,13 @@ pub(super) struct PrepaintState {
   last_layout: LastLayout,
   line_numbers: Option<Vec<SmallVec<[ShapedLine; 1]>>>,
   current_row: Option<usize>,
-  selection_path: Option<Path<Pixels>>,
-  hover_highlight_path: Option<Path<Pixels>>,
-  search_match_paths: Vec<(Path<Pixels>, bool)>,
-  document_color_paths: Vec<(Path<Pixels>, Hsla)>,
+  selection_path: Option<Path>,
+  hover_highlight_path: Option<Path>,
+  search_match_paths: Vec<(Path, bool)>,
+  document_color_paths: Vec<(Path, Hsla)>,
   hover_definition_hitbox: Option<gpui::Hitbox>,
-  indent_guides_path: Option<Path<Pixels>>,
-  active_indent_guide_path: Option<Path<Pixels>>,
+  indent_guides_path: Option<Path>,
+  active_indent_guide_path: Option<Path>,
   bounds: Bounds<Pixels>,
 }
 
@@ -368,7 +368,7 @@ impl ViewportElement {
 
   fn layout_match_range(
     range: Range<usize>, last_layout: &LastLayout, bounds: &Bounds<Pixels>,
-  ) -> Option<Path<Pixels>> {
+  ) -> Option<Path> {
     if range.is_empty() {
       return None;
     }
@@ -458,7 +458,7 @@ impl ViewportElement {
 
   fn layout_search_matches(
     &self, last_layout: &LastLayout, bounds: &Bounds<Pixels>, cx: &mut App,
-  ) -> Vec<(Path<Pixels>, bool)> {
+  ) -> Vec<(Path, bool)> {
     let search_panel = self.state.read(cx).search_panel.clone();
     let Some((ranges, current_match_ix)) = search_panel.and_then(|panel| {
       panel
@@ -490,7 +490,7 @@ impl ViewportElement {
 
   fn layout_hover_highlight(
     &self, last_layout: &LastLayout, bounds: &Bounds<Pixels>, cx: &mut App,
-  ) -> Option<Path<Pixels>> {
+  ) -> Option<Path> {
     let hover_popover = self.state.read(cx).hover_popover.clone();
     let symbol_range = hover_popover.map(|popover| popover.read(cx).symbol_range.clone())?;
 
@@ -500,7 +500,7 @@ impl ViewportElement {
   fn layout_document_colors(
     &self, document_colors: &[(Range<usize>, Hsla)], last_layout: &LastLayout,
     bounds: &Bounds<Pixels>,
-  ) -> Vec<(Path<Pixels>, Hsla)> {
+  ) -> Vec<(Path, Hsla)> {
     let mut paths = vec![];
     for (range, color) in document_colors.iter() {
       if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds) {
@@ -513,7 +513,7 @@ impl ViewportElement {
 
   fn layout_selections(
     &self, last_layout: &LastLayout, bounds: &Bounds<Pixels>, window: &mut Window, cx: &mut App,
-  ) -> Option<Path<Pixels>> {
+  ) -> Option<Path> {
     let state = self.state.read(cx);
     if !state.focus_handle.is_focused(window) && !state.shared_context_menu_open {
       return None;
@@ -720,14 +720,6 @@ impl ViewportElement {
     }
     styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
     Some(styles)
-  }
-}
-
-impl IntoElement for ViewportElement {
-  type Element = Self;
-
-  fn into_element(self) -> Self::Element {
-    self
   }
 }
 

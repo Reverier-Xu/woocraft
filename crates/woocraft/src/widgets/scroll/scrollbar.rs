@@ -8,10 +8,10 @@ use std::{
 
 use gpui::{
   App, Axis, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Edges, Element,
-  ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement,
-  IsZero, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-  Point, Position, Rems, ScrollEvent, ScrollHandle, Size, Style, UniformListScrollHandle, Window,
-  fill, point, px, relative, rems, size,
+  ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IsZero, LayoutId,
+  ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Position,
+  Rems, ScrollEvent, ScrollHandle, Size, Style, UniformListScrollHandle, Window, fill, point, px,
+  relative, rems, size,
 };
 
 use crate::{ActiveTheme, ScrollbarShow};
@@ -407,14 +407,6 @@ impl Scrollbar {
       inset,
       radius,
     )
-  }
-}
-
-impl IntoElement for Scrollbar {
-  type Element = Self;
-
-  fn into_element(self) -> Self::Element {
-    self
   }
 }
 

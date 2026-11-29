@@ -188,7 +188,7 @@ impl ViewportElement {
   pub(super) fn layout_indent_guides(
     &self, state: &InputState, bounds: &Bounds<Pixels>, last_layout: &LastLayout,
     text_style: &TextStyle, window: &mut Window,
-  ) -> (Option<Path<Pixels>>, Option<Path<Pixels>>) {
+  ) -> (Option<Path>, Option<Path>) {
     if !state.mode.has_indent_guides() {
       return (None, None);
     }

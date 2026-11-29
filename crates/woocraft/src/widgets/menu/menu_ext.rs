@@ -118,14 +118,6 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Styled for MenuPopover<T
   }
 }
 
-impl<T: ParentElement + Styled + IntoElement + 'static> IntoElement for MenuPopover<T> {
-  type Element = Self;
-
-  fn into_element(self) -> Self::Element {
-    self
-  }
-}
-
 /// Everything the element needs to survive between frames.
 #[derive(Default)]
 struct MenuShared {

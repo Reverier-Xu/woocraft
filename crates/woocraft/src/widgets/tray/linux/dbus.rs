@@ -16,7 +16,7 @@ use std::{
 };
 
 use tracing::debug;
-use zbus::{blocking::Connection, interface, zvariant::Value};
+use zbus::{Connection, ObjectPath, Variant, interface};
 
 use super::Pixmap;
 
@@ -30,7 +30,11 @@ const STATUS_NOTIFIER_WATCHER_PATH: &str = "/StatusNotifierWatcher";
 pub(crate) type PixmapData = Vec<u8>;
 pub(crate) type PixmapTuple = (i32, i32, PixmapData);
 pub(crate) type Tooltip = (String, Vec<PixmapTuple>, String, String);
-pub(crate) type LayoutItem = (i32, HashMap<String, Value<'static>>, Vec<Value<'static>>);
+pub(crate) type LayoutItem = (
+  i32,
+  HashMap<String, Variant<'static>>,
+  Vec<Variant<'static>>,
+);
 pub(crate) type LayoutResult = (u32, LayoutItem);
 
 #[derive(Debug, Clone)]
@@ -137,9 +141,9 @@ impl StatusNotifierItem {
   }
 
   #[zbus(property)]
-  fn menu(&self) -> zbus::zvariant::ObjectPath<'_> {
-    zbus::zvariant::ObjectPath::from_static_str(DBUS_MENU_PATH)
-      .unwrap_or_else(|_| zbus::zvariant::ObjectPath::from_static_str("/").unwrap())
+  fn menu(&self) -> ObjectPath<'_> {
+    ObjectPath::from_static_str(DBUS_MENU_PATH)
+      .unwrap_or_else(|_| ObjectPath::from_static_str("/").unwrap())
   }
 
   #[zbus(property)]
@@ -268,20 +272,20 @@ impl MenuState {
 
   fn item_to_properties(
     &self, item: &MenuItem, property_names: &[String],
-  ) -> HashMap<String, Value<'static>> {
+  ) -> HashMap<String, Variant<'static>> {
     let mut props = HashMap::new();
     let include_all = property_names.is_empty();
 
     if include_all || property_names.iter().any(|p| p == "label") {
-      props.insert("label".to_string(), Value::from(item.label.clone()));
+      props.insert("label".to_string(), Variant::from(item.label.clone()));
     }
 
     if include_all || property_names.iter().any(|p| p == "enabled") {
-      props.insert("enabled".to_string(), Value::from(item.enabled));
+      props.insert("enabled".to_string(), Variant::from(item.enabled));
     }
 
     if include_all || property_names.iter().any(|p| p == "visible") {
-      props.insert("visible".to_string(), Value::from(item.visible));
+      props.insert("visible".to_string(), Variant::from(item.visible));
     }
 
     if include_all || property_names.iter().any(|p| p == "type") {
@@ -289,13 +293,13 @@ impl MenuState {
         MenuItemType::Standard => "standard",
         MenuItemType::Separator => "separator",
       };
-      props.insert("type".to_string(), Value::from(type_str));
+      props.insert("type".to_string(), Variant::from(type_str));
     }
 
     if !item.children.is_empty()
       && (include_all || property_names.iter().any(|p| p == "children-display"))
     {
-      props.insert("children-display".to_string(), Value::from("submenu"));
+      props.insert("children-display".to_string(), Variant::from("submenu"));
     }
 
     props
@@ -318,7 +322,7 @@ impl MenuState {
         .map(|&child_id| {
           let (id, props, _) = self.build_layout(child_id, recursion_depth - 1, property_names);
           let tuple: LayoutItem = (id, props, Vec::new());
-          Value::from(tuple)
+          Variant::from(tuple)
         })
         .collect()
     } else {
@@ -370,7 +374,7 @@ impl DBusMenu {
 
   fn get_group_properties(
     &self, ids: Vec<i32>, property_names: Vec<String>,
-  ) -> Vec<(i32, HashMap<String, Value<'static>>)> {
+  ) -> Vec<(i32, HashMap<String, Variant<'static>>)> {
     let state = self.state.lock().unwrap();
     ids
       .into_iter()
@@ -383,7 +387,7 @@ impl DBusMenu {
       .collect()
   }
 
-  fn get_property(&self, id: i32, name: String) -> Value<'_> {
+  fn get_property(&self, id: i32, name: String) -> Variant<'_> {
     let state = self.state.lock().unwrap();
     state
       .items
@@ -395,17 +399,17 @@ impl DBusMenu {
           .find(|(k, _)| k == &name)
           .map(|(_, v)| v)
       })
-      .unwrap_or_else(|| Value::from(""))
+      .unwrap_or_else(|| Variant::from(""))
   }
 
-  fn event(&self, id: i32, event_id: String, _data: Value<'_>, _timestamp: u32) {
+  fn event(&self, id: i32, event_id: String, _data: Variant<'_>, _timestamp: u32) {
     debug!("Received menu_event with id={id}, event_id={event_id}");
     if event_id == "clicked" {
       let _ = self.event_sender.send(TrayEvent::MenuClicked { id });
     }
   }
 
-  fn event_group(&self, _events: Vec<(i32, String, Value<'_>, u32)>) -> Vec<i32> {
+  fn event_group(&self, _events: Vec<(i32, String, Variant<'_>, u32)>) -> Vec<i32> {
     Vec::new()
   }
 
@@ -423,7 +427,19 @@ pub(crate) struct DbusService {
 }
 
 impl DbusService {
+  /// Builds the service on the calling thread.
+  ///
+  /// The D-Bus calls are asynchronous, so this drives them to completion on the
+  /// calling thread with [`zbus::block_on`]; zbus's own runtime does the I/O in
+  /// between polls, which is what lets the tray worker stay a plain thread.
   pub fn new(
+    item_state: Arc<Mutex<ItemState>>, menu_state: Arc<Mutex<MenuState>>,
+    event_sender: std::sync::mpsc::Sender<TrayEvent>,
+  ) -> Result<Self, zbus::Error> {
+    zbus::block_on(Self::connect(item_state, menu_state, event_sender))
+  }
+
+  async fn connect(
     item_state: Arc<Mutex<ItemState>>, menu_state: Arc<Mutex<MenuState>>,
     event_sender: std::sync::mpsc::Sender<TrayEvent>,
   ) -> Result<Self, zbus::Error> {
@@ -441,69 +457,92 @@ impl DbusService {
     // calls are lost (avoids the "requesting name before setting up the
     // object server" warning).
     let connection = Arc::new(
-      zbus::blocking::connection::Builder::session()?
-        .name(service_name.as_str())?
-        .serve_at(STATUS_NOTIFIER_ITEM_PATH, item)?
-        .serve_at(DBUS_MENU_PATH, menu)?
-        .build()?,
+      zbus::connection::Builder::session()
+        .name(service_name.as_str())
+        .serve_at(STATUS_NOTIFIER_ITEM_PATH, item)
+        .serve_at(DBUS_MENU_PATH, menu)
+        .build()
+        .await?,
     );
 
-    register_status_notifier_item(&connection, service_name.as_str())?;
+    register_status_notifier_item(&connection, service_name.as_str()).await?;
 
     Ok(Self { connection })
   }
 
   pub fn notify_updated(&self, menu_revision: u32) -> Result<(), zbus::Error> {
-    self.connection.emit_signal(
-      None::<&str>,
-      STATUS_NOTIFIER_ITEM_PATH,
-      STATUS_NOTIFIER_ITEM_IFACE,
-      "NewIcon",
-      &(),
-    )?;
+    zbus::block_on(self.announce(menu_revision))
+  }
 
-    self.connection.emit_signal(
-      None::<&str>,
-      STATUS_NOTIFIER_ITEM_PATH,
-      STATUS_NOTIFIER_ITEM_IFACE,
-      "NewToolTip",
-      &(),
-    )?;
+  async fn announce(&self, menu_revision: u32) -> Result<(), zbus::Error> {
+    self
+      .connection
+      .emit_signal(
+        None::<&str>,
+        STATUS_NOTIFIER_ITEM_PATH,
+        STATUS_NOTIFIER_ITEM_IFACE,
+        "NewIcon",
+        &(),
+      )
+      .await?;
 
-    self.connection.emit_signal(
-      None::<&str>,
-      STATUS_NOTIFIER_ITEM_PATH,
-      STATUS_NOTIFIER_ITEM_IFACE,
-      "NewTitle",
-      &(),
-    )?;
+    self
+      .connection
+      .emit_signal(
+        None::<&str>,
+        STATUS_NOTIFIER_ITEM_PATH,
+        STATUS_NOTIFIER_ITEM_IFACE,
+        "NewToolTip",
+        &(),
+      )
+      .await?;
 
-    self.connection.emit_signal(
-      None::<&str>,
-      DBUS_MENU_PATH,
-      DBUS_MENU_IFACE,
-      "LayoutUpdated",
-      &(menu_revision, 0i32),
-    )?;
+    self
+      .connection
+      .emit_signal(
+        None::<&str>,
+        STATUS_NOTIFIER_ITEM_PATH,
+        STATUS_NOTIFIER_ITEM_IFACE,
+        "NewTitle",
+        &(),
+      )
+      .await?;
+
+    self
+      .connection
+      .emit_signal(
+        None::<&str>,
+        DBUS_MENU_PATH,
+        DBUS_MENU_IFACE,
+        "LayoutUpdated",
+        &(menu_revision, 0i32),
+      )
+      .await?;
 
     debug!("dbus notify_updated: menu_revision={menu_revision}");
     Ok(())
   }
 }
 
-fn register_status_notifier_item(
+async fn register_status_notifier_item(
   connection: &Connection, service_name: &str,
 ) -> Result<(), zbus::Error> {
-  let proxy = zbus::blocking::Proxy::new(
+  let proxy = zbus::Proxy::new(
     connection,
     STATUS_NOTIFIER_WATCHER,
     STATUS_NOTIFIER_WATCHER_PATH,
     STATUS_NOTIFIER_WATCHER,
-  )?;
+  )
+  .await?;
 
-  if let Err(err) = proxy.call_method("RegisterStatusNotifierItem", &(STATUS_NOTIFIER_ITEM_PATH,)) {
+  if let Err(err) = proxy
+    .call_method("RegisterStatusNotifierItem", &(STATUS_NOTIFIER_ITEM_PATH,))
+    .await
+  {
     debug!("RegisterStatusNotifierItem by path failed: {err}; fallback to service name");
-    proxy.call_method("RegisterStatusNotifierItem", &(service_name,))?;
+    proxy
+      .call_method("RegisterStatusNotifierItem", &(service_name,))
+      .await?;
   }
 
   Ok(())
