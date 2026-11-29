@@ -18,7 +18,7 @@ pub struct PieChart<T: 'static> {
   inner_radius_fn: Option<ArcRadiusFn<T>>,
   outer_radius: f32,
   outer_radius_fn: Option<ArcRadiusFn<T>>,
-  pad_angle: f32,
+  gap: f32,
   value: Option<ValueFn<T>>,
   color: Option<ColorFn<T>>,
 }
@@ -33,7 +33,7 @@ impl<T> PieChart<T> {
       inner_radius_fn: None,
       outer_radius: 0.,
       outer_radius_fn: None,
-      pad_angle: 0.,
+      gap: 0.,
       value: None,
       color: None,
     }
@@ -79,8 +79,13 @@ impl<T> PieChart<T> {
     )
   }
 
-  pub fn pad_angle(mut self, pad_angle: f32) -> Self {
-    self.pad_angle = pad_angle;
+  /// Set the gap between neighbouring slices, in pixels.
+  ///
+  /// The gap keeps a constant width along the whole radius, so it never takes a
+  /// share of the value a slice represents: it is carved out of the slice at a
+  /// fixed pixel size instead of an angle proportional to the radius.
+  pub fn gap(mut self, gap: f32) -> Self {
+    self.gap = gap.max(0.);
     self
   }
 
@@ -111,11 +116,10 @@ impl<T> Plot for PieChart<T> {
 
     let arc = Arc::new()
       .inner_radius(self.inner_radius)
-      .outer_radius(outer_radius);
+      .outer_radius(outer_radius)
+      .gap(self.gap);
     let value_fn = value_fn.clone();
-    let pie = Pie::<T>::new()
-      .value(move |d| Some(value_fn(d)))
-      .pad_angle(self.pad_angle);
+    let pie = Pie::<T>::new().value(move |d| Some(value_fn(d)));
     let arcs = pie.arcs(&self.data);
 
     for (i, arc_data) in arcs.iter().enumerate() {

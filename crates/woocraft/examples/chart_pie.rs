@@ -50,15 +50,13 @@ impl Render for ChartWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let data = segment_data();
 
-    let pie = PieChart::new(data.clone())
-      .value(|d| d.value)
-      .pad_angle(0.02);
+    let pie = PieChart::new(data.clone()).value(|d| d.value).gap(2.0);
 
     let donut = PieChart::new(data)
       .value(|d| d.value)
       .inner_radius(64.0)
       .outer_radius(98.0)
-      .pad_angle(0.03)
+      .gap(3.0)
       .outer_radius_fn(|arc| if arc.value > 20.0 { 110.0 } else { 94.0 });
 
     v_flex()

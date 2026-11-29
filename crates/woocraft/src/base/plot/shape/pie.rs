@@ -9,7 +9,6 @@ pub struct Pie<T> {
   value: Box<dyn Fn(&T) -> Option<f32>>,
   start_angle: f32,
   end_angle: f32,
-  pad_angle: f32,
 }
 
 impl<T> Default for Pie<T> {
@@ -18,7 +17,6 @@ impl<T> Default for Pie<T> {
       value: Box::new(|_| None),
       start_angle: 0.,
       end_angle: TAU,
-      pad_angle: 0.,
     }
   }
 }
@@ -45,12 +43,6 @@ impl<T> Pie<T> {
   /// Set the end angle of the Pie.
   pub fn end_angle(mut self, end_angle: f32) -> Self {
     self.end_angle = end_angle;
-    self
-  }
-
-  /// Set the pad angle of the Pie.
-  pub fn pad_angle(mut self, pad_angle: f32) -> Self {
-    self.pad_angle = pad_angle;
     self
   }
 
@@ -87,7 +79,6 @@ impl<T> Pie<T> {
         value,
         start_angle,
         end_angle,
-        pad_angle: self.pad_angle,
       });
     }
 
