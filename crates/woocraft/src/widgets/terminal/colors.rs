@@ -42,10 +42,10 @@ impl TerminalPalette {
       colors.editor_background, // black
       colors.red,
       colors.green,
-      colors.yellow,
+      colors.orange,
       colors.blue,
       magenta,
-      colors.cyan,
+      colors.info,
       colors.muted_foreground, // white
     ];
 

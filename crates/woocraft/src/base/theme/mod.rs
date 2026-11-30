@@ -214,10 +214,10 @@ impl Theme {
   /// tone and chroma.
   ///
   /// A fill, not text: the tone is solved for
-  /// [`woocraft_colors::Contrast::FILL`] against the page, so the color is a
-  /// block of the theme's own prominence. For a color that is legible as
-  /// glyphs, ask for a syntax color — those are solved against the page's text
-  /// ratio instead.
+  /// [`woocraft_colors::Contrast::FILL`] against the page's ink, so the color
+  /// is a block of the theme's own prominence and clears the non-text floor
+  /// against the page. For a color that is legible as glyphs, ask for a syntax
+  /// color — those are solved for the body-text ratio against the page instead.
   ///
   /// # Example
   /// ```rust,ignore

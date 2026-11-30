@@ -7,13 +7,13 @@
 use gpui::{
   App, AppContext, Bounds, Context, Entity, Hsla, IntoElement, ParentElement, Render,
   Size as GpuiSize, Styled, Window, WindowBounds, WindowOptions, black, canvas, div, fill, point,
-  px, size, white,
+  prelude::FluentBuilder as _, px, relative, size, white,
 };
 use woocraft::{
   ActiveTheme, Button, Scroll, Selectable, Sizable, StyledExt, SyntaxTokenHues, Theme, ThemeMode,
   TitleBar, h_flex, v_flex, window_border,
 };
-use woocraft_colors::{Hct, HctSolver};
+use woocraft_colors::{Hct, HctSolver, Tone};
 
 struct PaletteWindow;
 
@@ -61,75 +61,84 @@ fn readable_on(background: Hsla) -> Hsla {
   }
 }
 
-/// One labeled position on the hue bar.
+/// One labelled position on the hue bar.
 struct HueMark {
   name: &'static str,
   hue: f64,
+  /// Whether the palette's chroma is capped for this hue.
+  ///
+  /// The six semantic roles are what the cap is taken over, so they are the
+  /// ones that have to land inside the gamut. The raw wheel roles are painted
+  /// at the same chroma without being capped for, so some of them are
+  /// gamut-mapped — and the bar is where that becomes visible.
+  capped: bool,
 }
 
+impl HueMark {
+  /// The role as the palette actually builds it.
+  fn color(&self, chroma: f64, tone: Tone) -> Hsla {
+    color_of(Hct::new(self.hue, chroma, tone))
+  }
+}
+
+/// One role's label, laid out but not yet rendered.
+struct PlacedLabel {
+  text: String,
+  /// The role's hue as a fraction of the bar's width.
+  center: f32,
+  /// Whether the text grows to the left of the dot rather than to its right.
+  flow_left: bool,
+  /// Which of the two staggered rows it was given.
+  row: usize,
+  color: Hsla,
+  capped: bool,
+}
+
+/// The width of the strip above the bar that the labels live in.
+const HUE_BAR_LABEL_STRIP: f32 = 42.0;
+
 /// A 0..360° hue bar painted at the theme's solved fill chroma and tone, with
-/// the semantic hues marked on it.
+/// every role drawn *at its own hue* and labelled there.
 ///
-/// This is the acceptance tool for palette work: it shows where each role's hue
-/// actually lands in CAM16, which is not where an evenly spaced hue wheel would
-/// put it, and it shows the gamut ceiling as a dimmed band so it is obvious
-/// which hues had to be gamut-mapped down.
+/// This is the acceptance tool for palette work, and drawing the roles on the
+/// bar rather than in a legend underneath is the point: a hue angle is a
+/// position. A legend says a colour exists; the bar says where it sits relative
+/// to its neighbours, how much of the wheel it has, and whether it is inside
+/// the gamut. CAM16 does not distribute hues evenly — the arc that reads as
+/// orange-to-amber is wide and cyan-to-teal is narrow — so where a role lands
+/// is not something a list of hex values can show.
+///
+/// The palette is *allowed* to have dimmed arcs. Its chroma is capped over the
+/// six semantic hues rather than over the circle, so the wheel's tightest point
+/// sits below the chroma the palette uses and those hues are gamut-mapped. What
+/// the bar has to show is that no *capped* role is inside the band: those are
+/// the colours a component asks for by name, and a role that came out duller
+/// than its neighbours would be the palette lying about itself.
 fn hue_bar(tokens: &woocraft::ThemeTokens, is_dark: bool, cx: &App) -> impl IntoElement {
   // The chroma the fills are actually built at, not the requested ceiling: the
   // bar is the acceptance picture for the whole palette, so it has to be drawn
   // with the number the palette used.
   let chroma = tokens.fill_chroma(is_dark);
   let tone = tokens.fill_tone(is_dark);
-  let marks: Vec<HueMark> = vec![
-    HueMark {
-      name: "primary",
-      hue: f64::from(tokens.primary),
-    },
-    HueMark {
-      name: "info",
-      hue: f64::from(tokens.info),
-    },
-    HueMark {
-      name: "error",
-      hue: f64::from(tokens.error),
-    },
-    HueMark {
-      name: "warning",
-      hue: f64::from(tokens.warning),
-    },
-    HueMark {
-      name: "success",
-      hue: f64::from(tokens.success),
-    },
-    HueMark {
-      name: "accent",
-      hue: f64::from(tokens.accent),
-    },
-    HueMark {
-      name: "secondary",
-      hue: f64::from(tokens.secondary),
-    },
-    HueMark {
-      name: "red",
-      hue: f64::from(tokens.red),
-    },
-    HueMark {
-      name: "green",
-      hue: f64::from(tokens.green),
-    },
-    HueMark {
-      name: "blue",
-      hue: f64::from(tokens.blue),
-    },
-    HueMark {
-      name: "yellow",
-      hue: f64::from(tokens.yellow),
-    },
-    HueMark {
-      name: "cyan",
-      hue: f64::from(tokens.cyan),
-    },
-  ];
+
+  // The wheel roles are not separate marks: `red`, `green`, `blue` and `orange`
+  // *are* `error`, `success`, `primary` and `warning`, so drawing them again
+  // would put two dots on one hue. Their names are listed on the semantic mark.
+  let mut marks = [
+    ("primary / blue", tokens.primary, true),
+    ("info", tokens.info, true),
+    ("error / red", tokens.error, true),
+    ("warning / orange", tokens.warning, true),
+    ("secondary", tokens.secondary, true),
+    ("accent", tokens.accent, true),
+    ("success / green", tokens.success, true),
+  ]
+  .map(|(name, hue, capped)| HueMark {
+    name,
+    hue: f64::from(hue),
+    capped,
+  });
+  marks.sort_by(|a, b| a.hue.total_cmp(&b.hue));
 
   // Sample the bar once per degree: enough to read the gamut wall as a smooth
   // edge rather than a staircase.
@@ -151,14 +160,99 @@ fn hue_bar(tokens: &woocraft::ThemeTokens, is_dark: bool, cx: &App) -> impl Into
     })
     .collect();
 
-  let label_marks: Vec<(String, Hsla)> = marks
+  // Where each label goes. The marker dot is the part that has to be exact: it
+  // sits on the role's hue, positioned as a fraction of the bar's width so it
+  // lands there at any window size. The text flows from the dot toward the
+  // *inside* of the bar — rightward for the first two thirds of the wheel,
+  // leftward after — so a label near 359° is not clipped by the edge it is
+  // anchored to.
+  //
+  // The collision pass is an estimate, because text metrics need a shaped frame
+  // and the bar's width is not known until layout. It is stated as constants
+  // and only ever *staggers* a label onto the second row; it never moves one
+  // off its hue. `text_xs` is one size for the whole library, so
+  // characters-per-pixel is a constant here.
+  const LABEL_CHAR_WIDTH: f32 = 4.6;
+  const LABEL_GAP: f32 = 8.0;
+  const DOT_SIZE: f32 = 5.0;
+  // The bar's width in this example's fixed 1100px window, used only to reason
+  // about whether two labels overlap — not to place anything.
+  const BAR_WIDTH: f32 = 1000.0;
+
+  // Three staggered rows. Several roles sit within a few degrees of each other,
+  // so one row cannot hold twelve labels; two rows still leave `cyan` and
+  // `primary/blue` touching, because a label that flows leftward claims space
+  // *behind* its anchor and a label that flows rightward claims space after it.
+  // Each row therefore keeps the spans already claimed in it rather than a
+  // running edge.
+  const LABEL_ROWS: usize = 3;
+  let mut rows: [Vec<(f32, f32)>; LABEL_ROWS] = Default::default();
+  let mut placed: Vec<PlacedLabel> = Vec::new();
+  for mark in &marks {
+    let text = format!("{} {:.0}°", mark.name, mark.hue);
+    let text_width = text.chars().count() as f32 * LABEL_CHAR_WIDTH;
+    let center = (mark.hue as f32 / 360.0).clamp(0.0, 1.0);
+    // Past this point there is more room to the left of the dot than to its
+    // right, so the label grows backward.
+    let flow_left = center > 0.66;
+
+    let dot_x = center * BAR_WIDTH;
+    let (left, right) = if flow_left {
+      (
+        dot_x - text_width - LABEL_GAP - DOT_SIZE,
+        dot_x + DOT_SIZE / 2.0,
+      )
+    } else {
+      (
+        dot_x - DOT_SIZE / 2.0,
+        dot_x + DOT_SIZE + LABEL_GAP + text_width,
+      )
+    };
+
+    // First row with room; if neither has room, the one with the least overlap.
+    // A dropped label would leave a marker with no name, which is worse than
+    // two labels touching — the dot stays centred on the hue either way.
+    let overlap = |spans: &[(f32, f32)]| {
+      spans
+        .iter()
+        .map(|(span_left, span_right)| {
+          (span_right + LABEL_GAP - left).min(right + LABEL_GAP - *span_left)
+        })
+        .fold(0.0_f32, f32::max)
+    };
+    let row = rows
+      .iter()
+      .position(Vec::is_empty)
+      .or_else(|| {
+        rows
+          .iter()
+          .enumerate()
+          .min_by(|a, b| overlap(a.1).total_cmp(&overlap(b.1)))
+          .map(|(index, _)| index)
+      })
+      .unwrap_or(0);
+    rows[row].push((left, right));
+    placed.push(PlacedLabel {
+      text,
+      center,
+      flow_left,
+      row,
+      color: mark.color(chroma, tone),
+      capped: mark.capped,
+    });
+  }
+
+  let sample_colors = samples.clone();
+  let dots: Vec<(f32, Hsla, bool)> = marks
     .iter()
     .map(|mark| {
-      let color = color_of(Hct::new(mark.hue, chroma, tone));
-      (format!("{} {:.0}°", mark.name, mark.hue), color)
+      (
+        (mark.hue as f32 / 360.0).clamp(0.0, 1.0),
+        mark.color(chroma, tone),
+        mark.capped,
+      )
     })
     .collect();
-  let tick_marks: Vec<f64> = marks.iter().map(|mark| mark.hue).collect();
 
   v_flex()
     .gap_2()
@@ -172,7 +266,8 @@ fn hue_bar(tokens: &woocraft::ThemeTokens, is_dark: bool, cx: &App) -> impl Into
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(format!(
-              "chroma {:.1} (requested {:.0}) · tone {:.1} · dimmed arcs are gamut-mapped",
+              "chroma {:.1} (requested {:.0}) · tone {:.1} · dimmed arcs are outside sRGB; \
+               no capped role is",
               chroma,
               tokens.chroma,
               tone.value()
@@ -182,53 +277,96 @@ fn hue_bar(tokens: &woocraft::ThemeTokens, is_dark: bool, cx: &App) -> impl Into
     .child(
       div()
         .relative()
-        .h(px(56.0))
+        .h(px(HUE_BAR_LABEL_STRIP + 34.0))
         .w_full()
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(cx.theme().border)
         .overflow_hidden()
+        // The labels sit above the bar, so the bar's own colours are not covered
+        // by text. Each is positioned at its role's fraction of the width.
+        // The labels sit above the bar, so the bar's own colours are not covered
+        // by text. Each is anchored at its role's fraction of the width.
         .child(
-          canvas(
-            move |_, _, _| {},
-            move |bounds, _, window, cx| {
-              let width = bounds.size.width / 360.0;
-              for (hue, (color, _)) in samples.iter().enumerate() {
-                let segment = Bounds::new(
-                  point(bounds.origin.x + width * hue as f32, bounds.origin.y),
-                  size(width.max(px(1.)), bounds.size.height),
-                );
-                window.paint_quad(fill(segment, *color));
-              }
+          div()
+            .absolute()
+            .top(px(4.0))
+            .left_0()
+            .right_0()
+            .h(px(HUE_BAR_LABEL_STRIP))
+            .children(placed.into_iter().map(|label| {
+              h_flex()
+                .absolute()
+                // The dot is `DOT_SIZE` wide and has to sit *centred* on the
+                // anchor, so whichever edge the label hangs from is pulled back
+                // by half a dot.
+                .when(label.flow_left, |this| {
+                  this
+                    .right(relative(1.0 - label.center))
+                    .mr(px(-2.5))
+                    .flex_row_reverse()
+                })
+                .when(!label.flow_left, |this| {
+                  this.left(relative(label.center)).ml(px(-2.5))
+                })
+                .top(px(label.row as f32 * 12.0))
+                .gap_1()
+                .items_center()
+                .child(div().size(px(5.0)).rounded_full().bg(label.color))
+                .child(
+                  div()
+                    .text_xs()
+                    .whitespace_nowrap()
+                    .text_color(if label.capped {
+                      cx.theme().foreground
+                    } else {
+                      cx.theme().muted_foreground
+                    })
+                    .child(label.text),
+                )
+            })),
+        )
+        // The wheel itself, at the palette's solved chroma and tone.
+        .child(
+          div()
+            .absolute()
+            .top(px(HUE_BAR_LABEL_STRIP))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .child(
+              canvas(
+                move |_, _, _| {},
+                move |bounds, _, window, _cx| {
+                  let width = bounds.size.width / 360.0;
+                  for (hue, (color, _)) in sample_colors.iter().enumerate() {
+                    let segment = Bounds::new(
+                      point(bounds.origin.x + width * hue as f32, bounds.origin.y),
+                      size(width.max(px(1.)), bounds.size.height),
+                    );
+                    window.paint_quad(fill(segment, *color));
+                  }
 
-              // Ticks for each marked hue, drawn from the top edge down.
-              let tick_color = cx.theme().foreground;
-              for hue in &tick_marks {
-                let x = bounds.origin.x + bounds.size.width * (*hue as f32 / 360.0);
-                let tick = Bounds::new(
-                  point(x - px(0.5), bounds.origin.y),
-                  size(px(1.), bounds.size.height * 0.45),
-                );
-                window.paint_quad(fill(tick, tick_color));
-              }
-            },
-          )
-          .absolute()
-          .size_full(),
+                  // A tick per role, at its own hue: full height for the roles
+                  // the chroma is capped for, shorter for the rest. The colour
+                  // is the role's own, so a tick that is hard to see against
+                  // the bar behind it is a tick that is sitting on a
+                  // near-identical hue — which is itself worth knowing.
+                  for (fraction, color, capped) in &dots {
+                    let x = bounds.origin.x + bounds.size.width * *fraction;
+                    let height = if *capped { 1.0 } else { 0.55 };
+                    let tick = Bounds::new(
+                      point(x - px(0.5), bounds.origin.y),
+                      size(px(1.0), bounds.size.height * height),
+                    );
+                    window.paint_quad(fill(tick, *color));
+                  }
+                },
+              )
+              .absolute()
+              .size_full(),
+            ),
         ),
-    )
-    .child(
-      h_flex()
-        .flex_wrap()
-        .gap_x_3()
-        .gap_y_1()
-        .children(label_marks.into_iter().map(|(label, color)| {
-          h_flex()
-            .gap_1()
-            .items_center()
-            .child(div().size(px(8.0)).rounded_full().bg(color))
-            .child(div().text_xs().child(label))
-        })),
     )
 }
 
@@ -403,10 +541,8 @@ impl Render for PaletteWindow {
           ("green_foreground", colors.green_foreground),
           ("blue", colors.blue),
           ("blue_foreground", colors.blue_foreground),
-          ("yellow", colors.yellow),
-          ("yellow_foreground", colors.yellow_foreground),
-          ("cyan", colors.cyan),
-          ("cyan_foreground", colors.cyan_foreground),
+          ("orange", colors.orange),
+          ("orange_foreground", colors.orange_foreground),
         ],
       ),
       (

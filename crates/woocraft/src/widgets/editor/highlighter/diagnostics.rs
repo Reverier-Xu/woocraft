@@ -103,39 +103,39 @@ impl DiagnosticSeverity {
     let theme = cx.theme();
     let bg = theme.background;
     match self {
-      Self::Error => bg.blend(theme.red.opacity(0.2)),
-      Self::Warning => bg.blend(theme.yellow.opacity(0.2)),
-      Self::Info => bg.blend(theme.blue.opacity(0.2)),
-      Self::Hint => bg.blend(theme.cyan.opacity(0.2)),
+      Self::Error => bg.blend(theme.danger.opacity(0.2)),
+      Self::Warning => bg.blend(theme.warning.opacity(0.2)),
+      Self::Info => bg.blend(theme.info.opacity(0.2)),
+      Self::Hint => bg.blend(theme.info.opacity(0.2)),
     }
   }
 
   pub(crate) fn fg(&self, cx: &App) -> Hsla {
     let theme = cx.theme();
     match self {
-      Self::Error => theme.red,
-      Self::Warning => theme.yellow,
-      Self::Info => theme.blue,
-      Self::Hint => theme.cyan,
+      Self::Error => theme.danger,
+      Self::Warning => theme.warning,
+      Self::Info => theme.info,
+      Self::Hint => theme.info,
     }
   }
 
   pub(crate) fn border(&self, cx: &App) -> Hsla {
     let theme = cx.theme();
     match self {
-      Self::Error => theme.red,
-      Self::Warning => theme.yellow,
-      Self::Info => theme.blue,
-      Self::Hint => theme.cyan,
+      Self::Error => theme.danger,
+      Self::Warning => theme.warning,
+      Self::Info => theme.info,
+      Self::Hint => theme.info,
     }
   }
 
   pub(crate) fn highlight_style(&self, cx: &App) -> HighlightStyle {
     let color = match self {
-      Self::Error => Some(cx.theme().red),
-      Self::Warning => Some(cx.theme().yellow),
-      Self::Info => Some(cx.theme().blue),
-      Self::Hint => Some(cx.theme().cyan),
+      Self::Error => Some(cx.theme().danger),
+      Self::Warning => Some(cx.theme().warning),
+      Self::Info => Some(cx.theme().info),
+      Self::Hint => Some(cx.theme().info),
     };
 
     HighlightStyle {

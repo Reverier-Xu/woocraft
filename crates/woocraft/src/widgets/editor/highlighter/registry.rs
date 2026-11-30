@@ -466,7 +466,7 @@ pub struct StatusColors {
 impl StatusColors {
   #[inline]
   pub fn error(&self, cx: &App) -> Hsla {
-    self.error.unwrap_or(cx.theme().red)
+    self.error.unwrap_or(cx.theme().danger)
   }
 
   #[inline]
@@ -484,7 +484,7 @@ impl StatusColors {
 
   #[inline]
   pub fn warning(&self, cx: &App) -> Hsla {
-    self.warning.unwrap_or(cx.theme().yellow)
+    self.warning.unwrap_or(cx.theme().warning)
   }
 
   #[inline]
@@ -520,7 +520,7 @@ impl StatusColors {
 
   #[inline]
   pub fn success(&self, cx: &App) -> Hsla {
-    self.success.unwrap_or(cx.theme().green)
+    self.success.unwrap_or(cx.theme().success)
   }
 
   #[inline]
@@ -538,7 +538,7 @@ impl StatusColors {
 
   #[inline]
   pub fn hint(&self, cx: &App) -> Hsla {
-    self.hint.unwrap_or(cx.theme().cyan)
+    self.hint.unwrap_or(cx.theme().info)
   }
 
   #[inline]

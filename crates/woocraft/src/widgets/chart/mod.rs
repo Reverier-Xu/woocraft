@@ -21,10 +21,11 @@ pub use pie_chart::PieChart;
 /// paint the same colours for the same series index.
 ///
 /// The series used to be a list of semantic fills, which repeats: `primary` and
-/// `blue` are the same hue, so are `success`/`green`, `warning`/`yellow` and
-/// `danger`/`red`, and `accent` sits three CAM16-UCS units from `cyan`. A
-/// ten-series chart therefore showed five distinguishable colours and two near
-/// twins. The hues in [`ThemeTokens::series`] are spaced by measured distance
+/// `blue` were the same hue, so were `success`/`green` and `danger`/`red`, and
+/// `accent` sat three CAM16-UCS units from `cyan`. A ten-series chart therefore
+/// showed a handful of distinguishable colours and several near twins. (Those
+/// first three pairs are now one value each rather than two hues that happen to
+/// match.) The hues in [`ThemeTokens::series`] are spaced by measured distance
 /// instead, and the first series is the brand colour so a single-series chart
 /// still looks like the theme it is drawn in.
 #[inline]

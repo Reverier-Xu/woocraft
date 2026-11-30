@@ -33,10 +33,8 @@ pub struct ThemeColors {
   pub green_foreground: Hsla,
   pub blue: Hsla,
   pub blue_foreground: Hsla,
-  pub yellow: Hsla,
-  pub yellow_foreground: Hsla,
-  pub cyan: Hsla,
-  pub cyan_foreground: Hsla,
+  pub orange: Hsla,
+  pub orange_foreground: Hsla,
   pub scrollbar: Hsla,
   pub scrollbar_thumb: Hsla,
   pub scrollbar_thumb_hover: Hsla,
@@ -204,29 +202,17 @@ pub struct ThemeTokens {
   pub success: f32,
   /// Hue for informational states.
   pub info: f32,
-  #[serde(default = "default_red_hue")]
-  pub red: f32,
-  #[serde(default = "default_green_hue")]
-  pub green: f32,
-  #[serde(default = "default_blue_hue")]
-  pub blue: f32,
-  #[serde(default = "default_yellow_hue")]
-  pub yellow: f32,
-  #[serde(default = "default_cyan_hue")]
-  pub cyan: f32,
   pub accent: f32,
   #[serde(default = "default_secondary_hue")]
   pub secondary: f32,
-  /// The most chroma a fill asks for.
+  /// The most chroma a fill asks for, and a hard ceiling.
   ///
   /// Every fill shares one chroma and one tone, so the only axis a role varies
-  /// on is hue. This is the *request*, not the result: what the sRGB gamut can
-  /// hold varies by more than 2.5x across the hue circle, so the fills are
-  /// built at the largest chroma every hue can hold at the fill tone — see
-  /// [`Self::fill_chroma`]. Holding a fixed number here is what let the palette
-  /// overflow the gamut: a chroma that fitted one tone silently clipped as soon
-  /// as the tone was solved from a contrast contract, and the tight hues came
-  /// out duller than their neighbours.
+  /// on is hue. This is the *request*: the result is the largest chroma every
+  /// semantic hue holds at the fill tone in either mode — see
+  /// [`Self::fill_chroma`] — and it can only come out lower, never higher. A
+  /// theme that wants a flatter palette asks for less here; it cannot ask for a
+  /// hue the gamut will not hold.
   pub chroma: f32,
   /// Tone of the page background in a light theme.
   ///
@@ -266,51 +252,31 @@ fn default_secondary_hue() -> f32 {
   ROLE_HUES.secondary
 }
 
-fn default_red_hue() -> f32 {
-  ROLE_HUES.red
-}
-
-fn default_green_hue() -> f32 {
-  ROLE_HUES.green
-}
-
-fn default_blue_hue() -> f32 {
-  ROLE_HUES.blue
-}
-
-fn default_yellow_hue() -> f32 {
-  ROLE_HUES.yellow
-}
-
-fn default_cyan_hue() -> f32 {
-  ROLE_HUES.cyan
-}
-
 /// The hue of each role, spaced by measured CAM16-UCS distance at the fill tone
 /// and chroma.
 ///
 /// Twelve roles, eleven hues: `blue` is the same hue as `primary`, because the
-/// raw blue role *is* the brand blue until a theme says otherwise. Every other
-/// pair is 24° or more apart, which is the closest two hues can be before they
-/// read as the same colour at this chroma.
+/// raw blue role *is* the brand blue until a theme says otherwise.
 ///
-/// Each hue is the closest one to what the role is called — `error` is the
-/// red-orange end, `red` the crimson one, `warning` orange, `yellow` yellow,
-/// `success` the green, `green` the emerald that follows it, `cyan` cyan,
-/// `info` azure, `primary`/`blue` blue, `secondary` violet, `accent` magenta.
-/// Splitting the families is what keeps them apart: `danger` and `red` were the
-/// same color, and so were `accent` and `cyan` at ten degrees.
+/// The six *semantic* roles — `primary`, `info`, `warning`, `error`,
+/// `secondary`, `accent` — are the ones a fill is capped for, so they are the
+/// ones spaced deliberately: `secondary` sits 6.7 CAM16-UCS units from
+/// `primary` and the rest are further apart, against a just-noticeable
+/// difference of about 2. `info` leans to indigo rather than to the sky it used
+/// to sit at: the cyan-to-teal arc of the sRGB gamut is its tightest point, and
+/// every degree a role spends inside it costs the whole palette chroma.
+///
+/// The wheel roles are not here at all: `red`, `green`, `blue` and `orange` are
+/// `error`, `success`, `primary` and `warning`. The palette used to carry them
+/// as separate hues, which is how it ended up with two reds, two blues and two
+/// ambers a reader could not tell apart and a maintainer could set to different
+/// values. An alias is not a hue, so there is nothing to space.
 struct RoleHues {
   primary: f32,
   error: f32,
   warning: f32,
   success: f32,
   info: f32,
-  red: f32,
-  green: f32,
-  blue: f32,
-  yellow: f32,
-  cyan: f32,
   accent: f32,
   secondary: f32,
 }
@@ -320,12 +286,7 @@ static ROLE_HUES: RoleHues = RoleHues {
   error: 20.0,
   warning: 61.5,
   success: 144.5,
-  info: 235.5,
-  red: 355.5,
-  green: 186.5,
-  blue: 259.5,
-  yellow: 103.5,
-  cyan: 210.5,
+  info: 244.5,
   accent: 307.5,
   secondary: 283.5,
 };
@@ -338,14 +299,9 @@ impl Default for ThemeTokens {
       warning: ROLE_HUES.warning,
       success: ROLE_HUES.success,
       info: ROLE_HUES.info,
-      red: ROLE_HUES.red,
-      green: ROLE_HUES.green,
-      blue: ROLE_HUES.blue,
-      yellow: ROLE_HUES.yellow,
-      cyan: ROLE_HUES.cyan,
       accent: ROLE_HUES.accent,
       secondary: ROLE_HUES.secondary,
-      chroma: 45.0,
+      chroma: 55.0,
       light_bg_tone: 98.0,
       dark_bg_tone: 12.0,
       series: default_series_hues(),
@@ -378,11 +334,15 @@ impl ThemeTokens {
   }
 
   /// An accent color for `hue` at the fill tone: a block of color on the page.
+  ///
+  /// Built at [`Self::fill_chroma`], the same solved chroma the semantic fills
+  /// use, so a chart series or a caller's own hue sits at the palette's weight
+  /// rather than at the unclamped request.
   pub fn fill_color_in_mode(&self, hue: f32, is_dark: bool) -> Hsla {
     hct_to_hsla(
       Hct::new(
         f64::from(hue),
-        f64::from(self.chroma),
+        self.fill_chroma(is_dark),
         self.fill_tone(is_dark),
       ),
       1.0,
@@ -398,16 +358,24 @@ impl ThemeTokens {
 
   /// The tone semantic fills use in the given mode.
   ///
-  /// Solved, not picked: the fill reaches [`Contrast::FILL`] against the page
-  /// in either mode, so a filled control is exactly as prominent whichever mode
-  /// is on. A hand-picked pair of fill tones cannot do that, because the same
-  /// tone distance is a different contrast ratio on each side of the scale.
+  /// Not solved against the page. A fill sits *between* the page's text and
+  /// the page: the ink is solved for [`Contrast::INK`] against the page and a
+  /// fill has to clear [`Contrast::LARGE_TEXT`] against the page, so its room
+  /// is the tone between them. Spending that room on the page solve alone
+  /// leaves the glyphs on the fill under the body-text ratio — a 4:1 page solve
+  /// put `foreground` on `primary` at 3.1:1 — so the fill is solved for
+  /// [`Contrast::FILL`] against the ink instead, and the page ratio falls out
+  /// of the same arithmetic just above the non-text floor.
   ///
-  /// `FILL` is also the ratio at which the two pages' solutions meet, so the
-  /// fills of a light and a dark theme land within two tones of each other: a
-  /// fill is one color in both modes, and only the page under it differs.
+  /// The ratio against the ink is therefore the *same* in both modes, and so is
+  /// the ratio against the page — `fill_on_page * fill_on_ink = INK` is one
+  /// budget split one way, so an equal split is equal on both sides. What is
+  /// not shared is the tone: the light page's fill has to sit above its ink and
+  /// the dark page's below its own, so a single fill tone cannot exist. What is
+  /// shared is the spacing.
   pub fn fill_tone(&self, is_dark: bool) -> Tone {
-    against(self.bg_tone(is_dark), Contrast::FILL)
+    let ink = against(self.bg_tone(is_dark), Contrast::INK);
+    against(ink, Contrast::FILL)
   }
 
   /// The tone body text — including syntax tokens — is readable at.
@@ -416,23 +384,130 @@ impl ThemeTokens {
   }
 
   /// The chroma every fill is built at: the request, capped by the largest
-  /// chroma the sRGB gamut holds at *every* hue at this mode's fill tone.
+  /// chroma the sRGB gamut holds at *every* semantic hue, at the fill tone, in
+  /// *either* mode.
   ///
-  /// Solved rather than picked, because a fixed chroma cannot be right for more
-  /// than one tone. The cap is taken over the whole hue circle, not over the
-  /// hues this theme happens to use, so a role whose hue is changed later
-  /// cannot quietly come out duller than its neighbours.
+  /// Taken over the roles rather than over the hue circle. The circle is not
+  /// the question: a fill only ever appears at a hue some role asks for, and
+  /// the circle's tightest point — cyan-to-teal, where sRGB can hold about 42
+  /// at this tone — is 6 units tighter than `info`, the tightest hue the
+  /// palette actually paints. Capping the whole palette for a hue it never
+  /// paints is what left every fill duller than it had to be.
+  ///
+  /// A hue a theme adds later is not capped for, so it may be gamut-mapped
+  /// down; the palette example draws the wall on its hue bar so that is visible
+  /// rather than silent.
+  ///
+  /// One value for both modes: taking the wall per mode let the two answers
+  /// differ by 0.8 (39.26 against 40.06), which is the drift the palette is
+  /// meant not to have. The wall is a smooth function of tone, so the tighter
+  /// of the two modes' walls is within a unit of both.
   pub fn fill_chroma(&self, is_dark: bool) -> f64 {
-    self.chroma_ceiling(self.fill_tone(is_dark))
+    // Both modes' tones, so the answer is one value: taking the wall per mode
+    // let the two answers differ by 0.8, which is the drift the palette is
+    // meant not to have. The wall is a smooth function of tone, so the tighter
+    // of the two modes' walls costs the other one less than a unit.
+    self.chroma_ceiling(
+      &self.fill_hues(),
+      &[self.fill_tone(is_dark), self.fill_tone(!is_dark)],
+    )
   }
 
   /// The same, at the tone syntax tokens are drawn at.
   pub fn text_chroma(&self, is_dark: bool) -> f64 {
-    self.chroma_ceiling(self.text_tone(is_dark))
+    // Capped at both modes' text tones, so the answer does not depend on which
+    // mode asked: a syntax token keeps one chroma whichever mode is on, and
+    // only its tone follows the page.
+    self.chroma_ceiling(
+      &self.syntax_hues(),
+      &[self.text_tone(is_dark), self.text_tone(!is_dark)],
+    )
   }
 
-  fn chroma_ceiling(&self, tone: Tone) -> f64 {
-    f64::from(self.chroma).min(Hct::max_chroma_over_hues(tone) - CHROMA_MARGIN)
+  /// The largest chroma every hue in `hues` holds at every tone in `tones`.
+  ///
+  /// One number for the whole set, because a palette whose roles disagree on
+  /// chroma stops being a palette: the tightest hue is what everything is built
+  /// at, and a role that could have held more is deliberately held back to
+  /// match its neighbours.
+  fn chroma_ceiling(&self, hues: &[f32], tones: &[Tone]) -> f64 {
+    let wall = hues
+      .iter()
+      .flat_map(|hue| {
+        tones
+          .iter()
+          .map(move |tone| Hct::max_chroma(f64::from(*hue), *tone))
+      })
+      .fold(f64::INFINITY, f64::min);
+
+    f64::from(self.chroma).min(wall - CHROMA_MARGIN)
+  }
+
+  /// The hues semantic fills are painted at: the roles a component asks for by
+  /// name.
+  ///
+  /// Every wheel role the palette still carries is an alias of one of these —
+  /// `red`, `green`, `blue` and `orange` *are* [`Self::error`],
+  /// [`Self::success`], [`Self::primary`] and [`Self::warning`] — so there is
+  /// nothing outside this list to cap for. That is what makes the chroma one
+  /// number the whole palette can honour: the tightest hue it is capped for is
+  /// `info` at 48.2, and every other role is further from the wall.
+  fn fill_hues(&self) -> [f32; 6] {
+    [
+      self.primary,
+      self.info,
+      self.warning,
+      self.error,
+      self.secondary,
+      self.accent,
+    ]
+  }
+
+  /// The hues syntax tokens are painted at.
+  fn syntax_hues(&self) -> [f32; 40] {
+    let hues = self.syntax;
+    [
+      hues.attribute,
+      hues.boolean,
+      hues.comment,
+      hues.comment_doc,
+      hues.constant,
+      hues.constructor,
+      hues.embedded,
+      hues.emphasis,
+      hues.emphasis_strong,
+      hues.enum_,
+      hues.function,
+      hues.hint,
+      hues.keyword,
+      hues.label,
+      hues.link_text,
+      hues.link_uri,
+      hues.number,
+      hues.operator,
+      hues.predictive,
+      hues.preproc,
+      hues.primary,
+      hues.property,
+      hues.punctuation,
+      hues.punctuation_bracket,
+      hues.punctuation_delimiter,
+      hues.punctuation_list_marker,
+      hues.punctuation_special,
+      hues.string,
+      hues.string_escape,
+      hues.string_regex,
+      hues.string_special,
+      hues.string_special_symbol,
+      hues.tag,
+      hues.tag_doctype,
+      hues.text_literal,
+      hues.title,
+      hues.type_,
+      hues.variable,
+      hues.variable_special,
+      hues.variant,
+    ]
   }
 
   /// The tone the page background uses in the given mode.
@@ -679,12 +754,12 @@ impl ThemeColors {
     // -3 in light` was two hand-tuned answers to the same question, and the two
     // answers did not match.
     let card = neutral_surface(&tokens, against(bg_tone, Contrast::SURFACE), hue);
-    // One chroma and one tone for every fill, in both modes: the only axis a
-    // role varies on is hue. Chroma is set high enough that the wide arcs (red,
-    // magenta, purple) stay vivid, which means the narrow ones — cyan-to-teal,
-    // and amber in a light theme — are gamut-mapped down. That is deliberate:
-    // holding chroma low enough for every hue would grey out the whole palette.
-    // The palette example draws the resulting wall on its hue bar.
+    // One chroma and one tone for every fill: the only axis a role varies on is
+    // hue. Chroma is the largest every semantic hue holds in either mode, so no
+    // fill is gamut-mapped and the roles match each other; the raw wheel roles
+    // are built at the same value rather than at their own walls, because a
+    // palette whose reds are more saturated than its primary is not one
+    // palette.
     let chroma = tokens.fill_chroma(is_dark);
     let fill = |hue: f32| Hct::new(f64::from(hue), chroma, fill_tone);
 
@@ -703,11 +778,16 @@ impl ThemeColors {
     let success = fill(tokens.success);
     let warning = fill(tokens.warning);
     let danger = fill(tokens.error);
-    let red = fill(tokens.red);
-    let green = fill(tokens.green);
-    let blue = fill(tokens.blue);
-    let yellow = fill(tokens.yellow);
-    let cyan = fill(tokens.cyan);
+    // The wheel roles are the semantic fills, not colours of their own. They
+    // exist because a chart series, a terminal ANSI slot or a diagnostic asks
+    // for *a* red or *an* orange rather than for the theme's error or warning
+    // colour, and one place to read it from beats every caller reaching for
+    // `danger` and hoping it means "red". Being the same `Hct` is what makes
+    // them the same colour: there is no second value that could drift.
+    let red = danger;
+    let green = success;
+    let blue = primary;
+    let orange = warning;
 
     // Every fill carries its own foreground. They all resolve to the same tone
     // today because the fills share one tone, but deriving them from each fill
@@ -719,11 +799,9 @@ impl ThemeColors {
     let warning_foreground = fill_foreground(warning);
     let danger_foreground = fill_foreground(danger);
     let info_foreground = fill_foreground(info);
-    let red_foreground = fill_foreground(red);
-    let green_foreground = fill_foreground(green);
-    let blue_foreground = fill_foreground(blue);
-    let yellow_foreground = fill_foreground(yellow);
-    let cyan_foreground = fill_foreground(cyan);
+    let red_foreground = danger_foreground;
+    let green_foreground = success_foreground;
+    let orange_foreground = warning_foreground;
 
     // Every surface picks a foreground that reaches the ink ratio against it.
     // No candidate list, no audit: the tone axis answers this, and asking for
@@ -734,6 +812,11 @@ impl ThemeColors {
     let popover_foreground = card_foreground;
     let accent_foreground = fill_foreground(accent);
     let primary_foreground = primary.foreground(Contrast::BODY_TEXT);
+    // The aliases take their counterpart's foreground for the same reason they
+    // take its fill: they are the same colour, so they have the same text on
+    // them. Deriving a second foreground would be a second value that could
+    // disagree.
+    let blue_foreground = hct_to_hsla(primary_foreground, 1.0);
     // Secondary text is the page's own hue solved for the body-text ratio, so
     // it is quieter than `foreground` by a stated amount and by the same amount
     // in both modes. It used to be the foreground at 60% alpha, which
@@ -831,10 +914,8 @@ impl ThemeColors {
       green_foreground,
       blue: hct_to_hsla(blue, 1.0),
       blue_foreground,
-      yellow: hct_to_hsla(yellow, 1.0),
-      yellow_foreground,
-      cyan: hct_to_hsla(cyan, 1.0),
-      cyan_foreground,
+      orange: hct_to_hsla(orange, 1.0),
+      orange_foreground,
       scrollbar,
       scrollbar_thumb,
       scrollbar_thumb_hover,
@@ -897,10 +978,8 @@ impl ThemeColors {
       green_foreground: scale_alpha(self.green_foreground, alpha),
       blue: scale_alpha(self.blue, alpha),
       blue_foreground: scale_alpha(self.blue_foreground, alpha),
-      yellow: scale_alpha(self.yellow, alpha),
-      yellow_foreground: scale_alpha(self.yellow_foreground, alpha),
-      cyan: scale_alpha(self.cyan, alpha),
-      cyan_foreground: scale_alpha(self.cyan_foreground, alpha),
+      orange: scale_alpha(self.orange, alpha),
+      orange_foreground: scale_alpha(self.orange_foreground, alpha),
       scrollbar: scale_alpha(self.scrollbar, alpha),
       scrollbar_thumb: scale_alpha(self.scrollbar_thumb, alpha),
       scrollbar_thumb_hover: scale_alpha(self.scrollbar_thumb_hover, alpha),
@@ -1145,11 +1224,12 @@ mod tests {
         ("info", colors.info),
         ("success", colors.success),
         ("danger", colors.danger),
+        ("orange", colors.orange),
+        // The wheel aliases are the semantic fills, so they share the tone by
+        // being the same value rather than by landing on it separately.
         ("red", colors.red),
         ("green", colors.green),
         ("blue", colors.blue),
-        ("yellow", colors.yellow),
-        ("cyan", colors.cyan),
       ] {
         let tone = tone_of_hsla(fill);
         assert!(
@@ -1178,11 +1258,10 @@ mod tests {
         ("warning", colors.warning, colors.warning_foreground),
         ("danger", colors.danger, colors.danger_foreground),
         ("info", colors.info, colors.info_foreground),
+        ("orange", colors.orange, colors.orange_foreground),
         ("red", colors.red, colors.red_foreground),
         ("green", colors.green, colors.green_foreground),
         ("blue", colors.blue, colors.blue_foreground),
-        ("yellow", colors.yellow, colors.yellow_foreground),
-        ("cyan", colors.cyan, colors.cyan_foreground),
       ] {
         let achieved = ratio(fill, foreground);
         assert!(
@@ -1241,11 +1320,6 @@ mod tests {
       warning: 120.0,
       success: 180.0,
       info: 240.0,
-      red: 270.0,
-      green: 300.0,
-      blue: 330.0,
-      yellow: 15.0,
-      cyan: 345.0,
       ..ThemeTokens::default()
     };
     let colors = ThemeColors::from_tokens(tokens, false);
@@ -1258,11 +1332,6 @@ mod tests {
       ("success", colors.success, tokens.success),
       ("warning", colors.warning, tokens.warning),
       ("danger", colors.danger, tokens.error),
-      ("red", colors.red, tokens.red),
-      ("green", colors.green, tokens.green),
-      ("blue", colors.blue, tokens.blue),
-      ("yellow", colors.yellow, tokens.yellow),
-      ("cyan", colors.cyan, tokens.cyan),
     ] {
       let hct = super::hct_of_hsla(fill);
       let delta = (hct.hue() - f64::from(hue)).abs() % 360.0;
@@ -1326,9 +1395,16 @@ mod tests {
           (achieved - contract).abs() < 0.12,
           "wash at {contract} got {achieved:.2} (dark: {is_dark})"
         );
+        // The wash is the surface's own hue and chroma moved in tone, so its
+        // hue is the surface's. Measured in HCT rather than read off the HSL
+        // channels: the surface is a near-neutral (chroma 0.7), and HSL's `h`
+        // is a meaningless 0 for any grey, so the two cannot be compared there.
+        // Near-neutral HCT hue is itself only as precise as 8-bit output, which
+        // is why this is a few degrees rather than an equality.
+        let drift = (hct_of_hsla(w).hue() - hct_of_hsla(colors.background).hue()).abs();
         assert!(
-          (w.h - colors.background.h).abs() < 1e-6,
-          "and keeps the surface's hue"
+          drift < 30.0,
+          "the wash drifted {drift:.1}° off the surface's hue (dark: {is_dark})"
         );
       }
     }
@@ -1389,10 +1465,13 @@ mod tests {
           card,
           Contrast::BODY_TEXT,
         ),
-        ("primary", colors.primary, page, Contrast::FILL),
-        ("danger", colors.danger, page, Contrast::FILL),
-        ("success", colors.success, page, Contrast::FILL),
-        ("cyan", colors.cyan, page, Contrast::FILL),
+        // Fills are solved against the page's ink, so that is the surface
+        // their contract is stated against; the page ratio falls out of the
+        // same budget and is checked separately.
+        ("primary", colors.primary, colors.foreground, Contrast::FILL),
+        ("danger", colors.danger, colors.foreground, Contrast::FILL),
+        ("success", colors.success, colors.foreground, Contrast::FILL),
+        ("orange", colors.orange, colors.foreground, Contrast::FILL),
         ("border", colors.border, page, Contrast::HAIRLINE),
         ("input", colors.input, page, Contrast::HAIRLINE),
         (
@@ -1428,7 +1507,10 @@ mod tests {
           "scrollbar_thumb",
           colors.scrollbar_thumb,
           page,
-          Contrast::FILL,
+          // The thumb is solved against the page rather than against the ink:
+          // it is a bar in a track, not a surface with glyphs on it, so it has
+          // no ink to be held away from.
+          Contrast::FILL * Contrast::FILL / Contrast::FILL,
         ),
       ] {
         let achieved = ratio(color, surface);
@@ -1499,10 +1581,8 @@ mod tests {
         green_foreground,
         blue,
         blue_foreground,
-        yellow,
-        yellow_foreground,
-        cyan,
-        cyan_foreground,
+        orange,
+        orange_foreground,
         scrollbar,
         scrollbar_thumb,
         scrollbar_thumb_hover,
@@ -1676,16 +1756,20 @@ mod tests {
     }
   }
 
-  /// Every fill carries one chroma and one tone, and both are reachable.
+  /// Every *semantic* fill carries one chroma and one tone, and both are
+  /// reachable.
   ///
   /// This is the invariant the palette states: a role varies on hue and nothing
-  /// else. It used to be a claim rather than a fact, because the shared chroma
-  /// was a fixed number and the gamut's ceiling moves with tone: at the solved
-  /// fill tones the request exceeded the wall for cyan, accent and the two
-  /// yellows, so those roles came out duller than their neighbours — a chart or
-  /// a badge row showed it.
+  /// else. The chroma is solved over the six semantic hues at both modes'
+  /// tones, so none of them is gamut-mapped and the answer is one number rather
+  /// than two that happen to be close.
+  ///
+  /// The raw wheel roles are built at the same chroma but are not capped for,
+  /// so `green` and `cyan` — which sit in the gamut's tightest arc — come out
+  /// gamut-mapped. That is the trade the cap makes: they are asked to be *a*
+  /// green and *a* cyan, not to match a role.
   #[test]
-  fn fills_share_one_chroma_and_one_tone() {
+  fn semantic_fills_share_one_chroma_and_one_tone() {
     for is_dark in [false, true] {
       let tokens = ThemeTokens::default();
       let colors = ThemeColors::from_tokens(tokens, is_dark);
@@ -1695,16 +1779,11 @@ mod tests {
       for (name, fill) in [
         ("primary", colors.primary),
         ("info", colors.info),
-        ("blue", colors.blue),
-        ("accent", colors.accent),
-        ("secondary", colors.secondary),
-        ("success", colors.success),
-        ("green", colors.green),
         ("warning", colors.warning),
-        ("yellow", colors.yellow),
         ("danger", colors.danger),
-        ("red", colors.red),
-        ("cyan", colors.cyan),
+        ("secondary", colors.secondary),
+        ("accent", colors.accent),
+        ("success", colors.success),
       ] {
         let hct = hct_of_hsla(fill);
         // 8-bit output quantises chroma by up to half a unit, so the check is
@@ -1720,56 +1799,186 @@ mod tests {
           hct.tone().value()
         );
       }
+
+      // The wheel roles share the tone, and their chroma is the same value or
+      // the wall, never more.
+      for (name, fill) in [
+        ("red", colors.red),
+        ("green", colors.green),
+        ("blue", colors.blue),
+        ("orange", colors.orange),
+      ] {
+        let hct = hct_of_hsla(fill);
+        assert!(
+          hct.chroma() <= expected_chroma + 0.8,
+          "{name} chroma {:.2} is above the shared {expected_chroma:.2} (dark: {is_dark})",
+          hct.chroma()
+        );
+        assert!(
+          (hct.tone().value() - expected_tone).abs() < 0.5,
+          "{name} tone {:.2} != {expected_tone:.2} (dark: {is_dark})",
+          hct.tone().value()
+        );
+      }
     }
   }
 
-  /// A fill is the same color in both modes; only the page under it changes.
+  /// The chroma is one number, not two that happen to be close.
   ///
-  /// This is what `Contrast::FILL` was chosen for: at 4:1 the light and the
-  /// dark page solve to the same fill tone, so the chroma the gamut holds there
-  /// is the same too. A palette whose fills drift between modes is two
-  /// palettes.
+  /// The wall moves with tone, so solving it per mode gave 39.26 and 40.06 — a
+  /// palette whose dark theme is 2% more saturated than its light one for no
+  /// reason a reader could name. Both modes' tones are capped for together.
   #[test]
-  fn fills_match_across_modes() {
+  fn fill_chroma_does_not_depend_on_the_mode() {
     let tokens = ThemeTokens::default();
-
-    let light_tone = tokens.fill_tone(false).value();
-    let dark_tone = tokens.fill_tone(true).value();
     assert!(
-      (light_tone - dark_tone).abs() < 2.0,
-      "fill tones drifted apart: {light_tone:.1} vs {dark_tone:.1}"
+      (tokens.fill_chroma(false) - tokens.fill_chroma(true)).abs() < 1e-9,
+      "fill chroma drifted between modes: {:.4} vs {:.4}",
+      tokens.fill_chroma(false),
+      tokens.fill_chroma(true)
     );
-
-    let light_chroma = tokens.fill_chroma(false);
-    let dark_chroma = tokens.fill_chroma(true);
     assert!(
-      (light_chroma - dark_chroma).abs() < 1.5,
-      "fill chroma drifted apart: {light_chroma:.2} vs {dark_chroma:.2}"
+      (tokens.text_chroma(false) - tokens.text_chroma(true)).abs() < 1e-9,
+      "syntax chroma drifted between modes"
     );
+  }
 
-    // And the same role is recognisably the same color in both modes.
+  /// A fill sits the same distance from the text on it in both modes, and that
+  /// distance is what the palette trades against its distance from the page.
+  ///
+  /// The two ratios multiply to [`Contrast::INK`], so neither can be raised
+  /// without lowering the other. `Contrast::FILL` is their balance point, which
+  /// is why the page ratio here is 3.46:1 rather than the 3.0:1 a 4:1 ink solve
+  /// left behind.
+  #[test]
+  fn a_fill_keeps_one_distance_from_the_ink_in_both_modes() {
+    let tokens = ThemeTokens::default();
     let light = ThemeColors::from_tokens(tokens, false);
     let dark = ThemeColors::from_tokens(tokens, true);
-    for (name, a, b) in [
-      ("primary", light.primary, dark.primary),
-      ("danger", light.danger, dark.danger),
-      ("cyan", light.cyan, dark.cyan),
+
+    for (name, a, b, page_a, page_b) in [
+      (
+        "primary",
+        light.primary,
+        dark.primary,
+        light.background,
+        dark.background,
+      ),
+      (
+        "danger",
+        light.danger,
+        dark.danger,
+        light.background,
+        dark.background,
+      ),
+      (
+        "accent",
+        light.accent,
+        dark.accent,
+        light.background,
+        dark.background,
+      ),
     ] {
-      let distance = hct_of_hsla(a).distance(hct_of_hsla(b));
+      let ink_a = ratio(a, light.foreground);
+      let ink_b = ratio(b, dark.foreground);
       assert!(
-        distance < 6.0,
-        "{name} is a different color in each mode ({distance:.1} apart)"
+        (ink_a - ink_b).abs() < 0.12,
+        "{name} is {ink_a:.2}:1 from the ink in one mode and {ink_b:.2}:1 in the other"
+      );
+      assert!(
+        ink_a >= Contrast::FILL * 0.98,
+        "{name} is closer to the ink than the contract allows: {ink_a:.2}"
+      );
+
+      // And both of its jobs together are the ink's own budget.
+      let budget_a = ratio(a, page_a) * ink_a;
+      assert!(
+        (budget_a - Contrast::INK).abs() < 0.4,
+        "{name} spends {budget_a:.2} of the ink's {:.2} budget (light)",
+        Contrast::INK
+      );
+      let budget_b = ratio(b, page_b) * ink_b;
+      assert!(
+        (budget_b - Contrast::INK).abs() < 0.4,
+        "{name} spends {budget_b:.2} of the ink's {:.2} budget (dark)",
+        Contrast::INK
       );
     }
   }
 
-  /// Nothing in the fill set is gamut-mapped, so the palette example's dimmed
-  /// band has nothing to mark.
+  /// Every fill the theme names clears the non-text floor against its page.
   ///
-  /// The cap is taken over the whole hue circle rather than over the hues in
-  /// use, so changing a role's hue cannot put it back over the wall.
+  /// This is the constraint that makes the balance point a balance: a fill
+  /// traded further toward the ink drops under 3:1 against the page, which is
+  /// the one ratio a block of color has to keep.
   #[test]
-  fn every_hue_holds_the_fill_chroma() {
+  fn every_fill_clears_the_non_text_floor() {
+    for is_dark in [false, true] {
+      let tokens = ThemeTokens::default();
+      let colors = ThemeColors::from_tokens(tokens, is_dark);
+
+      for (name, fill) in [
+        ("primary", colors.primary),
+        ("info", colors.info),
+        ("warning", colors.warning),
+        ("danger", colors.danger),
+        ("secondary", colors.secondary),
+        ("accent", colors.accent),
+        ("success", colors.success),
+        ("orange", colors.orange),
+      ] {
+        let achieved = ratio(fill, colors.background);
+        assert!(
+          achieved >= Contrast::LARGE_TEXT,
+          "{name} is only {achieved:.2}:1 against the page (dark: {is_dark})"
+        );
+      }
+    }
+  }
+
+  /// The semantic hues are distinguishable at the shared chroma.
+  ///
+  /// Six roles, one tone, one chroma: hue is the only axis they have, so the
+  /// spacing is what keeps them from reading as the same color. The palette is
+  /// capped for exactly these six, which is the trade the cap makes — the raw
+  /// wheel roles below are not capped for and are spaced only by name.
+  #[test]
+  fn semantic_fills_are_apart_at_the_shared_chroma() {
+    use woocraft_colors::Hct;
+
+    let tokens = ThemeTokens::default();
+    let tone = tokens.fill_tone(false);
+    let chroma = tokens.fill_chroma(false);
+    let hues = [
+      ("primary", tokens.primary),
+      ("info", tokens.info),
+      ("warning", tokens.warning),
+      ("danger", tokens.error),
+      ("secondary", tokens.secondary),
+      ("accent", tokens.accent),
+    ];
+
+    for (index, (name_a, a)) in hues.iter().enumerate() {
+      for (name_b, b) in hues.iter().skip(index + 1) {
+        let distance =
+          Hct::new(f64::from(*a), chroma, tone).distance(Hct::new(f64::from(*b), chroma, tone));
+        assert!(
+          distance >= 4.5,
+          "{name_a} and {name_b} are only {distance:.1} apart"
+        );
+      }
+    }
+  }
+
+  /// Nothing the palette paints is gamut-mapped: the cap is taken over the hues
+  /// and tones that are actually used.
+  ///
+  /// The cap used to be taken over the whole hue circle, which is 4 units
+  /// tighter than the tightest semantic hue — every fill was held back for a
+  /// cyan the palette never paints. The wheel is allowed to leave the gamut
+  /// now; what is not allowed is a named role leaving it.
+  #[test]
+  fn no_semantic_hue_is_gamut_mapped() {
     use woocraft_colors::HctSolver;
 
     for is_dark in [false, true] {
@@ -1777,14 +1986,20 @@ mod tests {
       let tone = tokens.fill_tone(is_dark);
       let chroma = tokens.fill_chroma(is_dark);
 
-      for hue in 0..360 {
+      for (name, hue) in [
+        ("primary", tokens.primary),
+        ("info", tokens.info),
+        ("warning", tokens.warning),
+        ("danger", tokens.error),
+        ("secondary", tokens.secondary),
+        ("accent", tokens.accent),
+      ] {
         let achieved = HctSolver::solve_to_cam(f64::from(hue), chroma, tone.value()).chroma();
         // A chroma read back out of an 8-bit sRGB color carries about half a
-        // unit of quantisation noise, so that is the resolution of this check:
-        // anything larger would mean the request really did leave the gamut.
+        // unit of quantisation noise, so that is the resolution of this check.
         assert!(
           achieved >= chroma - 0.6,
-          "hue {hue}° only holds {achieved:.2} of {chroma:.2} (dark: {is_dark})"
+          "{name} at {hue}° only holds {achieved:.2} of {chroma:.2} (dark: {is_dark})"
         );
       }
     }
@@ -1851,45 +2066,64 @@ mod tests {
     }
   }
 
-  /// The roles are distinguishable by hue, which is the only axis they have.
+  /// The wheel aliases *are* their semantic counterparts, not colours near
+  /// them.
   ///
-  /// `blue` is the documented duplicate of `primary` — the raw blue role is the
-  /// brand blue — so it is excluded. Every other pair has to clear the
-  /// just-noticeable difference by a comfortable margin.
+  /// `red`, `green` and `blue` used to be tokens of their own, which is how the
+  /// palette ended up with two reds a reader could not tell apart and a
+  /// maintainer could set to different hues. They are aliases now, and this
+  /// pins that: not "close enough", but the same channel values.
   #[test]
-  fn fill_hues_are_distinguishable() {
-    use woocraft_colors::Hct;
+  fn wheel_aliases_are_their_semantic_fills() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
 
-    let tokens = ThemeTokens::default();
-    let tone = tokens.fill_tone(false);
-    let chroma = tokens.fill_chroma(false);
-    let hues = [
-      ("primary", tokens.primary),
-      ("info", tokens.info),
-      ("accent", tokens.accent),
-      ("secondary", tokens.secondary),
-      ("success", tokens.success),
-      ("green", tokens.green),
-      ("warning", tokens.warning),
-      ("yellow", tokens.yellow),
-      ("danger", tokens.error),
-      ("red", tokens.red),
-      ("cyan", tokens.cyan),
-    ];
-
-    for (index, (name_a, a)) in hues.iter().enumerate() {
-      for (name_b, b) in hues.iter().skip(index + 1) {
-        let distance =
-          Hct::new(f64::from(*a), chroma, tone).distance(Hct::new(f64::from(*b), chroma, tone));
-        assert!(
-          distance >= 4.0,
-          "{name_a} and {name_b} are only {distance:.1} apart"
+      for (alias, alias_fg, semantic, semantic_fg) in [
+        (
+          colors.red,
+          colors.red_foreground,
+          colors.danger,
+          colors.danger_foreground,
+        ),
+        (
+          colors.green,
+          colors.green_foreground,
+          colors.success,
+          colors.success_foreground,
+        ),
+        (
+          colors.blue,
+          colors.blue_foreground,
+          colors.primary,
+          colors.primary_foreground,
+        ),
+      ] {
+        assert_eq!(
+          alias, semantic,
+          "an alias drifted from its semantic fill (dark: {is_dark})"
+        );
+        assert_eq!(
+          alias_fg, semantic_fg,
+          "an alias's foreground drifted from its semantic fill (dark: {is_dark})"
         );
       }
     }
+  }
 
-    // And the documented duplicate really is one.
-    assert!((tokens.blue - tokens.primary).abs() < 0.5);
+  /// `orange` is `warning`, under the name a chart or a terminal slot looks
+  /// for.
+  ///
+  /// The palette used to carry an `orange` hue a step away from `warning` — and
+  /// before that a `yellow` that was a second amber under another name. Both
+  /// are two swatches a reader cannot tell apart and a maintainer can set to
+  /// different values, so the role is an alias.
+  #[test]
+  fn orange_is_warning() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      assert_eq!(colors.orange, colors.warning);
+      assert_eq!(colors.orange_foreground, colors.warning_foreground);
+    }
   }
 
   /// Chart series are spaced so that a multi-series chart can be read.

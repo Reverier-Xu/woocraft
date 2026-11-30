@@ -30,20 +30,26 @@ impl Contrast {
   pub const HINT: f64 = 1.1;
   /// The ratio required for large text.
   pub const LARGE_TEXT: f64 = 3.0;
-  /// The ratio a semantic fill keeps against the page it sits on.
+  /// The ratio a fill keeps against the text set on it.
   ///
-  /// A fill is a non-text element — a button's body, a badge, a chart series —
-  /// and 4:1 sits comfortably above the non-text minimum of
-  /// [`Self::LARGE_TEXT`], so a filled control reads as a block of color rather
-  /// than as a boundary.
+  /// Not an independent number: a fill sits between the page and the page's own
+  /// text, and both of its jobs come out of one fixed budget. The ink is solved
+  /// for [`Self::INK`] against the page and a fill has to clear
+  /// [`Self::LARGE_TEXT`] against the page, so
   ///
-  /// It is the balance point, which is the interesting property: for a page at
-  /// L\* 98 and one at L\* 12, `sqrt((Y_light + 5) / (Y_dark + 5))` is 3.95, so
-  /// a fill solved for 4:1 lands on *the same tone* from either side — 51.4 and
-  /// 53.0 in the default themes. That is what makes a fill one color in both
-  /// modes instead of two, and it is why the palette can state that every fill
-  /// shares one tone and one chroma while only hue varies.
-  pub const FILL: f64 = 4.0;
+  /// ```text
+  /// fill_on_page * fill_on_ink = INK
+  /// ```
+  ///
+  /// — the two ratios cannot both be raised, only traded. Picking 4:1 against
+  /// the page (the previous value) spent the budget unevenly: 4.0:1 against the
+  /// ink but only 3.0:1 against the page, and 3.0:1 is the floor, so 8-bit
+  /// output put it under (2.98:1). The balance point is `FILL² = INK`, which
+  /// gives each side the same 3.46:1 — both clear the non-text floor with
+  /// margin, and the fill's own foreground lands there too.
+  ///
+  /// So this is `sqrt(INK)`, written out because `f64::sqrt` is not const.
+  pub const FILL: f64 = 3.464_101_615_137_754;
   /// The ratio a raised surface — a card, a popover, a drop target — keeps
   /// against the page beneath it.
   ///
@@ -81,6 +87,16 @@ impl Contrast {
   /// the hairline — the ratio is solved, never an opacity — for the same
   /// reason.
   pub const TRACK: f64 = 2.8;
+
+  /// How far past a solved ratio the solver places a tone, as a fraction of the
+  /// ratio itself.
+  ///
+  /// `0.5%` of a 12:1 ink is 0.06 of a ratio and of a 1.1:1 hint is 0.006 —
+  /// larger than the few thousandths 8-bit output can move a ratio by, and
+  /// small enough to be invisible. Being a fraction rather than an amount is
+  /// what makes the same contract land on the same ratio in a light and a dark
+  /// theme.
+  const ROUNDING_NUDGE: f64 = 0.005;
 
   /// The WCAG contrast ratio between two tones, `1.0..=21.0`.
   pub fn ratio_of_tones(a: Tone, b: Tone) -> f64 {
@@ -156,10 +172,20 @@ impl Contrast {
     // The ratio is only satisfied for a range of luminances because `Y` is
     // quantised by 8-bit output. Nudge past the boundary so rounding cannot
     // drop the result back under the requested ratio.
+    //
+    // The nudge is relative, not a fixed number of luminance units, and that is
+    // what makes a contract hold in both modes. `Y + 5` is the numerator of the
+    // ratio itself, so adding `epsilon * (Y + 5)` multiplies the ratio by
+    // `1 + epsilon` wherever it is solved: every token then clears its contract
+    // by the same percentage on a light page and on a dark one. A fixed offset
+    // is a different percentage at every tone — it put `INK` at 12.65:1 on one
+    // page and 12.09:1 on the other, and the ink's tone decided how much room a
+    // fill had left, so the two modes' fills drifted apart for no stated
+    // reason.
     let nudged = if lighter {
-      (target + 0.4).min(100.0)
+      ((target + 5.0) * (1.0 + Self::ROUNDING_NUDGE) - 5.0).min(100.0)
     } else {
-      (target - 0.4).max(0.0)
+      ((target + 5.0) / (1.0 + Self::ROUNDING_NUDGE) - 5.0).max(0.0)
     };
     let solved = Tone::from_luminance(nudged);
 
@@ -253,6 +279,58 @@ mod tests {
       Contrast::darker(Tone::new(90.0), Contrast::BODY_TEXT).expect("black is reachable");
     assert!(darker <= Tone::new(90.0));
     assert!(Contrast::ratio_of_tones(Tone::new(90.0), darker) >= Contrast::BODY_TEXT);
+  }
+
+  #[test]
+  fn a_contract_is_the_same_ratio_on_any_surface() {
+    // The property the palette leans on: solving `ratio` against a light
+    // surface and against a dark one lands on the *same* ratio, not merely on
+    // two ratios above it. Anything less means a token means something
+    // different in each mode — a fill that is 3.1:1 on the glyphs in one theme
+    // and 2.9:1 in the other is two palettes.
+    for ratio in [
+      Contrast::HINT,
+      Contrast::SURFACE,
+      Contrast::HAIRLINE,
+      Contrast::TRACK,
+      Contrast::BODY_TEXT,
+      Contrast::INK,
+    ] {
+      let light = Contrast::contrasting_tone(Tone::new(98.0), ratio).expect("reachable");
+      let dark = Contrast::contrasting_tone(Tone::new(12.0), ratio).expect("reachable");
+      let on_light = Contrast::ratio_of_tones(Tone::new(98.0), light);
+      let on_dark = Contrast::ratio_of_tones(Tone::new(12.0), dark);
+
+      assert!(
+        (on_light - on_dark).abs() < 1e-9,
+        "{ratio}:1 landed at {on_light:.6} and {on_dark:.6}"
+      );
+      assert!(
+        on_light >= ratio && on_light < ratio * 1.02,
+        "{ratio}:1 landed at {on_light:.6}, which is not just past the contract"
+      );
+    }
+  }
+
+  #[test]
+  fn a_fill_spends_its_budget_evenly() {
+    // The two ratios a fill owes are `fill_on_page` and `fill_on_ink`, and they
+    // multiply to `INK`: raising one lowers the other. `FILL` is their balance
+    // point, so both sides sit at the same distance above the non-text floor
+    // rather than one of them sitting on it.
+    assert!(
+      (Contrast::FILL * Contrast::FILL - Contrast::INK).abs() < 1e-9,
+      "FILL should be sqrt(INK), got {}",
+      Contrast::FILL
+    );
+    // Both sides clear the non-text floor with the same margin, which is what
+    // "balance" means here. Stated as a floor rather than as an assertion on
+    // the constants so it stays a check of the arithmetic.
+    let on_page = Contrast::INK / Contrast::FILL;
+    assert!((on_page - Contrast::FILL).abs() < 1e-9);
+    let floor = Contrast::LARGE_TEXT;
+    assert!(Contrast::FILL > floor);
+    assert!(on_page > floor);
   }
 
   #[test]
