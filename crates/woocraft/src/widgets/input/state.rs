@@ -570,6 +570,44 @@ impl InputState {
     shaped.x_for_index(display_index)
   }
 
+  /// Byte range of the word containing `offset`, for double-click selection.
+  ///
+  /// A word is a run of word characters (letters, digits and underscores). A
+  /// whitespace run selects as a whole, so double-clicking between two words
+  /// grabs the gap rather than a single space; any other punctuation selects
+  /// just the clicked character. Returns `None` past the end of the text.
+  fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
+    let offset = offset.min(text.len());
+    let ch = text[offset..].chars().next()?;
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+
+    let matches = |c: char| {
+      if ch.is_whitespace() {
+        c.is_whitespace()
+      } else {
+        is_word(c)
+      }
+    };
+
+    if !is_word(ch) && !ch.is_whitespace() {
+      return Some(offset..offset + ch.len_utf8());
+    }
+
+    let start = text[..offset]
+      .char_indices()
+      .rev()
+      .find(|(_, c)| !matches(*c))
+      .map(|(index, c)| index + c.len_utf8())
+      .unwrap_or(0);
+    let end = text[offset..]
+      .char_indices()
+      .find(|(_, c)| !matches(*c))
+      .map(|(index, _)| offset + index)
+      .unwrap_or(text.len());
+
+    Some(start..end)
+  }
+
   fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     if self.disabled {
       return;
@@ -588,6 +626,29 @@ impl InputState {
     self.selecting = true;
 
     let offset = self.byte_offset_for_mouse_position(event.position, window);
+
+    if event.button == MouseButton::Left {
+      // Double click selects the word under the pointer, triple click the
+      // whole value: the input is single-line, so a line is the field.
+      // `click_count` comes from the platform, no timing is needed here.
+      match event.click_count {
+        count if count >= 3 => {
+          self.selected_range = Selection::new(0, self.text.len());
+          self.ensure_cursor_visible(window);
+          cx.notify();
+          return;
+        }
+        2 => {
+          if let Some(range) = Self::word_range_at(&self.text, offset) {
+            self.selected_range = Selection::new(range.start, range.end);
+            self.ensure_cursor_visible(window);
+            cx.notify();
+            return;
+          }
+        }
+        _ => {}
+      }
+    }
     if event.button == MouseButton::Right {
       cx.stop_propagation();
       let selected = self.selected_range_normalized();
@@ -1758,5 +1819,100 @@ impl RenderOnce for Input {
       })
       .at_pointer()
       .into_any_element()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui::{
+    AppContext as _, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent, Render,
+    TestAppContext, VisualTestContext, Window, div, point, px,
+  };
+
+  use super::*;
+
+  struct Host(Entity<InputState>);
+
+  impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().w(px(300.)).child(Input::new(&self.0))
+    }
+  }
+
+  /// Opens an input showing `text` and hands back its state.
+  fn open<'a>(
+    cx: &'a mut TestAppContext, text: &'static str,
+  ) -> (Entity<InputState>, &'a mut VisualTestContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|_, cx| Host(cx.new(InputState::new)));
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value(text, window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+    (state, cx)
+  }
+
+  fn selected(state: &Entity<InputState>, cx: &mut VisualTestContext) -> String {
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      state.text[state.selected_range_normalized()].to_string()
+    })
+  }
+
+  /// Sends a click with the given click count to `x` inside the input.
+  fn click(state: &Entity<InputState>, cx: &mut VisualTestContext, x: f32, click_count: usize) {
+    // The input is at the origin of the probe; the text baseline sits in the
+    // middle of the component height.
+    let bounds = cx.update(|_, cx| state.read(cx).input_bounds);
+    let position = point(
+      bounds.origin.x + px(x),
+      bounds.origin.y + bounds.size.height / 2.,
+    );
+    cx.simulate_event(MouseDownEvent {
+      position,
+      modifiers: Modifiers::none(),
+      button: MouseButton::Left,
+      click_count,
+      first_mouse: false,
+    });
+  }
+
+  #[gpui::test]
+  fn double_click_selects_the_word_under_the_pointer(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "foo bar baz");
+
+    // "foo bar baz": x for the middle of "bar" (roughly 4-7 columns in).
+    click(&state, cx, 40., 2);
+    assert_eq!(selected(&state, cx), "bar");
+
+    // A plain click afterwards collapses the selection to the caret.
+    click(&state, cx, 40., 1);
+    assert_eq!(selected(&state, cx), "");
+  }
+
+  #[gpui::test]
+  fn triple_click_selects_the_whole_value(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "foo bar baz");
+
+    click(&state, cx, 40., 3);
+    assert_eq!(selected(&state, cx), "foo bar baz");
+  }
+
+  #[gpui::test]
+  fn double_click_on_whitespace_selects_the_space_run(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "foo   bar");
+
+    // The input is single-line: whitespace selects the run under the pointer.
+    let space_x = cx.update(|_, cx| {
+      let state = state.read(cx);
+      let (display, shaped) = state.cached_display();
+      shaped.x_for_index(state.text_byte_to_display_index(display, 4))
+    });
+    click(&state, cx, space_x.into(), 2);
+    assert_eq!(selected(&state, cx), "   ");
   }
 }
