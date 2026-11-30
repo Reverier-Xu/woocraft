@@ -224,79 +224,136 @@ impl ThemeStyle {
 }
 
 impl SyntaxColors {
-  pub fn from_tokens(tokens: &ThemeTokens) -> Self {
+  /// Builds the token styles for one mode.
+  ///
+  /// The mode is a parameter and not a property of the tokens: a syntax color
+  /// is text, so its tone is whichever tone this mode's page can carry glyphs
+  /// at. Comments go through the quiet derivation instead — same hue, a
+  /// fraction of the chroma — so a comment recedes instead of occupying a hue
+  /// of its own.
+  pub fn from_tokens(tokens: &ThemeTokens, is_dark: bool) -> Self {
     let hues = tokens.syntax;
     Self {
-      attribute: Some(ThemeStyle::with_color(tokens.syntax_color(hues.attribute))),
-      boolean: Some(ThemeStyle::with_color(tokens.syntax_color(hues.boolean))),
-      comment: Some(ThemeStyle::with_color(tokens.syntax_color(hues.comment))),
+      attribute: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.attribute, is_dark),
+      )),
+      boolean: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.boolean, is_dark),
+      )),
+      comment: Some(ThemeStyle::with_color(
+        tokens.comment_color_in_mode(hues.comment, is_dark),
+      )),
       comment_doc: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.comment_doc),
+        tokens.comment_color_in_mode(hues.comment_doc, is_dark),
       )),
-      constant: Some(ThemeStyle::with_color(tokens.syntax_color(hues.constant))),
+      constant: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.constant, is_dark),
+      )),
       constructor: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.constructor),
+        tokens.syntax_color_in_mode(hues.constructor, is_dark),
       )),
-      embedded: Some(ThemeStyle::with_color(tokens.syntax_color(hues.embedded))),
-      emphasis: Some(ThemeStyle::with_color(tokens.syntax_color(hues.emphasis))),
+      embedded: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.embedded, is_dark),
+      )),
+      emphasis: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.emphasis, is_dark),
+      )),
       emphasis_strong: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.emphasis_strong),
+        tokens.syntax_color_in_mode(hues.emphasis_strong, is_dark),
       )),
-      enum_: Some(ThemeStyle::with_color(tokens.syntax_color(hues.enum_))),
-      function: Some(ThemeStyle::with_color(tokens.syntax_color(hues.function))),
-      hint: Some(ThemeStyle::with_color(tokens.syntax_color(hues.hint))),
-      keyword: Some(ThemeStyle::with_color(tokens.syntax_color(hues.keyword))),
-      label: Some(ThemeStyle::with_color(tokens.syntax_color(hues.label))),
-      link_text: Some(ThemeStyle::with_color(tokens.syntax_color(hues.link_text))),
-      link_uri: Some(ThemeStyle::with_color(tokens.syntax_color(hues.link_uri))),
-      number: Some(ThemeStyle::with_color(tokens.syntax_color(hues.number))),
-      operator: Some(ThemeStyle::with_color(tokens.syntax_color(hues.operator))),
-      predictive: Some(ThemeStyle::with_color(tokens.syntax_color(hues.predictive))),
-      preproc: Some(ThemeStyle::with_color(tokens.syntax_color(hues.preproc))),
-      primary: Some(ThemeStyle::with_color(tokens.syntax_color(hues.primary))),
-      property: Some(ThemeStyle::with_color(tokens.syntax_color(hues.property))),
+      enum_: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.enum_, is_dark),
+      )),
+      function: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.function, is_dark),
+      )),
+      hint: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.hint, is_dark),
+      )),
+      keyword: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.keyword, is_dark),
+      )),
+      label: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.label, is_dark),
+      )),
+      link_text: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.link_text, is_dark),
+      )),
+      link_uri: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.link_uri, is_dark),
+      )),
+      number: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.number, is_dark),
+      )),
+      operator: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.operator, is_dark),
+      )),
+      predictive: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.predictive, is_dark),
+      )),
+      preproc: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.preproc, is_dark),
+      )),
+      primary: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.primary, is_dark),
+      )),
+      property: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.property, is_dark),
+      )),
       punctuation: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.punctuation),
+        tokens.syntax_color_in_mode(hues.punctuation, is_dark),
       )),
       punctuation_bracket: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.punctuation_bracket),
+        tokens.syntax_color_in_mode(hues.punctuation_bracket, is_dark),
       )),
       punctuation_delimiter: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.punctuation_delimiter),
+        tokens.syntax_color_in_mode(hues.punctuation_delimiter, is_dark),
       )),
       punctuation_list_marker: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.punctuation_list_marker),
+        tokens.syntax_color_in_mode(hues.punctuation_list_marker, is_dark),
       )),
       punctuation_special: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.punctuation_special),
+        tokens.syntax_color_in_mode(hues.punctuation_special, is_dark),
       )),
-      string: Some(ThemeStyle::with_color(tokens.syntax_color(hues.string))),
+      string: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.string, is_dark),
+      )),
       string_escape: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.string_escape),
+        tokens.syntax_color_in_mode(hues.string_escape, is_dark),
       )),
       string_regex: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.string_regex),
+        tokens.syntax_color_in_mode(hues.string_regex, is_dark),
       )),
       string_special: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.string_special),
+        tokens.syntax_color_in_mode(hues.string_special, is_dark),
       )),
       string_special_symbol: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.string_special_symbol),
+        tokens.syntax_color_in_mode(hues.string_special_symbol, is_dark),
       )),
-      tag: Some(ThemeStyle::with_color(tokens.syntax_color(hues.tag))),
+      tag: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.tag, is_dark),
+      )),
       tag_doctype: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.tag_doctype),
+        tokens.syntax_color_in_mode(hues.tag_doctype, is_dark),
       )),
       text_literal: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.text_literal),
+        tokens.syntax_color_in_mode(hues.text_literal, is_dark),
       )),
-      title: Some(ThemeStyle::with_color(tokens.syntax_color(hues.title))),
-      type_: Some(ThemeStyle::with_color(tokens.syntax_color(hues.type_))),
-      variable: Some(ThemeStyle::with_color(tokens.syntax_color(hues.variable))),
+      title: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.title, is_dark),
+      )),
+      type_: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.type_, is_dark),
+      )),
+      variable: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.variable, is_dark),
+      )),
       variable_special: Some(ThemeStyle::with_color(
-        tokens.syntax_color(hues.variable_special),
+        tokens.syntax_color_in_mode(hues.variable_special, is_dark),
       )),
-      variant: Some(ThemeStyle::with_color(tokens.syntax_color(hues.variant))),
+      variant: Some(ThemeStyle::with_color(
+        tokens.syntax_color_in_mode(hues.variant, is_dark),
+      )),
     }
   }
 
@@ -557,7 +614,7 @@ impl HighlightTheme {
         editor_active_line_number: Some(colors.editor_active_line_number),
         editor_invisible: Some(colors.editor_invisible),
         status: StatusColors::default(),
-        syntax: SyntaxColors::from_tokens(&tokens),
+        syntax: SyntaxColors::from_tokens(&tokens, appearance.is_dark()),
       },
     }
   }

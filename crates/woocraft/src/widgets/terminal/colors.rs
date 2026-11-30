@@ -36,7 +36,7 @@ impl TerminalPalette {
   pub fn from_theme(theme: &crate::Theme) -> Self {
     let colors = &theme.colors;
     let tokens = &theme.tokens;
-    let magenta = tokens.syntax_color(300.0);
+    let magenta = tokens.syntax_color_in_mode(300.0, theme.mode.is_dark());
 
     let base = [
       colors.editor_background, // black

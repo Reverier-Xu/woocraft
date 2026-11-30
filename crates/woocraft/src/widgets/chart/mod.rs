@@ -15,23 +15,26 @@ pub use candlestick_chart::CandlestickChart;
 pub use line_chart::LineChart;
 pub use pie_chart::PieChart;
 
-/// Default series colour, cycling through the theme's accent ramp.
+/// Default series colours, cycling through the theme's series hues.
 ///
 /// Shared by every chart so a multi-series line/area chart and a pie chart
 /// paint the same colours for the same series index.
+///
+/// The series used to be a list of semantic fills, which repeats: `primary` and
+/// `blue` are the same hue, so are `success`/`green`, `warning`/`yellow` and
+/// `danger`/`red`, and `accent` sits three CAM16-UCS units from `cyan`. A
+/// ten-series chart therefore showed five distinguishable colours and two near
+/// twins. The hues in [`ThemeTokens::series`] are spaced by measured distance
+/// instead, and the first series is the brand colour so a single-series chart
+/// still looks like the theme it is drawn in.
 #[inline]
 pub(super) fn palette(index: usize, cx: &App) -> Hsla {
-  let colors = [
-    cx.theme().primary,
-    cx.theme().accent,
-    cx.theme().success,
-    cx.theme().warning,
-    cx.theme().danger,
-    cx.theme().blue,
-    cx.theme().cyan,
-    cx.theme().green,
-    cx.theme().yellow,
-    cx.theme().red,
-  ];
-  colors[index % colors.len()]
+  let theme = cx.theme();
+  if index == 0 {
+    theme.primary
+  } else {
+    let series = theme.tokens.series;
+    let hue = series[(index - 1) % series.len()];
+    theme.tokens.fill_color_in_mode(hue, theme.mode.is_dark())
+  }
 }

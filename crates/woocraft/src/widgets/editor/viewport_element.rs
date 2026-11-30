@@ -135,8 +135,8 @@ impl PartialEq for HighlightThemeSource {
       && self.tokens.info == other.tokens.info
       && self.tokens.accent == other.tokens.accent
       && self.tokens.chroma == other.tokens.chroma
-      && self.tokens.light_fill_tone == other.tokens.light_fill_tone
-      && self.tokens.dark_fill_tone == other.tokens.dark_fill_tone
+      && self.tokens.light_bg_tone == other.tokens.light_bg_tone
+      && self.tokens.dark_bg_tone == other.tokens.dark_bg_tone
   }
 }
 
