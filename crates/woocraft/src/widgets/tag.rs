@@ -22,11 +22,11 @@
 //! ```
 
 use gpui::{
-  AbsoluteLength, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-  RenderOnce, StyleRefinement, Styled, Window, div, rems,
+  AbsoluteLength, AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, StyleRefinement,
+  Styled, Window, div, rems,
 };
 
-use crate::{ActiveTheme, Size, StyleSized, StyledExt, step, toward_surface};
+use crate::{ActiveTheme, Size, StyleSized, StyledExt};
 
 /// Color variant for the tag/label component.
 ///
@@ -238,15 +238,14 @@ impl RenderOnce for Tag {
       default_fg
     };
     let rounded = self.rounded.unwrap_or(cx.theme().radius.into());
-    // A hovered tag steps its own fill back toward the page by a stated
-    // fraction, so the feedback is the same on a light and a dark page. It used
-    // to fade the whole tag, text included, which is a different amount of
-    // change on each polarity.
-    let hover_bg = toward_surface(cx.theme().background, bg, step::TOWARD);
 
     // Tag/Badge Medium = Small Input Size
     let size = self.size.smaller();
 
+    // No hover background. A tag is a label, not a control: nothing happens
+    // when it is clicked, so a background that lights up under the pointer
+    // promises an affordance the widget does not have. A tag that *is*
+    // clickable is wrapped in a button, which brings its own feedback.
     div()
       .flex()
       .items_center()
@@ -258,7 +257,6 @@ impl RenderOnce for Tag {
       .text_color(fg)
       .border_color(default_border)
       .rounded(rounded)
-      .hover(move |this| this.bg(hover_bg))
       .refine_style(&self.style)
       .children(self.children)
   }

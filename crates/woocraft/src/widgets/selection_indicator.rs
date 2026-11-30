@@ -13,11 +13,10 @@ use gpui::{
   ParentElement, RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
   prelude::FluentBuilder as _,
 };
-use woocraft_colors::Contrast;
 
 use crate::{
   ActiveTheme, Easing, Icon, IconName, Sizable, Size, StyleSized, StyledExt, Transition, h_flex,
-  transition, wash,
+  transition,
 };
 
 pub(super) type SelectionClickHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
@@ -114,12 +113,6 @@ impl RenderOnce for SelectionIndicator {
       (mark, opacity)
     });
 
-    // Hover and press are washes on the page, solved for a ratio, rather than a
-    // fade of the whole row: a fade of the element is a different amount of
-    // change on a light page than on a dark one.
-    let hover_bg = wash(cx.theme().background, Contrast::HINT);
-    let active_bg = wash(cx.theme().background, Contrast::SURFACE);
-
     h_flex()
       .id(id)
       .items_center()
@@ -160,12 +153,12 @@ impl RenderOnce for SelectionIndicator {
       .when(!disabled, |this| {
         this.track_focus(&focus_handle.tab_stop(tab_stop).tab_index(tab_index))
       })
-      .when(!disabled, |this| {
-        this
-          .cursor_pointer()
-          .hover(move |this| this.bg(hover_bg))
-          .active(move |this| this.bg(active_bg))
-      })
+      // No hover or press background. A checkbox or a radio is a *state*
+      // control, not a button: the thing that changes under the pointer is the
+      // indicator, and it already cross-fades its fill and border when it is
+      // toggled. Painting a wash behind the whole row would have the row react
+      // to a pointer that has not decided anything yet.
+      .when(!disabled, |this| this.cursor_pointer())
       .on_mouse_down(MouseButton::Left, |_, window, _| {
         window.prevent_default();
       })
