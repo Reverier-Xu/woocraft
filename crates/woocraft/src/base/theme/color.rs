@@ -251,7 +251,7 @@ pub struct ThemeTokens {
   ///
   /// `4` is also the largest whole number the default page can ask for: the
   /// gamut holds about 5.5 at tone 98 for this hue, so a larger request would
-  /// be taken down to the wall at the page while the card, seven tones lower,
+  /// be taken down to the wall at the page while the card, four tones lower,
   /// held the request — the page would be the least tinted surface in its own
   /// ramp. It is the same number Material 3 uses for its neutral palette,
   /// raised to 6 in 2023 for surfaces it keeps at a lower tone.
@@ -852,12 +852,14 @@ impl ThemeColors {
     // them. Deriving a second foreground would be a second value that could
     // disagree.
     let blue_foreground = hct_to_hsla(primary_foreground, 1.0);
-    // Secondary text is the page's own hue solved for the body-text ratio, so
-    // it is quieter than `foreground` by a stated amount and by the same amount
-    // in both modes. It used to be the foreground at 60% alpha, which
-    // composited to 3.8:1 on the light page and 5.2:1 on the dark one — below
-    // the body-text ratio in one mode and well above it in the other.
-    let muted_foreground = hct_to_hsla(background.foreground(Contrast::BODY_TEXT), 1.0);
+    // Secondary text is the page's own hue solved for the secondary-text
+    // ratio, so it is quieter than `foreground` by a stated amount and by the
+    // same amount in both modes. It used to be the foreground at 60% alpha,
+    // which composited to 3.8:1 on the light page and 5.2:1 on the dark one —
+    // below the body-text ratio in one mode and well above it in the other —
+    // and then the body-text floor, which on a near-white page is the grey of a
+    // disabled control rather than the grey of a label.
+    let muted_foreground = hct_to_hsla(background.foreground(Contrast::SECONDARY_TEXT), 1.0);
     let secondary_foreground = fill_foreground(secondary);
 
     // An edge is an opaque tone, not the text colour at an opacity: alpha
@@ -900,7 +902,13 @@ impl ThemeColors {
     // a row without competing with the code on it, and they mark it at the same
     // depth in both modes.
     let editor_active_line = hct_to_hsla(background.foreground(Contrast::HINT), 1.0);
-    let editor_line_number = track;
+    // Gutter numbers are read, so they are solved as secondary text rather than
+    // as chrome. They used to borrow the track, which was a recessed control's
+    // tone — and once a control's surface moved back up next to the page, the
+    // track's tone stopped meaning "a grey you can read" at all. Editors put
+    // their gutter at 4.3:1 against the page; secondary text is one step above
+    // that and the same step in either mode.
+    let editor_line_number = hct_to_hsla(background.foreground(Contrast::SECONDARY_TEXT), 1.0);
     let editor_active_line_number = hct_to_hsla(foreground, 1.0);
     let editor_invisible = hct_to_hsla(background.foreground(Contrast::HAIRLINE), 1.0);
     // A hover step is a fraction of the distance back toward the page, so it
@@ -1375,11 +1383,11 @@ mod tests {
   }
 
   #[test]
-  fn muted_foreground_is_solved_for_body_text() {
-    // Secondary text is the page's own hue solved for the body-text ratio — not
-    // the foreground at an alpha, which composited to 3.8:1 on the light page
-    // and 5.2:1 on the dark one: below the contract in one mode, far above it
-    // in the other.
+  fn muted_foreground_is_solved_for_secondary_text() {
+    // Secondary text is the page's own hue solved for the secondary-text
+    // ratio — not the foreground at an alpha, which composited to 3.8:1 on the
+    // light page and 5.2:1 on the dark one, and not the body-text floor, which
+    // is where a label turns into the grey of a disabled control.
     for is_dark in [false, true] {
       let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
       assert!(
@@ -1389,8 +1397,9 @@ mod tests {
 
       let achieved = ratio(colors.background, colors.muted_foreground);
       assert!(
-        (achieved - Contrast::BODY_TEXT).abs() < 0.15,
-        "muted text sits at the body-text ratio in both modes, got {achieved:.2} (dark: {is_dark})"
+        (achieved - Contrast::SECONDARY_TEXT).abs() < 0.15,
+        "muted text sits at the secondary-text ratio in both modes, got {achieved:.2} \
+         (dark: {is_dark})"
       );
       // Quieter than the ink, and the same hue family as the page.
       assert!(
@@ -1655,7 +1664,7 @@ mod tests {
           "muted_foreground",
           colors.muted_foreground,
           page,
-          Contrast::BODY_TEXT,
+          Contrast::SECONDARY_TEXT,
         ),
         (
           "tab_foreground",
@@ -1693,7 +1702,7 @@ mod tests {
           "editor_line_number",
           colors.editor_line_number,
           page,
-          Contrast::TRACK,
+          Contrast::SECONDARY_TEXT,
         ),
         (
           "editor_active_line",
@@ -2046,8 +2055,8 @@ mod tests {
   ///
   /// The two ratios multiply to [`Contrast::INK`], so neither can be raised
   /// without lowering the other. `Contrast::FILL` is their balance point, which
-  /// is why the page ratio here is 3.46:1 rather than the 3.0:1 a 4:1 ink solve
-  /// left behind.
+  /// is why the page ratio here is the same 3.87:1 as the ink ratio rather than
+  /// the 3.0:1 a 4:1 page solve left behind.
   #[test]
   fn a_fill_keeps_one_distance_from_the_ink_in_both_modes() {
     let tokens = ThemeTokens::default();

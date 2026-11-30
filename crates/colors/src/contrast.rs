@@ -27,7 +27,13 @@ impl Contrast {
   /// The smallest step that is still a step. It exists so that "barely there"
   /// is a stated amount rather than a per-mode alpha, which is what made the
   /// same band 1.09:1 on the light page and 1.22:1 on the dark one.
-  pub const HINT: f64 = 1.1;
+  ///
+  /// Editors bracket this one: VS Code's current-line band is `#F3F3F3` over
+  /// `#FFFFFF`, 1.02:1, and Material 3's hover state layer is 8% of the
+  /// on-surface color, about 1.2:1. 1.06:1 sits above the first — a band has to
+  /// survive 8-bit output on a near-white page — and well under the second,
+  /// because a row you are merely pointing at is not a pressed control.
+  pub const HINT: f64 = 1.06;
   /// The ratio required for large text.
   pub const LARGE_TEXT: f64 = 3.0;
   /// The ratio a fill keeps against the text set on it.
@@ -41,37 +47,77 @@ impl Contrast {
   /// fill_on_page * fill_on_ink = INK
   /// ```
   ///
-  /// — the two ratios cannot both be raised, only traded. Picking 4:1 against
-  /// the page (the previous value) spent the budget unevenly: 4.0:1 against the
-  /// ink but only 3.0:1 against the page, and 3.0:1 is the floor, so 8-bit
-  /// output put it under (2.98:1). The balance point is `FILL² = INK`, which
-  /// gives each side the same 3.46:1 — both clear the non-text floor with
-  /// margin, and the fill's own foreground lands there too.
+  /// — the two ratios cannot both be raised, only traded. The balance point is
+  /// `FILL² = INK`, which gives each side the same ratio: both clear the
+  /// non-text floor ([`Self::LARGE_TEXT`]) with the same margin, and the fill's
+  /// own foreground lands there too.
   ///
-  /// So this is `sqrt(INK)`, written out because `f64::sqrt` is not const.
-  pub const FILL: f64 = 3.464_101_615_137_754;
-  /// The ratio a raised surface — a card, a popover, a drop target — keeps
-  /// against the page beneath it.
+  /// So this is `sqrt(INK)`, written out because `f64::sqrt` is not const. It
+  /// moves whenever `INK` does — 3.74 now, 3.46 when the ink was 12:1 — and the
+  /// test `a_fill_spends_its_budget_evenly` is what holds the two together.
+  pub const FILL: f64 = 3.741_657_386_773_941_3;
+  /// The ratio a raised surface — a card, a popover, a menu, a drop target —
+  /// keeps against the page beneath it.
   ///
-  /// Small, because elevation is a hint and not a boundary, but solved rather
-  /// than picked so "raised" is the same amount of raised in both modes.
-  pub const SURFACE: f64 = 1.2;
+  /// Elevation is a hint and not a boundary, so this is small, but how small
+  /// is worth stating: every design system that draws a card solves the same
+  /// question, and the answers bunch up. Material 3's theme containers step
+  /// from tone 98 to 96, 94, 92 and 90 — 1.05:1 to 1.23:1, with the container
+  /// a *card* would use at 1.11:1. Radix's component background is 1.11:1.
+  /// Fluent's card is 1.07:1. VS Code's editor against its sidebar is 1.06:1.
+  /// 1.1:1 is the middle of that range and the value two of the four publish.
+  ///
+  /// It used to be 1.2:1, which is Material 3's *deepest* container — a colour
+  /// that system reserves for the most prominent tonal surface, not for the one
+  /// a menu is painted in. On a tone-98 page that landed every card at tone 91
+  /// (`#E5E4E8` in this palette), so the second-most-common colour in the whole
+  /// UI was a mid grey and a light theme read as dirty rather than as light.
+  pub const SURFACE: f64 = 1.1;
   /// The ratio a selection wash keeps against the surface it covers.
   ///
   /// A wash has to read as a highlight while leaving the text on top of it at
   /// its own contract, so it is the lightest step that is still visible.
   pub const SELECTION: f64 = 1.3;
-  /// The ratio required for body text.
+  /// The ratio body text is solved for, and the floor this whole scale is built
+  /// on: WCAG's minimum for text below the large-text size, which every piece
+  /// of prose in the library is.
   pub const BODY_TEXT: f64 = 4.5;
+  /// The ratio secondary text — a label, a caption, an inactive tab — keeps
+  /// against its surface.
+  ///
+  /// Between the body-text floor and the enhanced level, at what the systems
+  /// this palette is measured against actually use: Material 3's
+  /// `onSurfaceVariant` is 8.9:1 against its surface, Fluent's secondary text
+  /// 6.0:1, Radix's step 11 5.8:1, VS Code's muted foreground 4.3:1. 6:1 is the
+  /// middle of that range.
+  ///
+  /// Secondary text used to be solved for [`Self::BODY_TEXT`], which is the
+  /// floor for text that *must* be read. At the floor a label is not quieter
+  /// than the prose beside it, it is greyer — on a near-white page a 4.5:1 grey
+  /// is what a disabled control looks like, and a screen full of them reads as
+  /// washed out rather than as calm.
+  pub const SECONDARY_TEXT: f64 = 6.0;
   /// The ratio required for the enhanced level.
   pub const ENHANCED: f64 = 7.0;
   /// The ratio a page's own text is solved for.
   ///
-  /// Well past [`Self::ENHANCED`]: a ratio met exactly is a threshold passed,
-  /// not an ink, and text solved there reads as grey no matter the hue. This is
-  /// the strength at which the surface's own text looks like the surface's own
-  /// text in both modes.
-  pub const INK: f64 = 12.0;
+  /// Well past [`Self::ENHANCED`], and just under every system this palette is
+  /// compared against: Material 3's `onSurface` is 16.3:1 against its surface,
+  /// Radix's step 12 16.0:1, VS Code's foreground 15.7:1, Fluent's primary text
+  /// 15.4:1. A ratio met exactly is a threshold passed, not an ink, and text
+  /// solved at the threshold reads as grey no matter the hue.
+  ///
+  /// It used to be 12:1, which is below every one of them: the light page's ink
+  /// came out at tone 21 (`#323336`) where all four systems put theirs at tone
+  /// 10..13, so the text that should anchor a light theme was itself grey.
+  ///
+  /// 14:1 rather than the 15.4 those systems publish is the two-mode bargain
+  /// this palette can keep. A ratio is the same in both modes by design, and
+  /// this palette's dark page sits at tone 12 where Material 3's sits at 6: the
+  /// same 15.5:1 there paints dark text at tone 97, near white, where all four
+  /// stop at 90..93. 14:1 lands at tone 16 on the light page and 93 on the dark
+  /// one — inside the band, at both ends.
+  pub const INK: f64 = 14.0;
   /// The ratio a hairline sits at against the surface it rules.
   ///
   /// Borders and dividers are not text: they mark an edge, so the ratio is
@@ -79,14 +125,29 @@ impl Contrast {
   /// over a surface is linear in luminance, which makes the same alpha vanish
   /// on a light surface and stand out on a dark one; solving the tone instead
   /// gives the same edge in both modes.
-  pub const HAIRLINE: f64 = 1.6;
-  /// The ratio a recessed track sits at against the surface it is cut into.
   ///
-  /// A track is chrome, not text: it marks the empty part of a control, so it
-  /// is stronger than a [`Self::HAIRLINE`] but nowhere near text. Same rule as
-  /// the hairline — the ratio is solved, never an opacity — for the same
-  /// reason.
-  pub const TRACK: f64 = 2.8;
+  /// The published answers to this one spread wider than any other: Material
+  /// 3's `outlineVariant` is 1.62:1, VS Code's sidebar border 1.19:1, Fluent's
+  /// divider 1.14:1, Radix's step 6 1.37:1. 1.35:1 is the Radix answer, near
+  /// the median, and it is the right one here because this palette *does* draw
+  /// a border around every card and popover — Material 3 can afford the heavier
+  /// outline because it edges dividers inside filled containers and leaves the
+  /// containers themselves borderless.
+  pub const HAIRLINE: f64 = 1.35;
+  /// The ratio a recessed track, a chip or another inset chrome keeps against
+  /// the surface it is cut into.
+  ///
+  /// A tag's background, an avatar's, the empty part of a slider, the pill
+  /// behind a segmented control: all of them are a control's *own* surface, and
+  /// every system puts that surface close to the page it sits on — Material 3's
+  /// `surfaceVariant` is 1.23:1, Radix's step 3 1.11:1, Fluent's control fill
+  /// 1.07:1.
+  ///
+  /// It used to be 2.8:1, which put a neutral tag at tone 62 in a light theme —
+  /// a mid grey block, and one whose own text only reached 4.2:1 on it. No
+  /// system in the survey puts an inset surface anywhere near that depth; 2.8:1
+  /// is where they put a *strong border*, and Radix's is 1.86:1.
+  pub const TRACK: f64 = 1.2;
 
   /// How far past a solved ratio the solver places a tone, as a fraction of the
   /// ratio itself.
