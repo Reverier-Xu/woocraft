@@ -39,6 +39,9 @@ pub struct Hct {
   srgb: Srgb,
 }
 
+/// A chroma no sRGB color can reach, so asking for it returns the gamut edge.
+const IMPOSSIBLE_CHROMA: f64 = 1_000.0;
+
 impl Hct {
   /// The color for the given hue, chroma and tone.
   ///
@@ -48,6 +51,50 @@ impl Hct {
   pub fn new(hue: f64, chroma: f64, tone: Tone) -> Self {
     let srgb = HctSolver::solve(hue, chroma, tone.value());
     Self::from_srgb(srgb)
+  }
+
+  /// The largest chroma the sRGB gamut holds at this hue and tone.
+  ///
+  /// A palette that shares one chroma across its roles needs the value that
+  /// *every* hue can hold at the tone the fills sit at, or the tightest hues
+  /// are silently gamut-mapped down and the roles stop matching. The gamut
+  /// surface is what the solver bisects to, so asking it for an impossible
+  /// chroma returns the boundary point — one solve, no search.
+  pub fn max_chroma(hue: f64, tone: Tone) -> f64 {
+    HctSolver::solve_to_cam(hue, IMPOSSIBLE_CHROMA, tone.value()).chroma()
+  }
+
+  /// The largest chroma that *every* hue holds at this tone.
+  ///
+  /// Scanned rather than derived: the gamut's pinch point moves with tone and
+  /// there is no closed form for it, but it is a smooth function of hue, so a
+  /// coarse sweep plus a refinement around its minimum is enough. Nothing here
+  /// assumes where the pinch is — an earlier palette kept a chroma that fitted
+  /// tone 62 and silently overflowed the gamut once the fills were solved to a
+  /// lower tone.
+  pub fn max_chroma_over_hues(tone: Tone) -> f64 {
+    const COARSE_STEP: i32 = 5;
+
+    let mut best = f64::INFINITY;
+    let mut at = 0i32;
+    for step in 0..(360 / COARSE_STEP) {
+      let hue = step as f64 * f64::from(COARSE_STEP);
+      let ceiling = Self::max_chroma(hue, tone);
+      if ceiling < best {
+        best = ceiling;
+        at = step * COARSE_STEP;
+      }
+    }
+
+    // Refine one degree either side of the coarse minimum: the sweep can land
+    // up to half a step away, and the palette would otherwise ship a chroma a
+    // few hundredths over the wall.
+    for offset in -COARSE_STEP..=COARSE_STEP {
+      let hue = (at + offset).rem_euclid(360) as f64;
+      best = best.min(Self::max_chroma(hue, tone));
+    }
+
+    best
   }
 
   /// The HCT coordinates of an sRGB color.

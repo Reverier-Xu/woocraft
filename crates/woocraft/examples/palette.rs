@@ -13,7 +13,7 @@ use woocraft::{
   ActiveTheme, Button, Scroll, Selectable, Sizable, StyledExt, SyntaxTokenHues, Theme, ThemeMode,
   TitleBar, h_flex, v_flex, window_border,
 };
-use woocraft_colors::{Hct, Tone};
+use woocraft_colors::{Hct, HctSolver};
 
 struct PaletteWindow;
 
@@ -67,15 +67,19 @@ struct HueMark {
   hue: f64,
 }
 
-/// A 0..360° hue bar painted at the theme's fill chroma and tone, with the
-/// semantic hues marked on it.
+/// A 0..360° hue bar painted at the theme's solved fill chroma and tone, with
+/// the semantic hues marked on it.
 ///
 /// This is the acceptance tool for palette work: it shows where each role's hue
 /// actually lands in CAM16, which is not where an evenly spaced hue wheel would
 /// put it, and it shows the gamut ceiling as a dimmed band so it is obvious
 /// which hues had to be gamut-mapped down.
-fn hue_bar(tokens: &woocraft::ThemeTokens, tone: Tone, cx: &App) -> impl IntoElement {
-  let chroma = f64::from(tokens.chroma);
+fn hue_bar(tokens: &woocraft::ThemeTokens, is_dark: bool, cx: &App) -> impl IntoElement {
+  // The chroma the fills are actually built at, not the requested ceiling: the
+  // bar is the acceptance picture for the whole palette, so it has to be drawn
+  // with the number the palette used.
+  let chroma = tokens.fill_chroma(is_dark);
+  let tone = tokens.fill_tone(is_dark);
   let marks: Vec<HueMark> = vec![
     HueMark {
       name: "primary",
@@ -132,7 +136,12 @@ fn hue_bar(tokens: &woocraft::ThemeTokens, tone: Tone, cx: &App) -> impl IntoEle
   let samples: Vec<(Hsla, bool)> = (0..360)
     .map(|hue| {
       let requested = Hct::new(f64::from(hue), chroma, tone);
-      let clipped = requested.chroma() < chroma - 0.5;
+      // Ask the solver what it actually reached rather than reading the chroma
+      // back out of the 8-bit color: the round trip carries half a unit of
+      // quantisation noise, which is the same size as the signal here.
+      let achieved = HctSolver::solve_to_cam(f64::from(hue), chroma, tone.value()).chroma();
+      // One unit: a chroma read back from an 8-bit color is noisy by half that.
+      let clipped = achieved < chroma - 1.0;
       let mut hsla = color_of(requested);
       // Dim the clipped arcs so the gamut wall is visible at a glance.
       if clipped {
@@ -163,8 +172,9 @@ fn hue_bar(tokens: &woocraft::ThemeTokens, tone: Tone, cx: &App) -> impl IntoEle
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(format!(
-              "chroma {:.0} · tone {:.0} · dimmed arcs are gamut-mapped",
+              "chroma {:.1} (requested {:.0}) · tone {:.1} · dimmed arcs are gamut-mapped",
               chroma,
+              tokens.chroma,
               tone.value()
             )),
         ),
@@ -483,13 +493,15 @@ impl Render for PaletteWindow {
                   .text_xs()
                   .text_color(cx.theme().muted_foreground)
                   .child(format!(
-                    "tokens: primary={}° accent={}° secondary={}° chroma={} \
+                    "tokens: primary={}° accent={}° secondary={}° chroma={} (solved l/d {:.1}/{:.1}) \
                    bg tone(l/d)={}/{} surface chroma={} \
                    | hues: error={}° warning={}° success={}° info={}°",
                     tokens.primary,
                     tokens.accent,
                     tokens.secondary,
                     tokens.chroma,
+                    tokens.fill_chroma(false),
+                    tokens.fill_chroma(true),
                     tokens.light_bg_tone,
                     tokens.dark_bg_tone,
                     tokens.surface_chroma,
@@ -499,7 +511,7 @@ impl Render for PaletteWindow {
                     tokens.info,
                   )),
               )
-              .child(hue_bar(&tokens, tokens.fill_tone(is_dark), cx))
+              .child(hue_bar(&tokens, is_dark, cx))
               .children(
                 sections
                   .into_iter()

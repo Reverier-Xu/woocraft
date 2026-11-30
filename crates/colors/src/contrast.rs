@@ -33,11 +33,17 @@ impl Contrast {
   /// The ratio a semantic fill keeps against the page it sits on.
   ///
   /// A fill is a non-text element — a button's body, a badge, a chart series —
-  /// so the contract is the non-text one. Stating it separately from
-  /// [`Self::LARGE_TEXT`] keeps the reason for the number visible: a fill whose
-  /// ratio is solved for this lands on the same prominence in every theme,
-  /// instead of on whatever tone the theme's author happened to pick.
-  pub const FILL: f64 = 3.0;
+  /// and 4:1 sits comfortably above the non-text minimum of
+  /// [`Self::LARGE_TEXT`], so a filled control reads as a block of color rather
+  /// than as a boundary.
+  ///
+  /// It is the balance point, which is the interesting property: for a page at
+  /// L\* 98 and one at L\* 12, `sqrt((Y_light + 5) / (Y_dark + 5))` is 3.95, so
+  /// a fill solved for 4:1 lands on *the same tone* from either side — 51.4 and
+  /// 53.0 in the default themes. That is what makes a fill one color in both
+  /// modes instead of two, and it is why the palette can state that every fill
+  /// shares one tone and one chroma while only hue varies.
+  pub const FILL: f64 = 4.0;
   /// The ratio a raised surface — a card, a popover, a drop target — keeps
   /// against the page beneath it.
   ///
