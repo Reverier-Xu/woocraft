@@ -199,6 +199,9 @@ pub struct InputState {
   pub(crate) placeholder: SharedString,
   selected_range: Selection,
   ime_marked_range: Option<Selection>,
+  /// Pre-composition text and selection, captured when an IME composition
+  /// starts. The whole composition commits as one undo step.
+  composition_snapshot: Option<Snapshot>,
   selecting: bool,
   input_bounds: Bounds<Pixels>,
   horizontal_scroll: Pixels,
@@ -227,6 +230,7 @@ impl InputState {
       placeholder: SharedString::default(),
       selected_range: Selection::default(),
       ime_marked_range: None,
+      composition_snapshot: None,
       selecting: false,
       input_bounds: Bounds::default(),
       horizontal_scroll: px(0.),
@@ -403,10 +407,15 @@ impl InputState {
   }
 
   fn push_undo_snapshot(&mut self) {
-    self.undo_stack.push(Snapshot {
+    self.push_undo_snapshot_of(Snapshot {
       text: self.text.clone(),
       selection: self.selected_range,
     });
+  }
+
+  /// Push a prepared snapshot onto the undo stack, capped at 256 entries.
+  fn push_undo_snapshot_of(&mut self, snapshot: Snapshot) {
+    self.undo_stack.push(snapshot);
     if self.undo_stack.len() > 256 {
       self.undo_stack.remove(0);
     }
@@ -834,7 +843,14 @@ impl InputState {
       return;
     }
 
-    self.push_undo_snapshot();
+    // An IME commit replaces the marked preedit in place: its undo step is the
+    // snapshot taken when the composition started, not the pinyin fragment
+    // currently in `self.text`.
+    match self.composition_snapshot.take() {
+      Some(snapshot) => self.push_undo_snapshot_of(snapshot),
+      None => self.push_undo_snapshot(),
+    }
+
     self.text = next_text;
     let cursor = range.start + new_text.len();
     self.selected_range = Selection::new(cursor, cursor);
@@ -987,6 +1003,10 @@ impl InputState {
   }
 
   fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+    // An in-flight composition has no snapshot of its own yet; drop it first
+    // so undo steps back past the whole composed word.
+    self.ime_marked_range = None;
+
     if let Some(snapshot) = self.undo_stack.pop() {
       self.redo_stack.push(Snapshot {
         text: self.text.clone(),
@@ -1071,6 +1091,7 @@ impl EntityInputHandler for InputState {
 
   fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
     if self.ime_marked_range.take().is_some() {
+      self.composition_snapshot = None;
       cx.notify();
     }
   }
@@ -1103,6 +1124,18 @@ impl EntityInputHandler for InputState {
 
     if !self.is_valid_input(&next_text, cx) {
       return;
+    }
+
+    // Record an undo snapshot only when a composition starts, and keep the
+    // pre-edit text: the following preedit updates and the final commit then
+    // replace it in place, so one undo drops the whole composed word instead
+    // of walking back through the pinyin fragments.
+    let starting_composition = self.ime_marked_range.is_none() && !new_text.is_empty();
+    if starting_composition {
+      self.composition_snapshot = Some(Snapshot {
+        text: self.text.clone(),
+        selection: self.selected_range,
+      });
     }
 
     self.text = next_text;
@@ -1900,6 +1933,36 @@ mod tests {
 
     click(&state, cx, 40., 3);
     assert_eq!(selected(&state, cx), "foo bar baz");
+  }
+
+  /// Undo steps back over a whole IME composition, not over its preedit
+  /// fragments.
+  #[gpui::test]
+  fn undo_reverts_a_whole_ime_composition(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "");
+
+    cx.update(|window, cx| {
+      use gpui::EntityInputHandler as _;
+      state.update(cx, |state, cx| {
+        // Pinyin preedit, then the committed hanzi.
+        state.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        state.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+        state.replace_text_in_range(None, "\u{4f60}\u{597d}", window, cx);
+      });
+    });
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).text.clone()),
+      "\u{4f60}\u{597d}"
+    );
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).text.clone()),
+      "",
+      "the preedit fragments are not separate undo steps"
+    );
   }
 
   #[gpui::test]
