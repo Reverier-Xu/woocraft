@@ -190,7 +190,7 @@ impl RenderOnce for Tab {
     let hover_group = SharedString::from(format!("tab-hover-{}", self.ix));
     // Selection lights up the whole tab unit (label and close button
     // together); hover is left to each button's own action.
-    let selected_bg = cx.theme().foreground.opacity(opacity::transparent::ACTIVE);
+    let selected_bg = cx.theme().foreground.opacity(opacity::overlay::ACTIVE);
     let selected_fg = cx.theme().primary;
 
     // The button itself stays unselected: the selection background is painted

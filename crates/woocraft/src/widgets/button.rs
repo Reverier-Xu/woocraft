@@ -64,10 +64,11 @@ use gpui::{
   StatefulInteractiveElement as _, StyleRefinement, Styled, Transformation, Window, percentage,
   prelude::FluentBuilder, px,
 };
+use woocraft_colors::Contrast;
 
 use crate::{
   ActiveTheme, ColorExt, Icon, IconName, InteractionColors, RemsExt, Sizable, Size, StyleSized,
-  StyledExt, darken_tone, h_flex, opacity, spinner_animation,
+  StyledExt, h_flex, opacity, spinner_animation, wash,
 };
 
 type ButtonClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -478,11 +479,21 @@ fn compute_button_colors(
     // Each variant pairs its own fill with that fill's foreground. Reusing
     // `primary_foreground` happened to work while every fill shared one tone,
     // but it couples a role's readability to a different role's tone.
-    ButtonVariant::Primary => InteractionColors::solid(theme.primary, theme.primary_foreground),
-    ButtonVariant::Success => InteractionColors::solid(theme.success, theme.success_foreground),
-    ButtonVariant::Warning => InteractionColors::solid(theme.warning, theme.warning_foreground),
-    ButtonVariant::Info => InteractionColors::solid(theme.info, theme.info_foreground),
-    ButtonVariant::Danger => InteractionColors::solid(theme.danger, theme.danger_foreground),
+    ButtonVariant::Primary => {
+      InteractionColors::solid(theme.background, theme.primary, theme.primary_foreground)
+    }
+    ButtonVariant::Success => {
+      InteractionColors::solid(theme.background, theme.success, theme.success_foreground)
+    }
+    ButtonVariant::Warning => {
+      InteractionColors::solid(theme.background, theme.warning, theme.warning_foreground)
+    }
+    ButtonVariant::Info => {
+      InteractionColors::solid(theme.background, theme.info, theme.info_foreground)
+    }
+    ButtonVariant::Danger => {
+      InteractionColors::solid(theme.background, theme.danger, theme.danger_foreground)
+    }
     ButtonVariant::Default => {
       InteractionColors::transparent(theme.foreground).with_border(theme.border)
     }
@@ -509,8 +520,10 @@ fn compute_button_colors(
     )
   };
 
-  let background_hover = darken_tone(theme.background, 4.0);
-  let background_active = darken_tone(theme.background, 8.0);
+  // A wash on the page, solved for a ratio, so an outline button lifts off the
+  // background by the same amount in both modes.
+  let background_hover = wash(theme.background, Contrast::HINT);
+  let background_active = wash(theme.background, Contrast::SURFACE);
 
   let hover_bg = if outline {
     background_hover
@@ -524,7 +537,7 @@ fn compute_button_colors(
   };
 
   let selected_bg = if is_flat {
-    theme.foreground.opacity(opacity::transparent::ACTIVE)
+    theme.foreground.opacity(opacity::overlay::ACTIVE)
   } else if outline {
     background_hover
   } else {

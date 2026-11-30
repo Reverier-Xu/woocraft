@@ -143,12 +143,13 @@ use gpui::{
   BorderStyle, Bounds, FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString,
   StrikethroughStyle, UnderlineStyle, Window, fill, outline, point, px, rems, size,
 };
+use woocraft_colors::Contrast;
 
 use super::{
   element::inline_code_pad_x,
   parser::{MarkdownBlockQuoteKind, MarkdownInline},
 };
-use crate::{HighlightTheme, TableThemeExt as _, Theme, default_font};
+use crate::{HighlightTheme, TableThemeExt as _, Theme, default_font, step, toward_surface, wash};
 
 pub(super) struct MarkdownPalette {
   pub(super) foreground: Hsla,
@@ -194,13 +195,16 @@ impl MarkdownPalette {
       muted_foreground: theme.muted_foreground,
       link: theme.primary,
       border: theme.border,
-      inline_code_background: theme.foreground.opacity(0.03),
-      placeholder_background: theme.foreground.opacity(0.03),
+      // Recessed surfaces, solved for the hint ratio against the page rather
+      // than painted as a few percent of the foreground: an alpha is linear in
+      // luminance, so the same 3% was a fainter box on the light page than on
+      // the dark one.
+      inline_code_background: wash(theme.background, Contrast::HINT),
+      placeholder_background: wash(theme.background, Contrast::HINT),
       code_block_background: theme.editor_background,
       // A quote is a neutral surface, not an accent one: `muted` is a tinted
-      // emphasis fill and reads far too loud behind body text. A few percent of
-      // the foreground keeps it theme-aware but almost invisible.
-      quote_background: theme.foreground.opacity(0.03),
+      // emphasis fill and reads far too loud behind body text.
+      quote_background: wash(theme.background, Contrast::HINT),
       table_header_background: theme.table_head(),
       info: theme.info,
       success: theme.success,
@@ -213,7 +217,9 @@ impl MarkdownPalette {
       table_stripe: theme.table_even(),
       table_head_foreground: theme.table_head_foreground(),
       selection: theme.selection,
-      list_marker: theme.primary.opacity(0.8),
+      // Markers read as structure, so they sit the same fraction of the way
+      // back toward the page as any other faded state.
+      list_marker: toward_surface(theme.background, theme.primary, step::TOWARD),
       list_marker_hovered: theme.primary,
       code_line_height: rems(1.5),
     }

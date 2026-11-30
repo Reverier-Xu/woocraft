@@ -13,10 +13,11 @@ use gpui::{
   ParentElement, RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
   prelude::FluentBuilder as _,
 };
+use woocraft_colors::Contrast;
 
 use crate::{
   ActiveTheme, Easing, Icon, IconName, Sizable, Size, StyleSized, StyledExt, Transition, h_flex,
-  transition,
+  transition, wash,
 };
 
 pub(super) type SelectionClickHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
@@ -113,6 +114,12 @@ impl RenderOnce for SelectionIndicator {
       (mark, opacity)
     });
 
+    // Hover and press are washes on the page, solved for a ratio, rather than a
+    // fade of the whole row: a fade of the element is a different amount of
+    // change on a light page than on a dark one.
+    let hover_bg = wash(cx.theme().background, Contrast::HINT);
+    let active_bg = wash(cx.theme().background, Contrast::SURFACE);
+
     h_flex()
       .id(id)
       .items_center()
@@ -156,8 +163,8 @@ impl RenderOnce for SelectionIndicator {
       .when(!disabled, |this| {
         this
           .cursor_pointer()
-          .hover(|this| this.opacity(0.9))
-          .active(|this| this.opacity(0.8))
+          .hover(move |this| this.bg(hover_bg))
+          .active(move |this| this.bg(active_bg))
       })
       .on_mouse_down(MouseButton::Left, |_, window, _| {
         window.prevent_default();
