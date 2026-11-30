@@ -2220,30 +2220,57 @@ impl InputState {
       .push(Change::new(range, &old_text, new_range, new_text));
   }
 
+  /// Apply one undo group of `Change`s to the text without touching the
+  /// history.
+  ///
+  /// `History::undo` hands the group back newest-first and `History::redo`
+  /// oldest-first, which is exactly the order the ranges stay valid in: an
+  /// undo removes the latest edit before the earlier ones move, and a redo
+  /// re-applies them in the order they were originally made.
+  fn replay_changes(
+    &mut self, changes: Vec<Change>, undo: bool, window: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.history.ignore = true;
+
+    let mut cursor = None;
+    for change in changes {
+      let (range, text) = if undo {
+        (change.new_range, change.old_text.clone())
+      } else {
+        (change.old_range, change.new_text.clone())
+      };
+      cursor = Some(if undo {
+        range.start
+      } else {
+        range.start + text.len()
+      });
+      let range_utf16 = self.range_to_utf16(&range.into());
+      self.replace_text_in_range_silent(Some(range_utf16), &text, window, cx);
+    }
+    self.history.ignore = false;
+
+    if let Some(offset) = cursor {
+      let offset = offset.min(self.text.len());
+      self.selected_range = (offset..offset).into();
+      self.update_preferred_column();
+    }
+    cx.notify();
+  }
+
   pub(super) fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
     self.emit_backend_action(EditorUserAction::UndoRequested);
 
-    self.history.ignore = true;
     if let Some(changes) = self.history.undo() {
-      for change in changes {
-        let range_utf16 = self.range_to_utf16(&change.new_range.into());
-        self.replace_text_in_range_silent(Some(range_utf16), &change.old_text, window, cx);
-      }
+      self.replay_changes(changes, true, window, cx);
     }
-    self.history.ignore = false;
   }
 
   pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
     self.emit_backend_action(EditorUserAction::RedoRequested);
 
-    self.history.ignore = true;
     if let Some(changes) = self.history.redo() {
-      for change in changes {
-        let range_utf16 = self.range_to_utf16(&change.old_range.into());
-        self.replace_text_in_range_silent(Some(range_utf16), &change.new_text, window, cx);
-      }
+      self.replay_changes(changes, false, window, cx);
     }
-    self.history.ignore = false;
   }
 
   /// Get byte offset of the cursor.
@@ -2743,10 +2770,18 @@ impl EntityInputHandler for InputState {
       });
     }
 
+    // A backend keeps the buffer itself, so the local rope is replaced by its
+    // snapshot right after the edit. Capture the pre-edit text before that
+    // happens, or the recorded change would describe the new text.
+    let history_text = self.text.clone();
+
     if let Some(response) = self.apply_custom_backend_edit(&range, new_text, false, window, cx) {
       if !response.accepted {
         return;
       }
+
+      self.push_history(&history_text, &range, new_text);
+      self.history.end_grouping();
 
       let text_len = self.text.len();
       if let Some(selection) = response.selection {
@@ -2866,10 +2901,16 @@ impl EntityInputHandler for InputState {
       });
     }
 
+    // See `replace_text_in_range`: capture the pre-edit rope before the
+    // backend snapshot replaces it.
+    let history_text = self.text.clone();
+
     if let Some(response) = self.apply_custom_backend_edit(&range, new_text, true, window, cx) {
       if !response.accepted {
         return;
       }
+
+      self.push_history(&history_text, &range, new_text);
 
       let text_len = self.text.len();
       if new_text.is_empty() {
@@ -3549,5 +3590,177 @@ mod tests {
       .unwrap();
     assert!(resumed.1, "following re-armed");
     assert_eq!(resumed.0, resumed.2, "pinned to the new tail");
+  }
+
+  /// Opens a code editor over `text` and hands back the state entity.
+  fn open_editor<'a>(
+    cx: &'a mut TestAppContext, text: &'static str,
+  ) -> (Entity<InputState>, &'a mut gpui::VisualTestContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      Host(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value(text, window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+    (state, cx)
+  }
+
+  fn text_of(state: &Entity<InputState>, cx: &mut gpui::VisualTestContext) -> String {
+    cx.update(|_, cx| state.read(cx).text.to_string())
+  }
+
+  /// Typing pushes a history entry, so Cmd/Ctrl+Z reverts the edit.
+  ///
+  /// Keystrokes typed within the grouping interval collapse into one undo
+  /// step, which is why a single undo drops the whole word.
+  #[gpui::test]
+  fn undo_reverts_a_typed_change(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, "");
+
+    cx.simulate_input("hello");
+    assert_eq!(text_of(&state, cx), "hello");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(text_of(&state, cx), "", "one undo group reverts the typing");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.redo(&Redo, window, cx));
+    });
+    assert_eq!(text_of(&state, cx), "hello", "redo replays the same group");
+  }
+
+  /// Undo walks back through edits made in separate grouping intervals.
+  #[gpui::test]
+  fn undo_walks_back_through_edit_groups(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, "");
+
+    cx.simulate_input("ab");
+    // A pause longer than the grouping interval starts a new undo group.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    cx.simulate_input("cd");
+    assert_eq!(text_of(&state, cx), "abcd");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(text_of(&state, cx), "ab", "newest group first");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(text_of(&state, cx), "");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.redo(&Redo, window, cx));
+    });
+    assert_eq!(text_of(&state, cx), "ab", "redo replays oldest first");
+  }
+
+  /// A backend-driven editor (the default for `code_editor`) keeps its undo
+  /// history in the view state; the edit is recorded before the snapshot
+  /// replaces the local rope.
+  #[gpui::test]
+  fn undo_works_with_a_backend(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      Host(cx.new(|cx| {
+        InputState::new(window, cx)
+          .code_editor("text")
+          .backend(crate::widgets::editor::RopeBufferBackend::new("seed"))
+      }))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("seed", window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    // `set_value` leaves the caret at the start, so move it to the end first.
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.move_to_end(&MoveToEnd, window, cx));
+    });
+    cx.simulate_input("!");
+    assert_eq!(text_of(&state, cx), "seed!");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(
+      text_of(&state, cx),
+      "seed",
+      "the change recorded before the backend snapshot replaced the rope"
+    );
+  }
+
+  /// A backend-driven edit is recorded once, and its redo replays it too.
+  #[gpui::test]
+  fn redo_works_with_a_backend(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      Host(cx.new(|cx| {
+        InputState::new(window, cx)
+          .code_editor("text")
+          .backend(crate::widgets::editor::RopeBufferBackend::new("seed"))
+      }))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("seed", window, cx);
+        state.focus(window, cx);
+        state.move_to_end(&MoveToEnd, window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    cx.simulate_input("!");
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(text_of(&state, cx), "seed");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.redo(&Redo, window, cx));
+    });
+    assert_eq!(
+      text_of(&state, cx),
+      "seed!",
+      "redo replays the backend edit"
+    );
+  }
+
+  /// IME preedit updates are grouped: one commit reverts as a single step.
+  #[gpui::test]
+  fn undo_reverts_an_ime_commit(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, "");
+
+    cx.update(|window, cx| {
+      use gpui::EntityInputHandler as _;
+      state.update(cx, |state, cx| {
+        state.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        state.replace_text_in_range(None, "\u{4f60}", window, cx);
+      });
+    });
+    assert_eq!(text_of(&state, cx), "\u{4f60}");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(
+      text_of(&state, cx),
+      "",
+      "the preedit and the commit undo together, not the preedit alone"
+    );
   }
 }
