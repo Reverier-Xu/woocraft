@@ -1,85 +1,132 @@
 # AGENTS.md
 
-本文件为协助在本仓库中执行自动化 agent（或人工协同）任务的快速指南，包含本地可用工具、常见工作流、重要路径与安全/构建注意事项。请在执行写入、构建或大规模修改前阅读本文件。
+A quick guide for automated agents (and people working alongside them) in this
+repository: the local tools, the usual workflows, the paths that matter, and the
+safety and build caveats. Read it before writing, building, or making a large
+change.
 
-## 本地常用工具
+## Local tools
 
-请在需要使用工具时优先使用以下工具，不要使用 grep、find、cat。
+Reach for these first instead of `grep`, `find` and `cat`.
 
-- **ripgrep（rg）**：快速全文搜索源码与文本。
-- **fd**：快速查找文件（比 find 更友好）。
-- **bat**：替代 `cat`，带语法高亮与分页，阅读完整文件时建议使用 `bat -Pp`。
-- **eza**：替代 `ls`。
-- **fish**：默认 shell 为 fish，运行脚本或演示命令时请使用 fish 语法（示例见下）。
+- **ripgrep (`rg`)**: fast full-text search over sources and text.
+- **fd**: fast file lookup, friendlier than `find`.
+- **bat**: a `cat` replacement with syntax highlighting and paging; use
+  `bat -Pp` when reading a whole file.
+- **eza**: an `ls` replacement.
+- **fish**: the default shell. Write scripts and example commands in fish syntax
+  (see below).
 
-## 仓库概览（要点）
+## Repository overview
 
-- 本仓库是一个 Rust workspace，内容为 **woocraft 设计系统的 GPUI 组件库**（`woocraft` crate），并非应用程序。
-- 子 crate：
-  - `crates/woocraft`：组件库本体。`src/widgets/` 下按组件分模块（`button`、`editor`、`dock`、`terminal` 等），`src/base/` 为主题（`theme`）与样式工具（`style`、`layout` 等），`src/actions.rs` 定义跨组件 action 与键位；`examples/` 提供各组件的可运行示例。
-  - `crates/colors`（包名 `woocraft-colors`）：色彩核心层——自维护的 HCT 实现（CAM16 色相/彩度 + CIE L\* tone）、HCT 色域映射求解器、WCAG 对比度换算、sRGB/HSL 编码。不依赖 gpui，也不依赖任何色彩库。主题（`crates/woocraft/src/base/theme/`）在此之上派生全部 token。
-  - `crates/terminal`（包名 `woocraft-terminal`）：终端核心层——跨平台 PTY 会话（Linux/macOS openpty、Windows ConPTY）、基于 alacritty_terminal 的终端模拟与 headless 外部控制 API，不依赖 gpui、不依赖任何 async 运行时；视图组件在 `crates/woocraft/src/widgets/terminal/`。
-- 文档：
-  - `crates/colors/README.md`：色彩核心层——为什么用 HCT、对外 API、以及它如何与上游参考实现对拍。
-  - `crates/terminal/README.md`：terminal 核心层的使用文档（headless 外部控制与示例）。
-  - `crates/terminal/src/lib.rs`、`crates/terminal/src/backend.rs`：terminal 核心层的模块级架构说明（会话、PTY 事件循环、生命周期事件）。
-  - `docs/media.md`、`docs/media-gpu.md`：media 组件的使用与 GPU 传输说明。
-- 构建输出位于 `target/`，不要提交。
+- This is a Rust workspace holding the **GPUI component library for the woocraft
+  design system** (the `woocraft` crate). It is not an application.
+- Sub-crates:
+  - `crates/woocraft`: the component library itself. `src/widgets/` holds one
+    module per component (`button`, `editor`, `dock`, `terminal`, …);
+    `src/base/` holds the theme (`theme`) and the style utilities (`style`,
+    `layout`, …); `src/actions.rs` defines the cross-component actions and
+    keybindings; `examples/` has a runnable example per component.
+  - `crates/colors` (package `woocraft-colors`): the color core — a self-contained
+    HCT implementation (CAM16 hue/chroma + CIE L\* tone), the HCT gamut mapper
+    and solver, WCAG contrast conversion, and sRGB/HSL encoding. It depends on
+    neither gpui nor any color library. The theme
+    (`crates/woocraft/src/base/theme/`) derives every token on top of it.
+  - `crates/terminal` (package `woocraft-terminal`): the terminal core — a
+    cross-platform PTY session (openpty on Linux/macOS, ConPTY on Windows),
+    terminal emulation on top of alacritty_terminal, and a headless external
+    control API. It depends on neither gpui nor any async runtime. The view
+    component lives in `crates/woocraft/src/widgets/terminal/`.
+- Documentation:
+  - `crates/colors/README.md`: the color core — why HCT, the public API, and how
+    it is cross-checked against the upstream reference implementation.
+  - `crates/terminal/README.md`: usage of the terminal core (headless external
+    control and examples).
+  - `crates/terminal/src/lib.rs`, `crates/terminal/src/backend.rs`: module-level
+    architecture notes for the terminal core (sessions, the PTY event loop,
+    lifecycle events).
+  - `docs/media.md`, `docs/media-gpu.md`: how to use the media components and the
+    GPU transport.
+- Build output lives in `target/`; do not commit it.
 
-## 关键技术约束
+## Key technical constraints
 
-- **gpui 依赖来自 zed 的 git 仓库**（`gpui` / `gpui_platform` 等，见根 `Cargo.toml` 的 workspace dependencies）；`alacritty_terminal` 同样使用 zed 维护的 fork（固定 rev）。升级这些依赖时注意 API 变化。
-- **色彩一律走 HCT**：主题与组件内的明度/对比度语义用 `woocraft_colors::{Hct, Tone, Contrast}`，只在交给 gpui 的边界处转成 `Hsla`（`hct_to_hsla`）。不要用 HSL 的 `l` 当明度轴，也不要再引入 OKLCH/`palette`：HCT 的 tone 是相对亮度的固定函数，对比度因此可由 tone 差直接保证。
-- **字号只有一档（1em）**：组件库内部一律用 `size.text_size()`，不要用 gpui 的 `text_xs` / `text_sm` / `text_lg`，也不要用 `size.smaller().text_size()` 去缩字号。强调用 `font_semibold` / `font_bold`，弱化用 `muted_foreground` 或降低不透明度，层级差靠字重与颜色，不靠字号。
-  - `size.smaller()` 本身不违规：用于 padding、组件高度等**几何**尺寸是对的；只有拿它去算 `text_size()` 才是错的。
-  - 例外是渲染用户内容的地方（markdown 的 h1–h6、代码块标注），那里的字号是文档语义的一部分，不是 UI 层级。
-  - gpui 的 `text_xs` 等方法保留给库的使用者：规范约束的是组件库自身的实现，不剥夺外部用户自由使用 gpui 的权利。
-- **禁止引入 tokio / smol 等外部 async 运行时**：
-  - 视图层只用 gpui 原生原语（`cx.spawn` / `Task` / `BackgroundExecutor` 等）；
-  - 核心层只用 `async-channel`（runtime-agnostic）+ 自管理线程。
-- edition 2024、rust-version 1.100.0；代码注释与文档使用英文。
+- **gpui comes from zed's git repository** (`gpui`, `gpui_platform`, …; see the
+  workspace dependencies in the root `Cargo.toml`). `alacritty_terminal` likewise
+  uses the fork zed maintains (pinned rev). Watch for API changes when upgrading
+  these.
+- **Color always goes through HCT**: lightness and contrast in the theme and in
+  the components are expressed with `woocraft_colors::{Hct, Tone, Contrast}` and
+  converted to `Hsla` (`hct_to_hsla`) only at the boundary where gpui takes
+  over. Do not use HSL's `l` as a lightness axis, and do not introduce
+  OKLCH/`palette`: an HCT tone is a fixed function of relative luminance, which
+  is what lets a contrast ratio follow from a tone difference.
+- **There is exactly one type size (1em)**: inside the library always use
+  `size.text_size()` — never gpui's `text_xs` / `text_sm` / `text_lg`, and never
+  `size.smaller().text_size()` to shrink text. Emphasise with `font_semibold` /
+  `font_bold`; de-emphasise with `muted_foreground` or a lower opacity. The
+  hierarchy comes from weight and color, not from size.
+  - `size.smaller()` is not itself a violation: it is right for **geometry** —
+    padding, component heights. It is only wrong when it feeds `text_size()`.
+  - The exception is where user content is rendered (markdown h1–h6, code-block
+    labels): there the type size is part of the document's semantics, not a UI
+    hierarchy level.
+  - gpui's `text_xs` and friends stay available to library *users*: the rule
+    constrains the component library's own implementation, and does not take
+    gpui's features away from anyone else.
+- **No external async runtime (tokio, smol, …)**:
+  - the view layer uses gpui's own primitives (`cx.spawn` / `Task` /
+    `BackgroundExecutor`, …);
+  - the core layers use `async-channel` (runtime-agnostic) plus self-managed
+    threads.
+- edition 2024, rust-version 1.100.0; code comments and documentation are in
+  English.
 
-## Feature 机制（crates/woocraft）
+## Features (`crates/woocraft`)
 
-- `resources`（默认）：rust-embed 嵌入字体/图标资源。
-- `tree-sitter-languages`（默认）：启用 code editor 的各语言语法高亮。
-- `terminal`（默认）：启用 `widgets/terminal` 组件并引入 `woocraft-terminal` 依赖。
-- `tray`：系统托盘（可选平台依赖较重）。
-- `media`（默认关闭）：基于 libmpv 的 `Player` / `PlayerView`，音频与视频共用一个
-  player；启用后链接系统 `libmpv`。视频在 Linux 上可走 GPU 合成面
-  （`VideoTransport::Composition`），其余平台或失败时回退软件输出，见
-  `docs/media.md` 与 `docs/media-gpu.md`。
+- `resources` (default): fonts and icons embedded with rust-embed.
+- `tree-sitter-languages` (default): per-language syntax highlighting for the
+  code editor.
+- `terminal` (default): enables the `widgets/terminal` component and pulls in the
+  `woocraft-terminal` dependency.
+- `tray`: system tray (optional, and its platform dependencies are heavy).
+- `media` (off by default): `Player` / `PlayerView` on top of libmpv, with audio
+  and video sharing one player; enabling it links the system `libmpv`. On Linux,
+  video can take the GPU composition path (`VideoTransport::Composition`) and
+  falls back to software output on other platforms or on failure — see
+  `docs/media.md` and `docs/media-gpu.md`.
 
-新增可选组件时遵循同样模式：`#[cfg(feature = "...")] mod ...` + optional dependency + feature 入口。
+A new optional component follows the same pattern: `#[cfg(feature = "...")] mod
+...` + an optional dependency + a feature entry.
 
-## 典型工作流
+## Typical workflows
 
-- 本地构建（debug）：
+- Local build (debug):
 
   ```fish
   cargo build
   ```
 
-- 本地构建（release）：
+- Local build (release):
 
   ```fish
   cargo build --release
   ```
 
-- 运行测试：
+- Run the tests:
 
   ```fish
   cargo test
   ```
 
-- 运行某个示例，例如 terminal：
+- Run an example, terminal for instance:
 
   ```fish
   cargo run -p woocraft --example terminal
   cargo run -p woocraft --example terminal_headless
   ```
 
-- 提交前检查（必须全绿）：
+- Pre-commit checks (all must be green):
 
   ```fish
   cargo +nightly fmt
@@ -87,42 +134,61 @@
   cargo test --workspace
   ```
 
-注意：当在 fish 中运行多条命令或需要激活环境变量，参考 fish 语法 `set -x VAR value`。
+Note: when running several commands in fish or setting an environment variable,
+use fish syntax — `set -x VAR value`.
 
-## 编辑与格式化
+## Editing and formatting
 
-- 使用 `cargo +nightly fmt` 格式化（`rustfmt.toml` 启用了 unstable 选项：2 空格缩进、`PreferSameLine`、crate 粒度 import 分组等）。如若影响到无关文件，无需在意，保持格式化状态。
-- 使用 `cargo clippy` 做静态检查，目标是无警告。
+- Format with `cargo +nightly fmt` (`rustfmt.toml` enables unstable options: two
+  spaces of indent, `PreferSameLine`, crate-granular import grouping, and so on).
+  If it reformats unrelated files, that is fine — leave them formatted.
+- Static checks go through `cargo clippy`, and the target is zero warnings.
 
-## 调试与快速检查
+## Debugging and quick checks
 
-- 在大型改动前，可用 `rg` 与 `fd` 快速定位相关模块或函数。
-- 若需查找实现或使用位置，可使用 ripgrep，例如：
+- Before a large change, use `rg` and `fd` to find the module or function that
+  owns the behaviour.
+- To find an implementation or a call site, use ripgrep, for example:
 
   ```fish
   rg "impl Render for|fn init\(" crates -n
   ```
 
-## 注意事项与陷阱
+## Caveats and traps
 
-- Shell 注意：本机默认 shell 为 fish —— 不要在自动化脚本中假设 bash，除非显式调用 `bash -c`。
-- 并发构建：当并发修改多个 crate 或修改公共接口时，先运行 `cargo build` 捕获类型/接口回归。
-- 跨端校验：组件需支持 Windows / macOS / Linux。本机无法直接运行其它平台的测试时，用 `cargo check --target <t>`（配合 `rustup target add x86_64-pc-windows-msvc` / `x86_64-apple-darwin` / `aarch64-apple-darwin`）做交叉编译检查；平台相关代码务必分 `cfg(unix)` / `cfg(windows)` 处理。
-- 持锁纪律（terminal 核心层）：`FairMutex<Term>` 只允许短临界区，禁止跨 `await` 或持锁回调。
+- Shell: the default shell here is fish — do not assume bash in automation
+  scripts unless you invoke `bash -c` explicitly.
+- Concurrent builds: when several crates change at once or a public interface
+  changes, run `cargo build` first to catch type and interface regressions.
+- Cross-platform checks: the components must support Windows, macOS and Linux.
+  When a platform cannot be tested on this machine, cross-compile with
+  `cargo check --target <t>` (along with `rustup target add
+  x86_64-pc-windows-msvc` / `x86_64-apple-darwin` / `aarch64-apple-darwin`).
+  Platform-specific code must always be split by `cfg(unix)` / `cfg(windows)`.
+- Lock discipline (terminal core): `FairMutex<Term>` is for short critical
+  sections only — never hold it across an `await`, and never call back while
+  holding it.
 
-## CI / 发布提示
+## CI and releases
 
-- CI 会在 clean 环境执行构建与测试；在本地调试过失败的测试后再提交。
-- 确认 `Cargo.lock` 在需要时更新并通过 CI 校验。
-- 各 crate 继承 workspace 的 `publish = true` 与版本号，发版在根 `Cargo.toml` 统一调整。
+- CI builds and tests in a clean environment; reproduce a failing test locally
+  before committing.
+- Keep `Cargo.lock` up to date where needed so it passes CI.
+- Every crate inherits the workspace's `publish = true` and version number; a
+  release is a single change in the root `Cargo.toml`.
 
-## 当你作为 agent 执行更改时（操作清单）
+## When you are the agent making changes
 
-1. 在本地分支进行改动并运行 `cargo build` + `cargo test`。
-2. 小步提交（small, focused commits），conventional commits 风格（参考 `git log` 既有风格，如 `:sparkles: ...`、`:memo: ...`、`:arrow_up: ...`），方便 CI 回滚与代码审查。
-3. 对影响面大的改动，先在 issue/PR 中描述计划与回滚路径。
+1. Work on a local branch and run `cargo build` + `cargo test`.
+2. Commit in small, focused commits, in the conventional style the log already
+   uses (`:sparkles: ...`, `:memo: ...`, `:arrow_up: ...`, …), so a change is
+   easy to review and easy for CI to roll back.
+3. For a change with a wide blast radius, describe the plan and the rollback path
+   in an issue/PR first.
 
-## 联系与贡献
+## Contact and contributing
 
-- 提交 PR 时请在描述中包含复现步骤、已运行的本地命令与测试结果。
-- 如对构建脚本或 CI 有疑问，请在 issue 中标明你的开发环境（OS、Rust 版本、fish 版本等）。
+- A PR description should carry the reproduction steps, the local commands you
+  ran, and the test results.
+- Questions about the build scripts or CI belong in an issue, with your
+  environment listed (OS, Rust version, fish version, …).

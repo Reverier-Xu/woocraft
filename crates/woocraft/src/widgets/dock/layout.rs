@@ -1,4 +1,4 @@
-//! Value-type layout tree for the dock (方案 B).
+//! Value-type layout tree for the dock (option B).
 //!
 //! The tree is pure data: containers are addressed by [`NodeId`], panels by
 //! [`PanelId`], and no entity handle lives in here, so a tree can be built,

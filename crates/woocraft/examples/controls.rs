@@ -1066,7 +1066,7 @@ impl ControlsWindow {
             .child(
               div().w(px(360.)).child(
                 Progress::new()
-                  .label("[registry] 欢迎使用进制回溯！")
+                  .label("[registry] Indexing packages…")
                   .color(cx.theme().primary)
                   .value(slider_value),
               ),

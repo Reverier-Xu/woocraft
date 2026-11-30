@@ -227,11 +227,11 @@ fn setup_inspector_renderer(cx: &mut App) {
     let active_element = inspector
       .active_element_id()
       .map(|id| format!("{id:?}"))
-      .unwrap_or_else(|| "未选中元素".to_string());
+      .unwrap_or_else(|| "no element selected".to_string());
     let mode = if inspector.is_picking() {
-      "拾取模式"
+      "picking"
     } else {
-      "已锁定"
+      "locked"
     };
     let inspector_states = inspector.render_inspector_states(window, cx);
 
@@ -239,7 +239,7 @@ fn setup_inspector_renderer(cx: &mut App) {
       div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child("将鼠标移动到任意元素上即可查看 inspector 状态。")
+        .child("Hover any element to inspect its state.")
         .into_any_element()
     } else {
       v_flex()
@@ -262,13 +262,13 @@ fn setup_inspector_renderer(cx: &mut App) {
         div()
           .text_xs()
           .text_color(cx.theme().muted_foreground)
-          .child(format!("模式：{}", mode)),
+          .child(format!("Mode: {}", mode)),
       )
       .child(
         div()
           .text_xs()
           .text_color(cx.theme().muted_foreground)
-          .child("当前元素："),
+          .child("Active element:"),
       )
       .child(div().min_w_0().truncate().text_xs().child(active_element))
       .child(
@@ -333,11 +333,11 @@ impl Panel for FileExplorerPanel {
   }
 
   fn tab_name(&self, _cx: &App) -> Option<SharedString> {
-    Some("文件管理器".into())
+    Some("File Explorer".into())
   }
 
   fn title(&self, _cx: &App) -> SharedString {
-    "文件管理器".into()
+    "File Explorer".into()
   }
 
   fn icon(&self, _cx: &App) -> IconName {
@@ -379,11 +379,11 @@ impl Render for FileExplorerPanel {
           menu
             .item(PopupMenuItem::label(format!("📁 {}", label)))
             .separator()
-            .item(PopupMenuItem::new("新建文件").on_click(move |_, _, _| {
-              println!("新建文件：在 {} 下", item_id);
+            .item(PopupMenuItem::new("New File").on_click(move |_, _, _| {
+              println!("New file in {}", item_id);
             }))
-            .item(PopupMenuItem::new("新建文件夹").on_click(move |_, _, _| {
-              println!("新建文件夹：在 {} 下", label);
+            .item(PopupMenuItem::new("New Folder").on_click(move |_, _, _| {
+              println!("New folder in {}", label);
             }))
         } else {
           let item_id_open = item_id.clone();
@@ -392,20 +392,20 @@ impl Render for FileExplorerPanel {
           menu
             .item(PopupMenuItem::label(format!("📄 {}", label)))
             .separator()
-            .item(PopupMenuItem::new("打开文件").on_click(move |_, _, _cx| {
-              println!("打开文件：{}", item_id_open);
+            .item(PopupMenuItem::new("Open File").on_click(move |_, _, _cx| {
+              println!("Open file {}", item_id_open);
             }))
-            .item(PopupMenuItem::new("选中").on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new("Select").on_click(move |_, _, cx| {
               tree_entity.update(cx, |state, cx| {
                 state.set_selected_index(Some(ix), cx);
               });
             }))
             .separator()
-            .item(PopupMenuItem::new("重命名").on_click(move |_, _, _| {
-              println!("重命名：{}", item_id_rename);
+            .item(PopupMenuItem::new("Rename").on_click(move |_, _, _| {
+              println!("Rename {}", item_id_rename);
             }))
-            .item(PopupMenuItem::new("删除").on_click(move |_, _, _| {
-              println!("删除：{}", item_id_delete);
+            .item(PopupMenuItem::new("Delete").on_click(move |_, _, _| {
+              println!("Delete {}", item_id_delete);
             }))
         }
       })
@@ -469,7 +469,7 @@ impl EditorPanel {
   fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
     let content = self.editor_state.read(cx).value();
     // In a real app, write to disk here
-    println!("💾 已保存文件：{} ({} bytes)", self.file_id, content.len());
+    println!("💾 Saved {} ({} bytes)", self.file_id, content.len());
     self.modified = false;
     cx.notify();
   }
@@ -529,11 +529,11 @@ impl Render for EditorPanel {
           .border_color(cx.theme().border)
           .text_xs()
           .text_color(cx.theme().muted_foreground)
-          .child(format!("{}  |  语言：{}", self.file_id, self.language))
+          .child(format!("{}  |  {}", self.file_id, self.language))
           .child(if self.modified {
-            "● 未保存"
+            "● Unsaved"
           } else {
-            "✓ 已保存"
+            "✓ Saved"
           }),
       )
       .child(
@@ -686,10 +686,7 @@ impl CodeEditorApp {
     // If already open, activate it
     if self.open_editors.contains_key(&file_id) {
       self.dock_area.update(cx, |_dock, _cx| {
-        println!(
-          "\u{6fc0}\u{6d3b}\u{5df2}\u{6253}\u{5f00}\u{7684}\u{6587}\u{4ef6}: {}",
-          file_id
-        );
+        println!("Activated open file: {}", file_id);
       });
       return;
     }
@@ -698,10 +695,10 @@ impl CodeEditorApp {
     let (language, _content) = if let Some((lang, content)) = self.files.get(&file_id) {
       (*lang, *content)
     } else {
-      ("text", "// 文件内容为空\n")
+      ("text", "// The file is empty\n")
     };
 
-    println!("📂 打开文件：{} ({})", file_id, language);
+    println!("📂 Opened {} ({})", file_id, language);
   }
 
   /// Select a tree item (single click - just track selection)
@@ -746,7 +743,7 @@ impl CodeEditorApp {
   }
 
   fn on_new_file(&mut self, _: &NewFile, _window: &mut Window, _cx: &mut Context<Self>) {
-    println!("📝 新建文件 (demo)");
+    println!("📝 New file (demo)");
   }
 
   fn on_toggle_inspector(
