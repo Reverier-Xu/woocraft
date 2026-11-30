@@ -76,8 +76,13 @@ impl Contrast {
   /// The ratio a selection wash keeps against the surface it covers.
   ///
   /// A wash has to read as a highlight while leaving the text on top of it at
-  /// its own contract, so it is the lightest step that is still visible.
-  pub const SELECTION: f64 = 1.3;
+  /// its own contract. At 1.3 it was the lightest step that was still visible
+  /// in principle, but on a tone-98 page it washed out to a tint you had to
+  /// look for — the input's own hard-coded `primary` at 25% alpha was even
+  /// fainter. 1.45 is the step where a selection reads as one at a glance while
+  /// body text on top of it stays far above its 4.5:1 floor (about 9.7:1 in
+  /// both modes, so the wash is what gives way, not the text).
+  pub const SELECTION: f64 = 1.45;
   /// The ratio body text is solved for, and the floor this whole scale is built
   /// on: WCAG's minimum for text below the large-text size, which every piece
   /// of prose in the library is.

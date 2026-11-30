@@ -1241,7 +1241,11 @@ impl Render for InputState {
     };
 
     let caret_color = cx.theme().primary;
-    let selection_color = cx.theme().primary.opacity(0.25);
+    // The theme's own selection wash, the same token the code editor and the
+    // terminal paint with. It used to be `primary` at 25% alpha here, which on
+    // a light page washed out to almost nothing; the token is solved to a fixed
+    // contrast against the page, so it reads as a highlight in both modes.
+    let selection_color = cx.theme().selection;
 
     // Refresh before anything reads the cache: `ensure_cursor_visible` may
     // early-return when the first frame has not assigned input bounds yet,
@@ -1266,12 +1270,17 @@ impl Render for InputState {
     let selected_byte = to_display_byte(selection.end).min(display.len());
     let caret_left =
       (self.cursor_x_with_shaped(shaped, display) - self.horizontal_scroll).max(px(0.));
+    // The wash is painted from the same shaped line the text is, so its edges
+    // land exactly on the glyph boundaries whatever the caret and selection do.
+    let selection_left = (shaped.x_for_index(left_byte) - self.horizontal_scroll).max(px(0.));
+    let selection_right =
+      (shaped.x_for_index(selected_byte) - self.horizontal_scroll).max(selection_left);
 
-    // The text is laid out as one run, never split around the caret: splitting
-    // it produced two independently shaped runs whose glyph advances did not
-    // add up to the single run's width, so moving the caret shifted every
-    // character after it. The caret is an overlay instead — it never enters
-    // the text flow.
+    // The text is laid out as one run, never split around the caret or the
+    // selection: independently shaped runs do not add up to the width of a
+    // single run, so splitting shifted every character after the split as soon
+    // as the caret or the selection edge moved. Both the wash and the caret are
+    // overlays instead — they never enter the text flow.
     h_flex()
       .id("input-state")
       .relative()
@@ -1280,22 +1289,23 @@ impl Render for InputState {
       .overflow_x_hidden()
       .items_center()
       .text_color(text_color)
+      .when(has_selection, |this| {
+        this.child(
+          div()
+            .absolute()
+            .left(selection_left)
+            .top_0()
+            .bottom_0()
+            .w(selection_right - selection_left)
+            .bg(selection_color),
+        )
+      })
       .child(
         h_flex()
           .id("input-content")
           .items_center()
           .ml(-self.horizontal_scroll)
-          .when(has_selection, |this| {
-            this
-              .child(display[..left_byte].to_string())
-              .child(
-                div()
-                  .bg(selection_color)
-                  .child(display[left_byte..selected_byte].to_string()),
-              )
-              .child(display[selected_byte..].to_string())
-          })
-          .when(!has_selection, |this| this.child(display.to_string())),
+          .child(display.to_string()),
       )
       .when(show_caret, |this| {
         this.child(
@@ -2056,6 +2066,39 @@ mod tests {
     assert!(
       trough < 0.2,
       "half a period in, the caret is nearly transparent, got {trough}"
+    );
+  }
+
+  /// Dragging the selection must not reshape the text either. Dragging right
+  /// from the caret, then dragging back left past it, both have to leave the
+  /// laid-out line exactly as wide as it is with no selection at all.
+  #[gpui::test]
+  fn dragging_the_selection_keeps_the_text_layout_stable(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "abcdefghij");
+
+    let shaped_width = |cx: &mut VisualTestContext, range: (usize, usize)| -> f32 {
+      cx.update(|window, cx| {
+        state.update(cx, |state, _| {
+          state.selected_range = Selection::new(range.0, range.1);
+          state.refresh_display_cache(window);
+        });
+        f32::from(state.read(cx).cached_display().1.width)
+      })
+    };
+
+    // No selection, then a selection dragged to the right of the anchor, then
+    // the same anchor dragged back to the left of it.
+    let none = shaped_width(cx, (5, 5));
+    let rightward = shaped_width(cx, (5, 9));
+    let leftward = shaped_width(cx, (5, 1));
+
+    assert_eq!(
+      none, rightward,
+      "a rightward drag must not reshape the line"
+    );
+    assert_eq!(
+      none, leftward,
+      "dragging back past the anchor must not reshape the line"
     );
   }
 }
