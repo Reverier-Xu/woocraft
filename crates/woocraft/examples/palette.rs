@@ -484,14 +484,12 @@ impl Render for PaletteWindow {
                   .text_color(cx.theme().muted_foreground)
                   .child(format!(
                     "tokens: primary={}° accent={}° secondary={}° chroma={} \
-                   fill tone(l/d)={}/{} bg tone(l/d)={}/{} surface chroma={} \
+                   bg tone(l/d)={}/{} surface chroma={} \
                    | hues: error={}° warning={}° success={}° info={}°",
                     tokens.primary,
                     tokens.accent,
                     tokens.secondary,
                     tokens.chroma,
-                    tokens.light_fill_tone,
-                    tokens.dark_fill_tone,
                     tokens.light_bg_tone,
                     tokens.dark_bg_tone,
                     tokens.surface_chroma,

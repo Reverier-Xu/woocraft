@@ -210,8 +210,14 @@ impl Theme {
     };
   }
 
-  /// Returns a fully opaque color for `hue` using the active theme primary
-  /// HCT tone and chroma.
+  /// Returns a fully opaque fill color for `hue` at the active theme's fill
+  /// tone and chroma.
+  ///
+  /// A fill, not text: the tone is solved for
+  /// [`woocraft_colors::Contrast::FILL`] against the page, so the color is a
+  /// block of the theme's own prominence. For a color that is legible as
+  /// glyphs, ask for a syntax color — those are solved against the page's text
+  /// ratio instead.
   ///
   /// # Example
   /// ```rust,ignore
@@ -219,7 +225,13 @@ impl Theme {
   /// ```
   #[inline]
   pub fn color_for_hue(&self, hue: f32) -> gpui::Hsla {
-    self.tokens.syntax_color(hue)
+    self.tokens.fill_color_in_mode(hue, self.mode.is_dark())
+  }
+
+  /// A syntax-highlighting color for `hue` in the active mode.
+  #[inline]
+  pub fn syntax_color(&self, hue: f32) -> gpui::Hsla {
+    self.tokens.syntax_color_in_mode(hue, self.mode.is_dark())
   }
 }
 
@@ -249,11 +261,35 @@ mod tests {
     let theme = Theme::default();
     let hue = 130.0;
 
-    // `color_for_hue` is the theme-level shortcut for a syntax color, so it
-    // must agree with the token-level derivation exactly.
+    // `color_for_hue` is the theme-level shortcut for a fill color, so it must
+    // agree with the token-level derivation exactly.
     assert!(same_color(
       theme.color_for_hue(hue),
-      theme.tokens.syntax_color(hue)
+      theme.tokens.fill_color_in_mode(hue, theme.mode.is_dark())
+    ));
+  }
+
+  /// A syntax color follows the mode: it is text, so its tone is the mode's
+  /// text tone, not a constant.
+  #[test]
+  fn syntax_color_follows_the_mode() {
+    let light = Theme::default();
+    let dark = Theme {
+      mode: crate::ThemeMode::Dark,
+      ..Theme::default()
+    };
+
+    assert!(!same_color(
+      light.syntax_color(258.0),
+      dark.syntax_color(258.0)
+    ));
+    assert!(same_color(
+      light.syntax_color(258.0),
+      light.tokens.syntax_color_in_mode(258.0, false)
+    ));
+    assert!(same_color(
+      dark.syntax_color(258.0),
+      dark.tokens.syntax_color_in_mode(258.0, true)
     ));
   }
 }

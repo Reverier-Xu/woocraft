@@ -1,15 +1,38 @@
 pub mod opacity {
   pub const DISABLED: f32 = 0.6;
 
-  pub mod transparent {
+  pub mod overlay {
+    /// Hover wash for a control that has to adapt to an unknown backdrop.
+    ///
+    /// The palette itself carries no alpha: every color that sits on a known
+    /// surface is solved for a contrast ratio instead, because compositing a
+    /// translucent color is linear in luminance and therefore means different
+    /// things on a light and a dark page. A hovered ghost button is the one
+    /// case a ratio cannot answer — it may be painted on the page, on a card,
+    /// or on a toolbar, so the color has to be a wash over whatever is under
+    /// it. These two are that exception, and they are the same fraction in both
+    /// modes so the wash at least keeps its weight.
     pub const HOVER: f32 = 0.05;
     pub const ACTIVE: f32 = 0.1;
   }
+}
 
-  pub mod solid {
-    pub const HOVER: f32 = 0.9;
-    pub const ACTIVE: f32 = 0.8;
-  }
+/// The fractions a state steps by, as a fraction of the gap between the color
+/// and the surface it sits on.
+///
+/// Steps in tone, not in alpha: a hover or a press moves the color a fixed
+/// fraction of the way toward (or away from) its surface, which is the same
+/// amount of movement in either mode. The alpha it replaces was a fraction of
+/// the *colour*, so the same number read as a faint shift on a light page and a
+/// strong one on a dark page.
+pub mod step {
+  /// A hover step back toward the surface.
+  pub const TOWARD: f64 = 0.12;
+  /// A press: twice the hover step, back toward the surface.
+  pub const PRESSED: f64 = TOWARD * 2.0;
+  /// A state that reads as *stronger*: the same fraction of the gap, taken away
+  /// from the surface instead of toward it.
+  pub const AWAY: f64 = 0.12;
 }
 
 pub mod duration {

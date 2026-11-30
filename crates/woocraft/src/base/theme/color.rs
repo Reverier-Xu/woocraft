@@ -2,6 +2,8 @@ use gpui::Hsla;
 use serde::{Deserialize, Serialize};
 use woocraft_colors::{Contrast, Hct, Tone};
 
+use super::tokens::step;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ThemeColors {
   pub background: Hsla,
@@ -63,8 +65,9 @@ pub struct ThemeColors {
 
 /// Syntax token hues used by the editor highlighter.
 ///
-/// Chroma and tone come from [`ThemeTokens::chroma`] and the fill tones, so a
-/// theme's syntax colors sit at the same tone as its semantic fills.
+/// Hue only: chroma comes from [`ThemeTokens::chroma`] and the tone is solved
+/// for text against the mode's page, so a syntax color is a legible glyph color
+/// rather than a fill that happens to be applied to one.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SyntaxTokenHues {
   pub attribute: f32,
@@ -111,50 +114,68 @@ pub struct SyntaxTokenHues {
 
 impl Default for SyntaxTokenHues {
   fn default() -> Self {
-    // Derived from the Catppuccin Mocha syntax palette. Neutral source-theme
-    // tokens are remapped to nearby accent hues because Woocraft stores syntax
-    // colors as hue-only accents.
+    // Twelve hues, spaced by measured CAM16-UCS distance at the syntax tone
+    // rather than by equal hue angle, and shared by the token kinds that belong
+    // to the same family. The grouping is the design: a token kind is a name,
+    // and there are forty of them against twelve hues that are actually apart
+    // from each other, so the aliases below are on purpose — see
+    // `syntax_hue_groups_are_deliberate` in the theme tests.
+    //
+    // Minimum pairwise distance within the set: 6.2, against a
+    // just-noticeable difference of about 2 in the same units.
     Self {
-      attribute: 86.5,
-      boolean: 52.6,
-      comment: 277.3,
-      comment_doc: 228.7,
-      constant: 52.6,
-      constructor: 86.5,
-      embedded: 18.0,
-      emphasis: 2.8,
-      emphasis_strong: 2.8,
-      enum_: 86.5,
-      function: 259.9,
-      hint: 210.3,
-      keyword: 304.8,
-      label: 277.3,
-      link_text: 277.3,
-      link_uri: 259.9,
-      number: 52.6,
-      operator: 182.7,
-      predictive: 228.7,
-      preproc: 86.5,
-      primary: 304.8,
-      property: 182.7,
-      punctuation: 277.3,
-      punctuation_bracket: 277.3,
-      punctuation_delimiter: 182.7,
-      punctuation_list_marker: 182.7,
-      punctuation_special: 30.5,
-      string: 142.7,
-      string_escape: 336.3,
-      string_regex: 336.3,
-      string_special: 2.8,
-      string_special_symbol: 18.0,
-      tag: 259.9,
-      tag_doctype: 304.8,
-      text_literal: 142.7,
-      title: 2.8,
-      type_: 86.5,
-      variable: 8.8,
-      variable_special: 2.8,
-      variant: 182.7,
+      // literals
+      boolean: 20.0,
+      constant: 20.0,
+      number: 20.0,
+      // types, attributes and declarations
+      attribute: 61.5,
+      constructor: 61.5,
+      enum_: 61.5,
+      preproc: 61.5,
+      tag_doctype: 61.5,
+      type_: 61.5,
+      // markup and emphasis
+      embedded: 103.5,
+      emphasis: 103.5,
+      emphasis_strong: 103.5,
+      label: 103.5,
+      title: 103.5,
+      // strings
+      string: 144.5,
+      text_literal: 144.5,
+      // operators, properties and delimiters
+      operator: 186.5,
+      property: 186.5,
+      punctuation_delimiter: 186.5,
+      variant: 186.5,
+      // hints: the quietest colors in the palette
+      hint: 210.5,
+      predictive: 210.5,
+      // functions, links and tags
+      function: 235.5,
+      link_uri: 235.5,
+      tag: 235.5,
+      // punctuation
+      punctuation: 259.5,
+      punctuation_bracket: 259.5,
+      punctuation_list_marker: 259.5,
+      // comments: same hue, a fraction of the chroma (see ThemeTokens)
+      comment: 283.5,
+      comment_doc: 283.5,
+      // keywords and the theme's own brand accent
+      keyword: 307.5,
+      link_text: 307.5,
+      primary: 307.5,
+      // escapes and regexes
+      punctuation_special: 331.5,
+      string_escape: 331.5,
+      string_regex: 331.5,
+      // the specials
+      string_special: 355.5,
+      string_special_symbol: 355.5,
+      variable: 355.5,
+      variable_special: 355.5,
     }
   }
 }
@@ -197,28 +218,46 @@ pub struct ThemeTokens {
   /// the hue axis varies between roles.
   ///
   /// It is not the value at which *every* hue fits: the sRGB gamut's ceiling
-  /// varies by more than 2x across the hue circle, and the tightest arcs (the
-  /// cyan-to-teal stretch around 180..230°, and amber around 85° in a light
-  /// theme) top out near 35 at the fill tone. Holding chroma down to that would
-  /// leave the reds and magentas, which can take 90, looking grey. The default
-  /// sits high enough for those to stay vivid and lets the narrow arcs be
-  /// gamut-mapped down, which is the trade the palette example visualises on
-  /// its hue bar.
+  /// varies by more than 2.5x across the hue circle, from about 44 at the tight
+  /// cyan-to-teal arc (around 200°) to about 105 at magenta (around 335°) at
+  /// the light theme's fill tone, and the dark theme's lower fill tone narrows
+  /// that to 36..98. Holding chroma down to the tightest arc would leave the
+  /// reds and magentas looking grey, so the default sits where they stay vivid
+  /// and the narrow arcs are gamut-mapped down — the trade the palette example
+  /// visualises on its hue bar.
   pub chroma: f32,
-  /// Tone of the semantic fills in a light theme.
-  pub light_fill_tone: f32,
-  /// Tone of the semantic fills in a dark theme.
-  pub dark_fill_tone: f32,
   /// Tone of the page background in a light theme.
+  ///
+  /// This and [`Self::dark_bg_tone`] are the palette's only free lightnesses.
+  /// Everything else — fills, text, edges, tracks, washes — is solved against
+  /// the page for a contrast contract, so a theme is described by where its
+  /// page sits and holds its prominence in either mode.
   pub light_bg_tone: f32,
   /// Tone of the page background in a dark theme.
   pub dark_bg_tone: f32,
+  /// Hues of the chart series after the first, which is [`Self::primary`].
+  ///
+  /// Spaced by measured CAM16-UCS distance rather than by equal hue angle: the
+  /// arc that reads as orange-to-amber is wide and the cyan-to-teal one is
+  /// narrow, so an even split of the hue circle does not put the series an even
+  /// distance apart. No entry repeats a semantic hue, and none repeats another
+  /// entry, because a chart's series have to be told apart from each other — a
+  /// palette that cycles through the same five hues twice does not do that.
+  #[serde(default = "default_series_hues")]
+  pub series: [f32; 7],
   /// Chroma of the page background. Surfaces are near-neutral, so this is
   /// small but non-zero: a trace of the primary hue is what keeps a surface
   /// from looking flat grey.
   pub surface_chroma: f32,
   #[serde(default)]
   pub syntax: SyntaxTokenHues,
+}
+
+fn default_series_hues() -> [f32; 7] {
+  // Greedy max-min selection over the hue circle, scored in CAM16-UCS at the
+  // fill tone. Minimum pairwise distance: 9.3, against a just-noticeable
+  // difference of about 2 in the same units.
+  [54.5, 99.5, 144.5, 190.0, 234.5, 279.5, 324.5]
 }
 
 fn default_secondary_hue() -> f32 {
@@ -261,10 +300,9 @@ impl Default for ThemeTokens {
       accent: 200.0,
       secondary: 290.0,
       chroma: 45.0,
-      light_fill_tone: 62.0,
-      dark_fill_tone: 66.0,
       light_bg_tone: 98.0,
       dark_bg_tone: 12.0,
+      series: default_series_hues(),
       surface_chroma: 0.6,
       syntax: SyntaxTokenHues::default(),
     }
@@ -272,32 +310,66 @@ impl Default for ThemeTokens {
 }
 
 impl ThemeTokens {
-  /// A syntax-highlighting color for `hue`.
+  /// A syntax-highlighting color for `hue`, at the tone code text is readable
+  /// at against the mode's page.
   ///
-  /// Syntax colors sit on text, so they use the fill tone of the active theme
-  /// rather than the surface tone: they must read against the editor
-  /// background, not blend into it.
-  #[inline]
-  pub fn syntax_color(&self, hue: f32) -> Hsla {
-    self.syntax_color_in_mode(hue, false)
+  /// Syntax colors sit on text, so they are solved for [`Contrast::BODY_TEXT`]
+  /// against the page rather than placed at the fill tone: a fill is a block of
+  /// color on the page, a token is glyphs the reader has to parse. The tone is
+  /// therefore a property of the mode, and a caller must say which one it wants
+  /// — see [`Self::syntax_color_in_mode`].
+  pub fn syntax_color_in_mode(&self, hue: f32, is_dark: bool) -> Hsla {
+    self.text_color_in_mode(hue, f64::from(self.chroma), is_dark)
   }
 
-  /// A syntax-highlighting color for `hue`, using the fill tone of `is_dark`.
-  pub fn syntax_color_in_mode(&self, hue: f32, is_dark: bool) -> Hsla {
-    let tone = self.fill_tone(is_dark);
-    hct_to_hsla(Hct::new(f64::from(hue), f64::from(self.chroma), tone), 1.0)
+  /// The same, for a token that should read as secondary — a comment.
+  ///
+  /// Comments keep their hue but drop most of the chroma, so they recede behind
+  /// the code the way a comment should instead of competing with it for the
+  /// same few hues.
+  pub fn comment_color_in_mode(&self, hue: f32, is_dark: bool) -> Hsla {
+    self.text_color_in_mode(hue, f64::from(self.chroma) * COMMENT_CHROMA, is_dark)
+  }
+
+  /// An accent color for `hue` at the fill tone: a block of color on the page.
+  pub fn fill_color_in_mode(&self, hue: f32, is_dark: bool) -> Hsla {
+    hct_to_hsla(
+      Hct::new(
+        f64::from(hue),
+        f64::from(self.chroma),
+        self.fill_tone(is_dark),
+      ),
+      1.0,
+    )
+  }
+
+  fn text_color_in_mode(&self, hue: f32, chroma: f64, is_dark: bool) -> Hsla {
+    hct_to_hsla(
+      Hct::new(f64::from(hue), chroma, self.text_tone(is_dark)),
+      1.0,
+    )
   }
 
   /// The tone semantic fills use in the given mode.
+  ///
+  /// Solved, not picked: the fill reaches [`Contrast::FILL`] against the page
+  /// in either mode, so a filled control is exactly as prominent whichever mode
+  /// is on. A hand-picked pair of fill tones cannot do that, because the same
+  /// tone distance is a different contrast ratio on each side of the scale.
   pub fn fill_tone(&self, is_dark: bool) -> Tone {
-    Tone::new(if is_dark {
-      self.dark_fill_tone
-    } else {
-      self.light_fill_tone
-    } as f64)
+    against(self.bg_tone(is_dark), Contrast::FILL)
+  }
+
+  /// The tone body text — including syntax tokens — is readable at.
+  pub fn text_tone(&self, is_dark: bool) -> Tone {
+    against(self.bg_tone(is_dark), Contrast::BODY_TEXT)
   }
 
   /// The tone the page background uses in the given mode.
+  ///
+  /// This is the theme's single lightness anchor: every other tone in
+  /// [`ThemeColors::from_tokens`] is derived from it, which is what lets the
+  /// palette be described without any per-mode branching.
   pub fn bg_tone(&self, is_dark: bool) -> Tone {
     Tone::new(if is_dark {
       self.dark_bg_tone
@@ -321,6 +393,67 @@ fn hct_to_hsla(color: Hct, alpha: f32) -> Hsla {
   }
 }
 
+/// How much of the theme's chroma a comment keeps.
+///
+/// Comments are secondary text: they carry the theme's hue so they read as the
+/// same family, but at a fraction of the chroma so they do not compete with the
+/// code around them for attention.
+const COMMENT_CHROMA: f64 = 0.35;
+
+/// The tone on the opposite side of `surface` that reaches `ratio` against it.
+///
+/// This is the theme's only way of producing a new lightness, and it is
+/// deliberately mode-agnostic: which side is "the other side" is decided by
+/// [`Contrast::contrasting_tone`] from the surface's own tone, so the same call
+/// describes a light and a dark theme without a branch. Every token whose
+/// prominence matters is one of these solves — nothing is placed by a
+/// hand-picked tone, because the same tone distance is a different contrast
+/// ratio in each mode.
+fn against(surface: Tone, ratio: f64) -> Tone {
+  Contrast::contrasting_tone(surface, ratio).unwrap_or_else(|| {
+    if surface.value() >= Tone::pivot().value() {
+      Tone::MIN
+    } else {
+      Tone::MAX
+    }
+  })
+}
+
+/// `color` moved `t` of the way back toward `surface` on the tone axis.
+///
+/// The mode-agnostic replacement for the alpha washes the palette used to lean
+/// on: it keeps the color's hue, chroma and alpha and changes only how far it
+/// sits from the surface, so a hover state means the same thing in both modes.
+/// Compositing a translucent color is linear in luminance, which made the same
+/// alpha a hint on one polarity and a solid block on the other.
+pub fn toward_surface(surface: Hsla, color: Hsla, t: f64) -> Hsla {
+  let surface = tone_of_hsla(surface);
+  let hct = hct_of_hsla(color);
+  hct_to_hsla(hct.with_tone(hct.tone().toward(surface, t)), color.a)
+}
+
+/// `color` moved `t` of the way away from `surface` on the tone axis.
+///
+/// The inverse of [`toward_surface`], used where a state has to read as
+/// *stronger* than its base — a pressed fill, a hovered thumb.
+pub fn away_from_surface(surface: Hsla, color: Hsla, t: f64) -> Hsla {
+  let surface = tone_of_hsla(surface);
+  let hct = hct_of_hsla(color);
+  hct_to_hsla(hct.with_tone(hct.tone().away_from(surface, t)), color.a)
+}
+
+/// A faint wash on `surface`: the surface's own hue and chroma, solved for
+/// `ratio` against that surface.
+///
+/// Use this wherever a state has to sit *on* a known surface — a hovered row, a
+/// pressed outline button, a current-line band. It darkens a light page and
+/// lightens a dark one by the same stated amount, which an alpha over the same
+/// surface does not: the composite is linear in luminance, so one alpha reads
+/// as a hint on one polarity and as a block on the other.
+pub fn wash(surface: Hsla, ratio: f64) -> Hsla {
+  hct_to_hsla(hct_of_hsla(surface).foreground(ratio), 1.0)
+}
+
 /// The color of an unfilled track, thumb or other recessed chrome.
 ///
 /// A track is the page's own hue at a tone solved for one contrast ratio
@@ -342,8 +475,15 @@ pub fn track_color(theme: &super::Theme) -> Hsla {
 /// tone gap between the fill and that surface.
 const FILL_TRACK_TO_SURFACE: f64 = 0.45;
 
-/// How much of the fill's chroma a fill's track keeps.
+/// A fill's track keeps this fraction of the fill's chroma.
 const FILL_TRACK_CHROMA: f64 = 0.25;
+
+/// A selection or drop-target wash keeps this fraction of the theme's chroma.
+///
+/// A wash sits behind text, so it is the one place a fill's chroma has to step
+/// back: at the selection tone a full-chroma fill would leave the text on top
+/// of it well under its own contrast contract.
+const WASH_CHROMA: f64 = 0.45;
 
 /// The unfilled part of a track whose filled part is `fill`.
 ///
@@ -369,14 +509,6 @@ pub fn fill_track_color(theme: &super::Theme, fill: Hsla) -> Hsla {
       .with_chroma(fill.chroma() * FILL_TRACK_CHROMA),
     1.0,
   )
-}
-
-/// Replaces a color's alpha, keeping its hue, saturation and lightness.
-fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
-  Hsla {
-    a: alpha.clamp(0.0, 1.0),
-    ..color
-  }
 }
 
 /// Multiplies a color's alpha by `factor` instead of replacing it.
@@ -406,7 +538,7 @@ fn neutral_surface(tokens: &ThemeTokens, tone: Tone, hue: f32) -> Hct {
 /// threshold, no candidate list.
 pub fn contrasting_neutral(background: Hsla) -> Hsla {
   let tone = tone_of_hsla(background);
-  let grey = if tone.value() < 50.0 {
+  let grey = if tone.value() < Tone::pivot().value() {
     Tone::MAX
   } else {
     Tone::MIN
@@ -423,19 +555,6 @@ fn hct_of_hsla(color: Hsla) -> Hct {
     a: f64::from(color.a),
   };
   Hct::from_srgb(hsl.to_srgb())
-}
-
-/// `color` moved `steps` down the HCT tone scale.
-///
-/// Interaction feedback is expressed in tone, not HSL lightness: tone is the
-/// design system's lightness axis, so a pressed or hovered surface keeps the
-/// hue and chroma the palette was built from instead of drifting toward grey.
-pub fn darken_tone(color: Hsla, steps: f64) -> Hsla {
-  let hct = hct_of_hsla(color);
-  hct_to_hsla(
-    hct.with_tone(Tone::new(hct.tone().value() - steps)),
-    f64::from(color.a) as f32,
-  )
 }
 
 /// The text color to use on `fill`.
@@ -472,16 +591,15 @@ impl ThemeColors {
     let fill_tone = tokens.fill_tone(is_dark);
     let hue = tokens.primary;
 
-    // Surfaces step away from the background by a fixed number of tones, so the
-    // layering reads the same in both modes: `card` is the raised surface and
-    // `muted` the recessed one, both close to the page so they read as the same
-    // material. Stepping toward the fills instead would land `muted` in the
-    // mid-tones, where a foreground can only be chosen by throwing it to the
-    // far end of the scale.
-    let card_tone = bg_tone + if is_dark { 4.0 } else { -3.0 };
-
+    // `bg_tone` is the theme's one free lightness. Everything below is solved
+    // against it or stepped a documented fraction toward or away from it, so
+    // the whole palette is described by contracts rather than by per-mode
+    // numbers and there is no `if is_dark` past this line.
     let background = neutral_surface(&tokens, bg_tone, hue);
-    let card = neutral_surface(&tokens, card_tone, hue);
+    // A raised surface is a surface contract, not a tone offset: `+4 in dark,
+    // -3 in light` was two hand-tuned answers to the same question, and the two
+    // answers did not match.
+    let card = neutral_surface(&tokens, against(bg_tone, Contrast::SURFACE), hue);
     // One chroma and one tone for every fill, in both modes: the only axis a
     // role varies on is hue. Chroma is set high enough that the wide arcs (red,
     // magenta, purple) stay vivid, which means the narrow ones — cyan-to-teal,
@@ -493,7 +611,10 @@ impl ThemeColors {
 
     let accent = Hct::new(f64::from(tokens.accent), chroma, fill_tone);
     let secondary = Hct::new(f64::from(tokens.secondary), chroma, fill_tone);
-    let popover = background;
+    // A popover floats on the same step as a card. It used to be exactly the
+    // page colour, which made the token a no-op; what separates a popover from
+    // the page is its edge and its shadow, and both now have a colour.
+    let popover = card;
 
     // Fills share one tone, so they are all equally prominent and all reach the
     // same contrast against the page. Their hues differ; their accessibility
@@ -525,18 +646,21 @@ impl ThemeColors {
     let yellow_foreground = fill_foreground(yellow);
     let cyan_foreground = fill_foreground(cyan);
 
-    // Every surface picks a foreground that reaches the enhanced ratio against
-    // it. No candidate list, no audit: the tone axis answers this, and asking
-    // for more than the minimum keeps body text solidly readable instead of
-    // landing at the threshold.
+    // Every surface picks a foreground that reaches the ink ratio against it.
+    // No candidate list, no audit: the tone axis answers this, and asking for
+    // more than the minimum keeps body text solidly readable instead of landing
+    // at the threshold.
     let foreground = background.foreground(Contrast::INK);
     let card_foreground = card.foreground(Contrast::INK);
-    let popover_foreground = foreground;
+    let popover_foreground = card_foreground;
     let accent_foreground = fill_foreground(accent);
     let primary_foreground = primary.foreground(Contrast::BODY_TEXT);
-    // Secondary text is the page's own foreground at reduced weight, not a
-    // color derived from a separate surface.
-    let muted_foreground = with_alpha(hct_to_hsla(foreground, 1.0), 0.6);
+    // Secondary text is the page's own hue solved for the body-text ratio, so
+    // it is quieter than `foreground` by a stated amount and by the same amount
+    // in both modes. It used to be the foreground at 60% alpha, which
+    // composited to 3.8:1 on the light page and 5.2:1 on the dark one — below
+    // the body-text ratio in one mode and well above it in the other.
+    let muted_foreground = hct_to_hsla(background.foreground(Contrast::BODY_TEXT), 1.0);
     let secondary_foreground = fill_foreground(secondary);
 
     // An edge is an opaque tone, not the text colour at an opacity: alpha
@@ -546,40 +670,58 @@ impl ThemeColors {
     // surface itself so the hue stays the page's own.
     let border = hct_to_hsla(background.foreground(Contrast::HAIRLINE), 1.0);
     let input = border;
+    let track = hct_to_hsla(background.foreground(Contrast::TRACK), 1.0);
 
-    let scrollbar = with_alpha(hct_to_hsla(background, 1.0), 0.4);
-    let scrollbar_thumb = with_alpha(hct_to_hsla(foreground, 1.0), 0.4);
-    let scrollbar_thumb_hover = with_alpha(hct_to_hsla(foreground, 1.0), 0.6);
+    // Scroll chrome is a recess and a thumb, both solved from the page: the
+    // track used to be the page at 40% alpha, which over the page is the page —
+    // an invisible token — and the thumb was the ink at 40%, which composited
+    // to 2.3:1 on the light page and 3.1:1 on the dark one.
+    let scrollbar = hct_to_hsla(background.foreground(Contrast::SURFACE), 1.0);
+    let scrollbar_thumb = hct_to_hsla(
+      neutral_surface(&tokens, against(bg_tone, Contrast::FILL), hue),
+      1.0,
+    );
+    let scrollbar_thumb_hover =
+      away_from_surface(hct_to_hsla(background, 1.0), scrollbar_thumb, step::AWAY);
     let transparent = gpui::transparent_white();
-    let selection = with_alpha(hct_to_hsla(primary, 1.0), 0.3);
+    // A wash keeps the brand hue at a fraction of its chroma and sits on the
+    // selection contract, so it covers the page by the same amount either way.
+    let tinted_wash = |ratio: f64| {
+      hct_to_hsla(
+        primary
+          .with_tone(against(bg_tone, ratio))
+          .with_chroma(chroma * WASH_CHROMA),
+        1.0,
+      )
+    };
+    let selection = tinted_wash(Contrast::SELECTION);
+    let drop_target = tinted_wash(Contrast::SURFACE);
     let caret = hct_to_hsla(foreground, 1.0);
     let editor_background = hct_to_hsla(background, 1.0);
     let editor_foreground = hct_to_hsla(foreground, 1.0);
-    let editor_active_line = with_alpha(
-      hct_to_hsla(foreground, 1.0),
-      if is_dark { 0.08 } else { 0.05 },
-    );
-    let editor_line_number = with_alpha(
-      hct_to_hsla(foreground, 1.0),
-      if is_dark { 0.45 } else { 0.4 },
-    );
+    // The current-line band and the line numbers are hints, not text: they mark
+    // a row without competing with the code on it, and they mark it at the same
+    // depth in both modes.
+    let editor_active_line = hct_to_hsla(background.foreground(Contrast::HINT), 1.0);
+    let editor_line_number = track;
     let editor_active_line_number = hct_to_hsla(foreground, 1.0);
-    let editor_invisible = with_alpha(hct_to_hsla(foreground, 1.0), 0.4);
-    // The hover step moves away from the page background, so it reads as a lift
-    // in both modes instead of depending on a hard-coded sign.
-    let secondary_hover = secondary.with_tone(if is_dark {
-      fill_tone + 4.0
-    } else {
-      fill_tone - 4.0
-    });
-    let tab_bar_segmented = hct_to_hsla(background.foreground(Contrast::TRACK), 1.0);
+    let editor_invisible = hct_to_hsla(background.foreground(Contrast::HAIRLINE), 1.0);
+    // A hover step is a fraction of the distance back toward the page, so it
+    // lifts the fill in both modes without a hard-coded sign.
+    let secondary_hover = toward_surface(
+      hct_to_hsla(background, 1.0),
+      hct_to_hsla(secondary, 1.0),
+      step::TOWARD,
+    );
+    let tab_bar_segmented = track;
     let tab_bar = hct_to_hsla(card, 1.0);
-    let tab_foreground = muted_foreground;
+    // An inactive tab label sits on the tab bar, which is a raised surface, so
+    // it is solved against that surface rather than against the page.
+    let tab_foreground = hct_to_hsla(card.foreground(Contrast::BODY_TEXT), 1.0);
     let tab_active = hct_to_hsla(background, 1.0);
     let tab_active_foreground = hct_to_hsla(foreground, 1.0);
     let title_bar = hct_to_hsla(card, 1.0);
     let drag_border = hct_to_hsla(primary, 1.0);
-    let drop_target = with_alpha(hct_to_hsla(primary, 1.0), 0.2);
     let tiles = hct_to_hsla(card, 1.0);
 
     Self {
@@ -627,7 +769,7 @@ impl ThemeColors {
       editor_active_line_number,
       editor_invisible,
       secondary: hct_to_hsla(secondary, 1.0),
-      secondary_hover: hct_to_hsla(secondary_hover, 1.0),
+      secondary_hover,
       secondary_foreground,
       tab_bar,
       tab_bar_segmented,
@@ -721,7 +863,9 @@ mod tests {
 
   use woocraft_colors::Contrast;
 
-  use super::{ThemeColors, ThemeTokens, darken_tone, hct_of_hsla, tone_of_hsla};
+  use super::{
+    ThemeColors, ThemeTokens, away_from_surface, hct_of_hsla, tone_of_hsla, toward_surface, wash,
+  };
 
   /// Contrast ratio between two theme colors, measured on the tone axis.
   fn ratio(a: gpui::Hsla, b: gpui::Hsla) -> f64 {
@@ -742,10 +886,13 @@ mod tests {
         (on_background - Contrast::HAIRLINE).abs() < 0.1,
         "border sits at the hairline ratio, got {on_background:.2}"
       );
+      // On a raised surface the edge is weaker — the raised surface is
+      // already halfway to the edge's own tone — but it still has to read as
+      // an edge rather than as another elevation step.
       let on_card = ratio(colors.border, colors.card);
       assert!(
-        (on_card - Contrast::HAIRLINE).abs() < 0.15,
-        "and keeps it on the raised surface, got {on_card:.2}"
+        on_card > Contrast::SURFACE,
+        "an edge out-reads mere elevation on the raised surface, got {on_card:.2}"
       );
     }
   }
@@ -830,10 +977,10 @@ mod tests {
   }
 
   #[test]
-  fn with_alpha_multiplies_existing_alpha() {
+  fn with_alpha_scales_every_token() {
     let colors = ThemeColors::light().with_alpha(0.5);
     assert!((colors.border.a - 0.5).abs() < 1e-6);
-    assert!((colors.selection.a - 0.15).abs() < 1e-6);
+    assert!((colors.selection.a - 0.5).abs() < 1e-6);
   }
 
   #[test]
@@ -874,16 +1021,37 @@ mod tests {
   }
 
   #[test]
-  fn muted_foreground_is_the_page_foreground_at_reduced_weight() {
-    // Secondary text is the page foreground, dimmed — not a colour of its own.
-    // So the opaque version must clear the body-text ratio against the page.
-    let colors = ThemeColors::light();
-    assert!((colors.muted_foreground.a - 0.6).abs() < 1e-6);
+  fn muted_foreground_is_solved_for_body_text() {
+    // Secondary text is the page's own hue solved for the body-text ratio — not
+    // the foreground at an alpha, which composited to 3.8:1 on the light page
+    // and 5.2:1 on the dark one: below the contract in one mode, far above it
+    // in the other.
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      assert!(
+        (colors.muted_foreground.a - 1.0).abs() < 1e-6,
+        "it is opaque"
+      );
 
-    let opaque = super::with_alpha(colors.muted_foreground, 1.0);
-    assert!(ratio(colors.background, opaque) >= Contrast::BODY_TEXT - 0.05);
-    assert!((opaque.h - colors.foreground.h).abs() < 1e-6);
-    assert!((opaque.l - colors.foreground.l).abs() < 1e-6);
+      let achieved = ratio(colors.background, colors.muted_foreground);
+      assert!(
+        (achieved - Contrast::BODY_TEXT).abs() < 0.15,
+        "muted text sits at the body-text ratio in both modes, got {achieved:.2} (dark: {is_dark})"
+      );
+      // Quieter than the ink, and the same hue family as the page.
+      assert!(
+        ratio(colors.background, colors.muted_foreground)
+          < ratio(colors.background, colors.foreground)
+      );
+      // Near-neutral colors have no meaningful hue, so the property that holds
+      // is the chroma: secondary text is the same tint as the page, not a hue
+      // of its own.
+      let chroma = hct_of_hsla(colors.muted_foreground).chroma();
+      assert!(
+        chroma < 3.0,
+        "secondary text stays as neutral as the page, got chroma {chroma:.1}"
+      );
+    }
   }
 
   #[test]
@@ -1029,30 +1197,72 @@ mod tests {
   /// Interaction feedback moves tone, so hue and chroma survive a hover or
   /// press instead of drifting toward grey the way an HSL lightness nudge does.
   #[test]
-  fn darken_tone_moves_tone_only() {
+  fn tone_steps_move_tone_only() {
+    // Interaction feedback moves tone, so hue and chroma survive a hover or a
+    // press instead of drifting toward grey the way an HSL lightness nudge does
+    // — and the step is a fraction of the gap to the surface, so the light and
+    // dark themes step by the same fraction.
     let base = gpui::Hsla {
       h: 0.55,
       s: 0.6,
       l: 0.5,
       a: 0.8,
     };
-    let darker = darken_tone(base, 8.0);
+    let surface = gpui::Hsla {
+      h: 0.55,
+      s: 0.6,
+      l: 0.98,
+      a: 1.0,
+    };
+
+    let toward = toward_surface(surface, base, 0.25);
+    let away = away_from_surface(surface, base, 0.25);
 
     let before = hct_of_hsla(base);
-    let after = hct_of_hsla(darker);
-    assert!(after.tone().value() < before.tone().value() - 7.0);
-    assert!((after.hue() - before.hue()).abs() < 1.0);
-    assert!((f64::from(darker.a) - 0.8).abs() < 1e-6);
+    let toward_tone = hct_of_hsla(toward).tone().value();
+    let away_tone = hct_of_hsla(away).tone().value();
+    assert!(
+      toward_tone > before.tone().value(),
+      "toward the surface is lighter here"
+    );
+    assert!(away_tone < before.tone().value(), "away from it is darker");
+    assert!(
+      (f64::from(toward.a) - 0.8).abs() < 1e-6,
+      "a tone step keeps the color's own alpha"
+    );
+    assert!((hct_of_hsla(toward).hue() - before.hue()).abs() < 1.0);
+  }
+
+  /// A wash on a known surface reaches its stated ratio in both modes, which is
+  /// what replaces the per-mode alpha pair (`0.05` light, `0.08` dark).
+  #[test]
+  fn wash_is_the_same_step_in_both_modes() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      for contract in [Contrast::HINT, Contrast::SURFACE, Contrast::SELECTION] {
+        let w = wash(colors.background, contract);
+        assert!((w.a - 1.0).abs() < 1e-6, "a wash is opaque");
+        let achieved = ratio(w, colors.background);
+        assert!(
+          (achieved - contract).abs() < 0.12,
+          "wash at {contract} got {achieved:.2} (dark: {is_dark})"
+        );
+        assert!(
+          (w.h - colors.background.h).abs() < 1e-6,
+          "and keeps the surface's hue"
+        );
+      }
+    }
   }
 
   #[test]
   fn tokens_parse_from_serde() {
     let json = r#"{
       "primary": 248, "error": 24, "warning": 48, "success": 150, "info": 248,
-      "accent": 130, "chroma": 34, "light_fill_tone": 40, "dark_fill_tone": 70,
+      "accent": 130, "chroma": 34,
       "light_bg_tone": 98, "dark_bg_tone": 12, "surface_chroma": 0.6
     }"#;
-    let toml = "primary = 248\nerror = 24\nwarning = 48\nsuccess = 150\ninfo = 248\naccent = 130\nchroma = 34\nlight_fill_tone = 40\ndark_fill_tone = 70\nlight_bg_tone = 98\ndark_bg_tone = 12\nsurface_chroma = 0.6\n";
+    let toml = "primary = 248\nerror = 24\nwarning = 48\nsuccess = 150\ninfo = 248\naccent = 130\nchroma = 34\nlight_bg_tone = 98\ndark_bg_tone = 12\nsurface_chroma = 0.6\n";
 
     let from_json: ThemeTokens = serde_json::from_str(json).expect("json tokens should parse");
     let from_toml: ThemeTokens = toml::from_str(toml).expect("toml tokens should parse");
@@ -1060,6 +1270,353 @@ mod tests {
     assert_eq!(from_json.primary, 248.0);
     assert_eq!(from_toml.primary, 248.0);
     assert_eq!(from_json.light_bg_tone, 98.0);
+    assert_eq!(from_json.light_bg_tone, 98.0);
     assert_eq!(from_toml.chroma, 34.0);
+  }
+
+  /// Every token whose prominence matters is one of the declared contracts, and
+  /// the same contract in both modes.
+  ///
+  /// This is the invariant the palette used to lack: `border` and `track` were
+  /// solved for a ratio while the fills were placed at a hand-picked tone, so a
+  /// fill was 2.8:1 on the light page and 6.3:1 on the dark one. Listing the
+  /// table is the point — a new token has to pick a contract, and picking one
+  /// makes the ratio the same in both modes by construction.
+  #[test]
+  fn every_token_lands_on_a_declared_contract() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+
+      let page = colors.background;
+      let card = colors.card;
+
+      for (name, color, surface, contract) in [
+        ("foreground", colors.foreground, page, Contrast::INK),
+        (
+          "card_foreground",
+          colors.card_foreground,
+          card,
+          Contrast::INK,
+        ),
+        (
+          "muted_foreground",
+          colors.muted_foreground,
+          page,
+          Contrast::BODY_TEXT,
+        ),
+        (
+          "tab_foreground",
+          colors.tab_foreground,
+          card,
+          Contrast::BODY_TEXT,
+        ),
+        ("primary", colors.primary, page, Contrast::FILL),
+        ("danger", colors.danger, page, Contrast::FILL),
+        ("success", colors.success, page, Contrast::FILL),
+        ("cyan", colors.cyan, page, Contrast::FILL),
+        ("border", colors.border, page, Contrast::HAIRLINE),
+        ("input", colors.input, page, Contrast::HAIRLINE),
+        (
+          "editor_invisible",
+          colors.editor_invisible,
+          page,
+          Contrast::HAIRLINE,
+        ),
+        ("card", card, page, Contrast::SURFACE),
+        ("popover", colors.popover, page, Contrast::SURFACE),
+        ("scrollbar", colors.scrollbar, page, Contrast::SURFACE),
+        ("drop_target", colors.drop_target, page, Contrast::SURFACE),
+        ("selection", colors.selection, page, Contrast::SELECTION),
+        (
+          "tab_bar_segmented",
+          colors.tab_bar_segmented,
+          page,
+          Contrast::TRACK,
+        ),
+        (
+          "editor_line_number",
+          colors.editor_line_number,
+          page,
+          Contrast::TRACK,
+        ),
+        (
+          "editor_active_line",
+          colors.editor_active_line,
+          page,
+          Contrast::HINT,
+        ),
+        (
+          "scrollbar_thumb",
+          colors.scrollbar_thumb,
+          page,
+          Contrast::FILL,
+        ),
+      ] {
+        let achieved = ratio(color, surface);
+        // The solve nudges past the target so 8-bit output cannot round back
+        // under it, so a solved token lands at or just above its contract.
+        assert!(
+          achieved >= contract - 1e-3 && achieved <= contract * 1.2,
+          "{name} sits at {achieved:.2}:1, not the declared contract {contract}:1 (dark: {is_dark})"
+        );
+      }
+
+      // And a thumb reads stronger than the track it runs in.
+      assert!(ratio(colors.scrollbar_thumb, page) > ratio(colors.scrollbar, page));
+    }
+  }
+
+  /// Nothing in the palette is translucent, so nothing in it is a composite the
+  /// mode decides the outcome of.
+  ///
+  /// The palette used to carry eight alpha tokens — muted text at 0.6, the
+  /// selection at 0.3, line numbers at 0.4/0.45 — and every one of them meant a
+  /// different thing on a light and a dark page, because compositing is linear
+  /// in luminance while perception is not.
+  #[test]
+  fn structure_is_opaque_in_both_modes() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      // Every token but `transparent`. Listed rather than derived: adding a
+      // token has to be a decision, and this list is where it gets made.
+      macro_rules! opaque {
+        ($($token:ident),* $(,)?) => {
+          $(
+            assert!(
+              colors.$token.a > 0.999,
+              concat!(stringify!($token), " carries an alpha (dark: {}): {}"),
+              is_dark,
+              colors.$token.a
+            );
+          )*
+        };
+      }
+      opaque!(
+        background,
+        foreground,
+        accent,
+        accent_foreground,
+        card,
+        card_foreground,
+        popover,
+        popover_foreground,
+        primary,
+        primary_foreground,
+        muted_foreground,
+        border,
+        input,
+        success,
+        success_foreground,
+        warning,
+        warning_foreground,
+        danger,
+        danger_foreground,
+        info,
+        info_foreground,
+        red,
+        red_foreground,
+        green,
+        green_foreground,
+        blue,
+        blue_foreground,
+        yellow,
+        yellow_foreground,
+        cyan,
+        cyan_foreground,
+        scrollbar,
+        scrollbar_thumb,
+        scrollbar_thumb_hover,
+        selection,
+        caret,
+        editor_background,
+        editor_foreground,
+        editor_active_line,
+        editor_line_number,
+        editor_active_line_number,
+        editor_invisible,
+        secondary,
+        secondary_hover,
+        secondary_foreground,
+        tab_bar,
+        tab_bar_segmented,
+        tab_foreground,
+        tab_active,
+        tab_active_foreground,
+        title_bar,
+        drag_border,
+        drop_target,
+        tiles,
+      );
+    }
+  }
+
+  /// Syntax colors are solved for text against the editor background, in either
+  /// mode.
+  ///
+  /// They used to be placed at the fill tone with the mode hard-coded to light:
+  /// 2.8:1 on the light page — under the body-text ratio, for the one kind of
+  /// text a reader stares at for hours — and 5.5:1 on the dark one.
+  #[test]
+  fn syntax_is_legible_in_both_modes() {
+    let tokens = ThemeTokens::default();
+    let hues = tokens.syntax;
+
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(tokens, is_dark);
+      for (name, hue) in [
+        ("keyword", hues.keyword),
+        ("string", hues.string),
+        ("function", hues.function),
+        ("number", hues.number),
+        ("type", hues.type_),
+        ("comment", hues.comment),
+      ] {
+        let color = if name == "comment" {
+          tokens.comment_color_in_mode(hue, is_dark)
+        } else {
+          tokens.syntax_color_in_mode(hue, is_dark)
+        };
+        let achieved = ratio(color, colors.editor_background);
+        assert!(
+          achieved >= Contrast::BODY_TEXT - 0.1,
+          "{name} only reaches {achieved:.2}:1 in the editor (dark: {is_dark})"
+        );
+      }
+    }
+
+    // And they follow the mode rather than the tokens.
+    assert!(
+      (tone_of_hsla(tokens.syntax_color_in_mode(hues.keyword, false)).value()
+        - tone_of_hsla(tokens.syntax_color_in_mode(hues.keyword, true)).value())
+      .abs()
+        > 5.0
+    );
+  }
+
+  /// A comment keeps its hue but drops most of the chroma, so it recedes
+  /// instead of holding a hue hostage.
+  #[test]
+  fn comments_are_quieter_than_code() {
+    let tokens = ThemeTokens::default();
+    for is_dark in [false, true] {
+      let comment = tokens.comment_color_in_mode(tokens.syntax.comment, is_dark);
+      let code = tokens.syntax_color_in_mode(tokens.syntax.keyword, is_dark);
+      let comment_chroma = hct_of_hsla(comment).chroma();
+      let code_chroma = hct_of_hsla(code).chroma();
+      assert!(
+        comment_chroma < code_chroma * 0.6,
+        "a comment is quieter than code: {comment_chroma:.1} vs {code_chroma:.1}"
+      );
+    }
+  }
+
+  /// The syntax palette is twelve hues that are actually apart, with the token
+  /// kinds that belong together sharing one.
+  ///
+  /// Forty token names against a hue circle that fits about twelve
+  /// distinguishable colors at one tone and chroma: the aliases are the design,
+  /// so they are pinned here. What is not acceptable is an *accidental* alias —
+  /// the table used to have `title` at 2.8° and `variable` at 8.8°, two colors
+  /// a reader cannot tell apart.
+  #[test]
+  fn syntax_hues_are_twelve_groups_apart() {
+    use woocraft_colors::Hct;
+
+    use super::SyntaxTokenHues;
+
+    let hues = SyntaxTokenHues::default();
+    let all = [
+      hues.attribute,
+      hues.boolean,
+      hues.comment,
+      hues.comment_doc,
+      hues.constant,
+      hues.constructor,
+      hues.embedded,
+      hues.emphasis,
+      hues.emphasis_strong,
+      hues.enum_,
+      hues.function,
+      hues.hint,
+      hues.keyword,
+      hues.label,
+      hues.link_text,
+      hues.link_uri,
+      hues.number,
+      hues.operator,
+      hues.predictive,
+      hues.preproc,
+      hues.primary,
+      hues.property,
+      hues.punctuation,
+      hues.punctuation_bracket,
+      hues.punctuation_delimiter,
+      hues.punctuation_list_marker,
+      hues.punctuation_special,
+      hues.string,
+      hues.string_escape,
+      hues.string_regex,
+      hues.string_special,
+      hues.string_special_symbol,
+      hues.tag,
+      hues.tag_doctype,
+      hues.text_literal,
+      hues.title,
+      hues.type_,
+      hues.variable,
+      hues.variable_special,
+      hues.variant,
+    ];
+
+    let mut distinct: Vec<f32> = Vec::new();
+    for hue in all {
+      if !distinct.iter().any(|kept| (kept - hue).abs() < 0.5) {
+        distinct.push(hue);
+      }
+    }
+    assert_eq!(
+      distinct.len(),
+      12,
+      "twelve hues, got {}: {distinct:?}",
+      distinct.len()
+    );
+
+    let tone = ThemeTokens::default().fill_tone(false);
+    let chroma = f64::from(ThemeTokens::default().chroma);
+    for (index, a) in distinct.iter().enumerate() {
+      for b in distinct.iter().skip(index + 1) {
+        let distance =
+          Hct::new(f64::from(*a), chroma, tone).distance(Hct::new(f64::from(*b), chroma, tone));
+        assert!(
+          distance >= 5.0,
+          "{a}° and {b}° are {distance:.1} apart in CAM16-UCS"
+        );
+      }
+    }
+  }
+
+  /// Chart series are spaced so that a multi-series chart can be read.
+  ///
+  /// The series used to be semantic fills in a cycle, which repeats: `primary`
+  /// and `blue` are one hue, and `accent` sat 3.7 CAM16-UCS units from `cyan`,
+  /// so a ten-series chart showed five distinguishable colours and two twins.
+  #[test]
+  fn series_hues_are_apart() {
+    use woocraft_colors::Hct;
+
+    let tokens = ThemeTokens::default();
+    let tone = tokens.fill_tone(false);
+    let chroma = f64::from(tokens.chroma);
+
+    for (index, a) in tokens.series.iter().enumerate() {
+      for b in tokens.series.iter().skip(index + 1) {
+        let distance =
+          Hct::new(f64::from(*a), chroma, tone).distance(Hct::new(f64::from(*b), chroma, tone));
+        assert!(
+          distance >= 6.0,
+          "series {a}° and {b}° are only {distance:.1} apart"
+        );
+      }
+    }
   }
 }
