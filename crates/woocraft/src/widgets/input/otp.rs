@@ -1,18 +1,16 @@
-use std::time::Instant;
-
 use gpui::{
-  App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-  KeyDownEvent, MouseButton, ParentElement as _, Render, RenderOnce, SharedString, Styled, Window,
-  div, prelude::FluentBuilder as _,
+  App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+  InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+  RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::InputEvent;
-use crate::{ActiveTheme as _, CARET_STEADY_DURATION, Size, StyleSized, h_flex, render_caret};
+use crate::{ActiveTheme as _, BlinkCursor, CARET_THICKNESS, Size, StyleSized, h_flex};
 
 pub struct OtpState {
   focus_handle: FocusHandle,
   value: SharedString,
-  caret_steady_until: Option<Instant>,
+  blink_cursor: Entity<BlinkCursor>,
   masked: bool,
   length: usize,
   disabled: bool,
@@ -21,11 +19,14 @@ pub struct OtpState {
 impl OtpState {
   pub fn new(length: usize, cx: &mut Context<Self>) -> Self {
     let focus_handle = cx.focus_handle();
+    let blink_cursor = cx.new(|_| BlinkCursor::new());
+    // Repaint whenever the blink toggles.
+    cx.observe(&blink_cursor, |_, _, cx| cx.notify()).detach();
 
     Self {
       focus_handle,
       value: SharedString::default(),
-      caret_steady_until: None,
+      blink_cursor,
       masked: false,
       length: length.max(1),
       disabled: false,
@@ -63,20 +64,14 @@ impl OtpState {
     self.focus_handle.focus(window, cx);
   }
 
-  fn hold_caret_visible(&mut self) {
-    self.caret_steady_until = Some(Instant::now() + CARET_STEADY_DURATION);
-  }
-
-  fn should_animate_caret(&self) -> bool {
-    self
-      .caret_steady_until
-      .is_none_or(|until| Instant::now() >= until)
+  fn hold_caret_visible(&mut self, cx: &mut Context<Self>) {
+    self.blink_cursor.update(cx, |cursor, cx| cursor.pause(cx));
   }
 
   fn on_input_mouse_down(
     &mut self, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     self.focus(window, cx);
   }
 
@@ -93,7 +88,7 @@ impl OtpState {
         if !chars.is_empty() {
           chars.pop();
           self.value = chars.iter().collect::<String>().into();
-          self.hold_caret_visible();
+          self.hold_caret_visible(cx);
           cx.emit(InputEvent::Change);
           cx.notify();
           window.prevent_default();
@@ -107,7 +102,7 @@ impl OtpState {
         {
           chars.push(ch);
           self.value = chars.iter().collect::<String>().into();
-          self.hold_caret_visible();
+          self.hold_caret_visible(cx);
           cx.emit(InputEvent::Change);
           cx.notify();
           window.prevent_default();
@@ -164,9 +159,19 @@ impl_sizable!(OtpInput);
 
 impl RenderOnce for OtpInput {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    // Drive the blink from the shared clock, the same one the input and the
+    // code editor use, so every caret in the window keeps one phase.
+    let is_focused = self.state.read(cx).focus_handle.is_focused(window);
+    let blink_cursor = self.state.read(cx).blink_cursor.clone();
+    let blink_active = blink_cursor.read(cx).is_active();
+    if is_focused && !blink_active {
+      blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+    } else if !is_focused && blink_active {
+      blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+    }
+    let caret_opacity = blink_cursor.read(cx).opacity();
+
     let state = self.state.read(cx);
-    let is_focused = state.focus_handle.is_focused(window);
-    let animate_caret = state.should_animate_caret();
     let caret_color = cx.theme().primary;
     let cursor_ix = state
       .value
@@ -229,7 +234,8 @@ impl RenderOnce for OtpInput {
                   // text input caret, instead of a fixed rem height.
                   div()
                     .h(self.size.text_size())
-                    .child(render_caret(caret_color, animate_caret, "otp-caret-blink"))
+                    .opacity(caret_opacity)
+                    .child(div().h_full().w(CARET_THICKNESS).bg(caret_color))
                     .into_any_element()
                 } else {
                   div().into_any_element()

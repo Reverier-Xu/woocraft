@@ -2,6 +2,7 @@
 mod macros;
 
 mod animation;
+mod blink_cursor;
 mod caret;
 mod element_ext;
 mod fonts;
@@ -18,6 +19,7 @@ mod time;
 mod tree;
 
 pub use animation::*;
+pub(crate) use blink_cursor::*;
 pub use caret::*;
 pub use element_ext::*;
 pub use fonts::*;

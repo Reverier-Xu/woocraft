@@ -1,15 +1,20 @@
-//! Caret blinking is a continuous loop, not a target-value transition, so it
-//! stays on GPUI's `with_animation(repeat)` rather than the motion system in
+//! Caret geometry and the blink opacity curve.
+//!
+//! The blink itself is a continuous loop, not a target-value transition, so it
+//! is driven by [`crate::BlinkCursor`] rather than the motion system in
 //! [`crate::base::motion`]: the motion system drives finite, keyed value
 //! transitions (and honours reduced motion by resolving to the target at
 //! once), while a blink has no target to settle on.
+//!
+//! Every caret in the library — the input, the OTP cells and the code editor —
+//! reads its opacity from that one clock and paints with [`paint_caret`] (or an
+//! equivalent overlay). A repeating element animation is deliberately not used:
+//! a text field rebuilds its caret element whenever the content changes, which
+//! restarts the animation, so the caret appeared not to blink at all.
 
 use std::time::Duration;
 
-use gpui::{
-  Animation, AnimationExt as _, AnyElement, Bounds, Hsla, IntoElement, Pixels, Styled as _, Window,
-  div, fill, linear, px,
-};
+use gpui::{Bounds, Hsla, Pixels, Window, fill, px};
 
 pub const CARET_THICKNESS: Pixels = px(2.);
 pub const CARET_BLINK_DURATION: Duration = Duration::from_millis(1200);
@@ -19,25 +24,6 @@ pub const CARET_STEADY_DURATION: Duration = Duration::from_millis(700);
 pub fn caret_opacity(delta: f32) -> f32 {
   let wave = (1.0 + (delta * std::f32::consts::TAU).cos()) * 0.5;
   0.1 + wave * 0.9
-}
-
-/// Shared caret element for input-like widgets.
-pub fn render_caret(color: Hsla, animate: bool, animation_id: &'static str) -> AnyElement {
-  let caret = div().h_full().w(CARET_THICKNESS).bg(color);
-
-  if animate {
-    caret
-      .with_animation(
-        animation_id,
-        Animation::new(CARET_BLINK_DURATION)
-          .repeat()
-          .with_easing(linear),
-        |this, delta| this.opacity(caret_opacity(delta)),
-      )
-      .into_any_element()
-  } else {
-    caret.into_any_element()
-  }
 }
 
 /// Shared caret paint helper for canvas-style widgets.

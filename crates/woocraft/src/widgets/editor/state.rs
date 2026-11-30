@@ -22,7 +22,6 @@ use super::{
   EditorBackend, EditorBackendEditRequest, EditorBackendEditResult, EditorEditError,
   EditorHighlighter, EditorPointerButton, EditorSnapshot, EditorTextChange, EditorUserAction,
   Position, RopeBufferBackend,
-  blink_cursor::BlinkCursor,
   change::Change,
   highlighter::DiagnosticSet,
   lsp::{HoverDefinition, InlineCompletion, Lsp},
@@ -38,7 +37,7 @@ use super::{
   viewport_element::ViewportElement,
 };
 use crate::{
-  ActiveTheme as _, PixelsExt, Selection, Size,
+  ActiveTheme as _, BlinkCursor, PixelsExt, Selection, Size,
   actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
   widgets::{editor::RopeExt as _, history::History},
 };

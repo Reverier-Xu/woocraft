@@ -7,10 +7,16 @@ use crate::{
   duration::ANIMATION_FRAME,
 };
 
-pub(super) const CURSOR_WIDTH: Pixels = CARET_THICKNESS;
+pub(crate) const CURSOR_WIDTH: Pixels = CARET_THICKNESS;
 
-/// Editor caret animation controller.
-/// Uses the same timing and opacity curve as widgets/input caret.
+/// Caret blink controller shared by every text-editing widget (the input, the
+/// OTP cells and the code editor).
+///
+/// The caret is painted from [`Self::opacity`] on the canvas, not animated
+/// with a repeating element animation: a text field re-renders the caret
+/// inside content that changes every frame, and an element animation restarts
+/// whenever its element is rebuilt. Driving the opacity from a clock that
+/// lives on the entity keeps one continuous blink across cursor moves.
 ///
 /// Kept off the motion system (`crate::base::motion`): the blink is a
 /// continuous loop coupled to focus and typing activity (typing pauses the
@@ -93,6 +99,14 @@ impl BlinkCursor {
     let elapsed = Instant::now().duration_since(self.started_at).as_secs_f32();
     let delta = (elapsed / period).fract();
     caret_opacity(delta)
+  }
+
+  /// Clears the steady hold and moves the clock's origin, so a test can read a
+  /// mid-cycle opacity deterministically.
+  #[cfg(test)]
+  pub(crate) fn set_phase(&mut self, elapsed: std::time::Duration) {
+    self.steady_until = None;
+    self.started_at = Instant::now() - elapsed;
   }
 
   /// Keep caret solid for a short steady period after user interaction.

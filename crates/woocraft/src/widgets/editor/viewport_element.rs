@@ -11,7 +11,6 @@ use ropey::Rope;
 use smallvec::SmallVec;
 
 use super::{
-  blink_cursor::CURSOR_WIDTH,
   highlighter::HighlightTheme,
   mode::InputMode,
   rope_ext::RopeExt as _,
@@ -19,7 +18,9 @@ use super::{
   text_wrapper::LineLayout,
   viewport,
 };
-use crate::{ActiveTheme as _, ColorExt as _, Selection, ThemeMode, ThemeTokens, paint_caret};
+use crate::{
+  ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, ThemeMode, ThemeTokens, paint_caret,
+};
 
 const OVERSCAN_ROWS: usize = 2;
 const LINE_NUMBER_LEFT_MARGIN: Rems = rems(1.5);

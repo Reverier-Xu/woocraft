@@ -2,11 +2,10 @@ use std::{
   hash::{DefaultHasher, Hash, Hasher},
   ops::Range,
   rc::Rc,
-  time::Instant,
 };
 
 use gpui::{
-  Action, App, Bounds, ClipboardItem, Context, Corners, DispatchPhase, Element,
+  Action, App, AppContext as _, Bounds, ClipboardItem, Context, Corners, DispatchPhase, Element,
   ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
   GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding,
   KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -17,9 +16,9 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::{
-  ActiveTheme as _, Button, ButtonVariants as _, CARET_STEADY_DURATION, ElementExt, Icon, IconName,
-  MenuExt, PopupMenu, PopupMenuItem, Selection, Sizable, Size, StyleSized, StyledExt, h_flex,
-  render_caret, translate,
+  ActiveTheme as _, BlinkCursor, Button, ButtonVariants as _, CARET_THICKNESS, ElementExt, Icon,
+  IconName, MenuExt, PopupMenu, PopupMenuItem, Selection, Sizable, Size, StyleSized, StyledExt,
+  h_flex, translate,
 };
 
 const CONTEXT: &str = "Input";
@@ -202,10 +201,12 @@ pub struct InputState {
   /// Pre-composition text and selection, captured when an IME composition
   /// starts. The whole composition commits as one undo step.
   composition_snapshot: Option<Snapshot>,
+  /// Caret blink controller, shared with the code editor so both blink on the
+  /// same clock instead of restarting an element animation per frame.
+  blink_cursor: Entity<BlinkCursor>,
   selecting: bool,
   input_bounds: Bounds<Pixels>,
   horizontal_scroll: Pixels,
-  caret_steady_until: Option<Instant>,
   shared_context_menu_open: bool,
   pub(crate) disabled: bool,
   loading: bool,
@@ -224,8 +225,15 @@ impl EventEmitter<InputEvent> for InputState {}
 
 impl InputState {
   pub fn new(cx: &mut Context<Self>) -> Self {
+    let focus_handle = cx.focus_handle().tab_stop(true);
+    let blink_cursor = cx.new(|_| BlinkCursor::new());
+
+    // Repaint whenever the blink toggles.
+    cx.observe(&blink_cursor, |_, _, cx| cx.notify()).detach();
+
     Self {
-      focus_handle: cx.focus_handle().tab_stop(true),
+      focus_handle,
+      blink_cursor,
       text: String::new(),
       placeholder: SharedString::default(),
       selected_range: Selection::default(),
@@ -234,7 +242,6 @@ impl InputState {
       selecting: false,
       input_bounds: Bounds::default(),
       horizontal_scroll: px(0.),
-      caret_steady_until: None,
       shared_context_menu_open: false,
       disabled: false,
       loading: false,
@@ -250,19 +257,19 @@ impl InputState {
     }
   }
 
-  fn hold_caret_visible(&mut self) {
-    self.caret_steady_until = Some(Instant::now() + CARET_STEADY_DURATION);
+  /// Keep the caret solid for a moment after any interaction, then let the
+  /// blink resume.
+  fn hold_caret_visible(&mut self, cx: &mut Context<Self>) {
+    self.blink_cursor.update(cx, |cursor, cx| cursor.pause(cx));
   }
 
-  fn should_animate_caret(&mut self) -> bool {
-    match self.caret_steady_until {
-      Some(until) if Instant::now() < until => false,
-      Some(_) => {
-        self.caret_steady_until = None;
-        true
-      }
-      None => true,
+  /// The caret opacity for this frame: solid while the caret is held, then the
+  /// blink curve driven by [`BlinkCursor`].
+  fn caret_opacity(&self, cx: &App) -> f32 {
+    if self.shared_context_menu_open {
+      return 1.0;
     }
+    self.blink_cursor.read(cx).opacity()
   }
 
   /// Set the placeholder text shown when input is empty.
@@ -631,7 +638,7 @@ impl InputState {
     }
 
     self.focus(window, cx);
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     self.selecting = true;
 
     let offset = self.byte_offset_for_mouse_position(event.position, window);
@@ -688,7 +695,7 @@ impl InputState {
 
     let offset = self.byte_offset_for_mouse_position(event.position, window);
     self.selected_range.end = offset;
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     self.ensure_cursor_visible(window);
     cx.notify();
   }
@@ -855,7 +862,7 @@ impl InputState {
     let cursor = range.start + new_text.len();
     self.selected_range = Selection::new(cursor, cursor);
     self.ime_marked_range = None;
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.emit(InputEvent::Change);
     cx.notify();
   }
@@ -868,7 +875,7 @@ impl InputState {
       self.selected_range_normalized().start
     };
     self.selected_range = Selection::new(cursor, cursor);
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.notify();
   }
 
@@ -880,14 +887,14 @@ impl InputState {
       self.selected_range_normalized().end
     };
     self.selected_range = Selection::new(cursor, cursor);
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.notify();
   }
 
   fn move_home(&mut self, _: &MoveHome, _: &mut Window, cx: &mut Context<Self>) {
     self.ime_marked_range = None;
     self.selected_range = Selection::new(0, 0);
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.notify();
   }
 
@@ -895,7 +902,7 @@ impl InputState {
     self.ime_marked_range = None;
     let end = self.text.len();
     self.selected_range = Selection::new(end, end);
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.notify();
   }
 
@@ -965,14 +972,14 @@ impl InputState {
   ) {
     let offset = self.previous_word_start(self.cursor());
     self.selected_range = Selection::new(offset, offset);
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.notify();
   }
 
   fn move_to_next_word(&mut self, _: &MoveToNextWord, _: &mut Window, cx: &mut Context<Self>) {
     let offset = self.next_word_end(self.cursor());
     self.selected_range = Selection::new(offset, offset);
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.notify();
   }
 
@@ -1051,13 +1058,8 @@ impl InputState {
       return;
     }
 
-    // Extending an already-active caret hold leaves the frame unchanged; only
-    // notify when the caret transitions from blinking to held visible.
-    let caret_was_animating = self.should_animate_caret();
-    self.hold_caret_visible();
-    if caret_was_animating {
-      cx.notify();
-    }
+    // Typing restarts the steady period; the blink controller repaints itself.
+    self.hold_caret_visible(cx);
   }
 }
 
@@ -1156,7 +1158,7 @@ impl EntityInputHandler for InputState {
         .unwrap_or_else(|| Selection::new(marked_range.end, marked_range.end));
     }
 
-    self.hold_caret_visible();
+    self.hold_caret_visible(cx);
     cx.emit(InputEvent::Change);
     cx.notify();
   }
@@ -1214,16 +1216,29 @@ impl Render for InputState {
     // never needs a per-frame clone of the style.
     self.text_style = Some(text_style);
 
-    let cursor = self.cursor();
     let is_focused = self.focus_handle.is_focused(window) && !self.disabled;
     if is_focused {
       self.shared_context_menu_open = false;
+    }
+
+    // Start the blink on focus and stop it on blur. The editor registers focus
+    // listeners because `InputState::new` there takes a `Window`; this state is
+    // built without one, and render already knows both.
+    let blink_active = self.blink_cursor.read(cx).is_active();
+    if is_focused && !blink_active {
+      self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+    } else if !is_focused && blink_active && !self.shared_context_menu_open {
+      self.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
     }
     let keep_caret_highlight = self.shared_context_menu_open;
     let selection = self.selected_range_normalized();
     let has_selection = !selection.is_empty();
     let show_caret = (is_focused || keep_caret_highlight) && !has_selection;
-    let animate_caret = show_caret && !keep_caret_highlight && self.should_animate_caret();
+    let caret_opacity = if keep_caret_highlight {
+      1.0
+    } else {
+      self.caret_opacity(cx)
+    };
 
     let caret_color = cx.theme().primary;
     let selection_color = cx.theme().primary.opacity(0.25);
@@ -1249,10 +1264,14 @@ impl Render for InputState {
     };
     let left_byte = to_display_byte(selection.start).min(display.len());
     let selected_byte = to_display_byte(selection.end).min(display.len());
-    let cursor_byte = to_display_byte(cursor).min(display.len());
     let caret_left =
       (self.cursor_x_with_shaped(shaped, display) - self.horizontal_scroll).max(px(0.));
 
+    // The text is laid out as one run, never split around the caret: splitting
+    // it produced two independently shaped runs whose glyph advances did not
+    // add up to the single run's width, so moving the caret shifted every
+    // character after it. The caret is an overlay instead — it never enters
+    // the text flow.
     h_flex()
       .id("input-state")
       .relative()
@@ -1266,13 +1285,9 @@ impl Render for InputState {
           .id("input-content")
           .items_center()
           .ml(-self.horizontal_scroll)
-          .child(if has_selection {
-            display[..left_byte].to_string()
-          } else {
-            display[..cursor_byte].to_string()
-          })
           .when(has_selection, |this| {
             this
+              .child(display[..left_byte].to_string())
               .child(
                 div()
                   .bg(selection_color)
@@ -1280,9 +1295,7 @@ impl Render for InputState {
               )
               .child(display[selected_byte..].to_string())
           })
-          .when(!has_selection, |this| {
-            this.child(display[cursor_byte..].to_string())
-          }),
+          .when(!has_selection, |this| this.child(display.to_string())),
       )
       .when(show_caret, |this| {
         this.child(
@@ -1295,12 +1308,14 @@ impl Render for InputState {
             .items_center()
             // The caret matches the font size (1em); the input's own height
             // is content-driven, so it cannot be stretched into place via
-            // top/bottom insets.
-            .child(div().h(self.size.text_size()).child(render_caret(
-              caret_color,
-              animate_caret,
-              "input-caret-blink",
-            ))),
+            // top/bottom insets. Opacity comes from the shared blink clock, so
+            // the blink keeps its phase across cursor moves.
+            .child(
+              div()
+                .h(self.size.text_size())
+                .opacity(caret_opacity)
+                .child(div().h_full().w(CARET_THICKNESS).bg(caret_color)),
+            ),
         )
       })
   }
@@ -1858,8 +1873,8 @@ impl RenderOnce for Input {
 #[cfg(test)]
 mod tests {
   use gpui::{
-    AppContext as _, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent, Render,
-    TestAppContext, VisualTestContext, Window, div, point, px,
+    Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent, Render, TestAppContext,
+    VisualTestContext, Window, div, point, px,
   };
 
   use super::*;
@@ -1977,5 +1992,70 @@ mod tests {
     });
     click(&state, cx, space_x.into(), 2);
     assert_eq!(selected(&state, cx), "   ");
+  }
+
+  /// Moving the caret must not change the laid-out text: the caret is an
+  /// overlay, never a run of the text flow. The old render split the text into
+  /// two runs around the caret, whose advances did not add up to one run's
+  /// width, so everything after the caret shifted by a fraction of a pixel.
+  #[gpui::test]
+  fn moving_the_caret_keeps_the_text_layout_stable(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "abcdefghij");
+
+    let shaped_width = |cx: &mut VisualTestContext, offset: usize| -> f32 {
+      cx.update(|window, cx| {
+        state.update(cx, |state, _| {
+          state.selected_range = Selection::new(offset, offset);
+          state.refresh_display_cache(window);
+        });
+        f32::from(state.read(cx).cached_display().1.width)
+      })
+    };
+
+    let at_start = shaped_width(cx, 0);
+    let at_middle = shaped_width(cx, 5);
+    let at_end = shaped_width(cx, 10);
+    assert_eq!(
+      at_start, at_middle,
+      "the shaped line is one run; the caret must not reshape it"
+    );
+    assert_eq!(at_start, at_end);
+  }
+
+  /// The caret blinks: focus starts the shared clock, and its opacity cycles.
+  #[gpui::test]
+  fn the_caret_blinks_after_focus(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "abc");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.focus(window, cx);
+        // Draw one frame so render syncs the clock with focus.
+        cx.notify();
+      });
+    });
+    cx.run_until_parked();
+
+    let active = cx.update(|_, cx| state.read(cx).blink_cursor.read(cx).is_active());
+    assert!(active, "focus starts the blink clock");
+
+    // The steady period keeps it solid right after interaction…
+    let steady = cx.update(|_, cx| state.read(cx).caret_opacity(cx));
+    assert_eq!(steady, 1.0, "the caret is held solid after interaction");
+
+    // …and once the hold expires the opacity follows the blink curve. Half a
+    // period in, the curve is at its trough.
+    cx.update(|_, cx| {
+      state.update(cx, |state, cx| {
+        state.blink_cursor.update(cx, |cursor, _| {
+          cursor.set_phase(crate::CARET_BLINK_DURATION / 2);
+        });
+      });
+    });
+    let trough = cx.update(|_, cx| state.read(cx).caret_opacity(cx));
+    assert!(
+      trough < 0.2,
+      "half a period in, the caret is nearly transparent, got {trough}"
+    );
   }
 }
