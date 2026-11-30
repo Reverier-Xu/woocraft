@@ -21,8 +21,34 @@ impl Contrast {
   pub const MIN: f64 = 1.0;
   /// Largest possible ratio, black against white.
   pub const MAX: f64 = 21.0;
+  /// The ratio a faint hint — the current-line band, a hover wash on a surface,
+  /// a row highlight — keeps against that surface.
+  ///
+  /// The smallest step that is still a step. It exists so that "barely there"
+  /// is a stated amount rather than a per-mode alpha, which is what made the
+  /// same band 1.09:1 on the light page and 1.22:1 on the dark one.
+  pub const HINT: f64 = 1.1;
   /// The ratio required for large text.
   pub const LARGE_TEXT: f64 = 3.0;
+  /// The ratio a semantic fill keeps against the page it sits on.
+  ///
+  /// A fill is a non-text element — a button's body, a badge, a chart series —
+  /// so the contract is the non-text one. Stating it separately from
+  /// [`Self::LARGE_TEXT`] keeps the reason for the number visible: a fill whose
+  /// ratio is solved for this lands on the same prominence in every theme,
+  /// instead of on whatever tone the theme's author happened to pick.
+  pub const FILL: f64 = 3.0;
+  /// The ratio a raised surface — a card, a popover, a drop target — keeps
+  /// against the page beneath it.
+  ///
+  /// Small, because elevation is a hint and not a boundary, but solved rather
+  /// than picked so "raised" is the same amount of raised in both modes.
+  pub const SURFACE: f64 = 1.2;
+  /// The ratio a selection wash keeps against the surface it covers.
+  ///
+  /// A wash has to read as a highlight while leaving the text on top of it at
+  /// its own contract, so it is the lightest step that is still visible.
+  pub const SELECTION: f64 = 1.3;
   /// The ratio required for body text.
   pub const BODY_TEXT: f64 = 4.5;
   /// The ratio required for the enhanced level.
@@ -89,8 +115,8 @@ impl Contrast {
     let lighter = Self::lighter(tone, ratio);
     let darker = Self::darker(tone, ratio);
 
-    // Polarity: a surface at or above mid-scale wants dark text and vice versa.
-    let prefer_lighter = tone.value() < 50.0;
+    // Polarity: a surface at or above the pivot wants dark text and vice versa.
+    let prefer_lighter = tone.value() < Tone::pivot().value();
     match (lighter, darker) {
       (Some(light), Some(dark)) => {
         if prefer_lighter {

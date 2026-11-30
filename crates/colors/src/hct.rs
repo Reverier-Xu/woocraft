@@ -150,7 +150,7 @@ impl Hct {
   /// [`Hct::has_contrast`] if the exact ratio matters.
   pub fn foreground(&self, ratio: f64) -> Self {
     let tone = self.contrasting_tone(ratio).unwrap_or_else(|| {
-      if self.tone.value() >= 50.0 {
+      if self.tone.value() >= Tone::pivot().value() {
         Tone::MIN
       } else {
         Tone::MAX

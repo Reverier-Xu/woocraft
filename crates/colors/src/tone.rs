@@ -57,6 +57,37 @@ impl Tone {
   pub fn from_luminance(y: f64) -> Self {
     Self::new(tone_from_y(y))
   }
+
+  /// The polarity pivot: the tone at or above which a surface wants dark ink.
+  ///
+  /// This is a *tie-breaker*, not a threshold: it only decides which side a
+  /// foreground goes to when both sides reach the requested ratio. It takes no
+  /// part in whether a color is legible, which is [`crate::Contrast`]'s job.
+  pub fn pivot() -> Self {
+    Self::new(50.0)
+  }
+
+  /// Moves `t` of the way from `self` toward `other`, `t` clamped to
+  /// `0.0..=1.0`.
+  ///
+  /// The single primitive behind every "same color, nearby lightness" step:
+  /// hover and pressed states, the unfilled half of a track, a selection wash.
+  /// Because it interpolates the tone axis, hue and chroma are untouched and
+  /// the step means the same thing in a light and a dark theme — unlike an
+  /// alpha, whose effect is linear in *luminance*.
+  pub fn toward(self, other: Self, t: f64) -> Self {
+    let t = t.clamp(0.0, 1.0);
+    Self::new(self.0 + (other.0 - self.0) * t)
+  }
+
+  /// Moves `t` of the way from `self` away from `other`.
+  ///
+  /// The extrapolating counterpart of [`Self::toward`]: a pressed fill steps
+  /// further from the surface it sits on, and does so without a per-mode sign
+  /// because the direction is derived from the two tones themselves.
+  pub fn away_from(self, other: Self, t: f64) -> Self {
+    Self::new(self.0 + (self.0 - other.0) * t)
+  }
 }
 
 impl Default for Tone {
@@ -130,4 +161,44 @@ pub(crate) fn y_from_tone(tone: f64) -> f64 {
 /// L\* for a relative luminance `Y` in `0.0..=100.0`.
 pub(crate) fn tone_from_y(y: f64) -> f64 {
   lab_f(y / 100.0) * 116.0 - 16.0
+}
+
+#[cfg(test)]
+mod tests {
+  use super::Tone;
+
+  /// `toward` is the only lightness step the theme uses, so it has to be
+  /// exactly a tone interpolation: endpoints pinned, midpoint halfway.
+  #[test]
+  fn toward_interpolates_the_tone_axis() {
+    let light = Tone::new(98.0);
+    let dark = Tone::new(12.0);
+
+    assert_eq!(light.toward(dark, 0.0).value(), 98.0);
+    assert_eq!(light.toward(dark, 1.0).value(), 12.0);
+    assert!((light.toward(dark, 0.5).value() - 55.0).abs() < 1e-9);
+    // Clamped, so a caller cannot walk a tone off the scale.
+    assert_eq!(light.toward(dark, 2.0).value(), 12.0);
+  }
+
+  /// Extrapolating away from a surface is the inverse move, and needs no
+  /// per-mode sign: the direction falls out of the two tones.
+  #[test]
+  fn away_from_extrapolates_the_tone_axis() {
+    let surface = Tone::new(98.0);
+    let fill = Tone::new(58.0);
+
+    assert!((fill.away_from(surface, 0.5).value() - 38.0).abs() < 1e-9);
+    // And it saturates rather than wrapping past black.
+    assert_eq!(fill.away_from(surface, 10.0).value(), 0.0);
+
+    let dark_surface = Tone::new(12.0);
+    let dark_fill = Tone::new(52.0);
+    assert!((dark_fill.away_from(dark_surface, 0.5).value() - 72.0).abs() < 1e-9);
+  }
+
+  #[test]
+  fn pivot_is_the_midpoint() {
+    assert_eq!(Tone::pivot().value(), 50.0);
+  }
 }
