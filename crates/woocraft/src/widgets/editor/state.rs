@@ -1568,14 +1568,14 @@ impl InputState {
     self.select_to(self.next_boundary(self.cursor()), cx);
   }
 
-  pub(super) fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-    let offset = self.start_of_line().saturating_sub(1);
-    self.select_to(self.previous_boundary(offset), cx);
+  pub(super) fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+    self.select_vertical(-1, window, cx);
   }
 
-  pub(super) fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-    let offset = (self.end_of_line() + 1).min(self.text.len());
-    self.select_to(self.next_boundary(offset), cx);
+  pub(super) fn select_down(
+    &mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.select_vertical(1, window, cx);
   }
 
   pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {

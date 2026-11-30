@@ -56,21 +56,16 @@ impl InputState {
     cx.notify()
   }
 
-  /// Move the cursor vertically by one line (up or down) while preserving the
-  /// column if possible.
+  /// Offset the cursor would take if it moved `move_lines` rows vertically.
   ///
-  /// move_lines: Number of lines to move vertically (positive for down,
-  /// negative for up).
-  pub(super) fn move_vertical(
-    &mut self, move_lines: isize, _: &mut Window, cx: &mut Context<Self>,
-  ) {
-    let offset = self.cursor();
-    let was_preferred_column = self.preferred_column;
-
-    let point = self.text.offset_to_point(offset);
+  /// The column is preserved across rows of different length (including empty
+  /// rows): the preferred column, when one was recorded, wins over the current
+  /// column. Returns `None` when there is no layout to move within.
+  pub(super) fn vertical_target_offset(&self, move_lines: isize) -> Option<usize> {
+    let point = self.text.offset_to_point(self.cursor());
     let total_rows = self.text.lines_len();
     if total_rows == 0 {
-      return;
+      return None;
     }
 
     let next_row = point
@@ -79,20 +74,70 @@ impl InputState {
       .min(total_rows.saturating_sub(1));
     let line_start_offset = self.text.line_start_offset(next_row);
     let max_line_len = self.text.slice_line(next_row).len();
-    let preferred_column = was_preferred_column
+    let preferred_column = self
+      .preferred_column
       .map(|(_, column)| column)
       .unwrap_or(point.column);
-    let new_offset = line_start_offset + preferred_column.min(max_line_len);
+
+    Some(line_start_offset + preferred_column.min(max_line_len))
+  }
+
+  /// Move the cursor vertically by one line (up or down) while preserving the
+  /// column if possible.
+  ///
+  /// move_lines: Number of lines to move vertically (positive for down,
+  /// negative for up).
+  pub(super) fn move_vertical(
+    &mut self, move_lines: isize, _: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.vertical_move_to(move_lines, false, cx);
+  }
+
+  /// Extend the selection by one row up or down.
+  ///
+  /// Shares [`Self::vertical_target_offset`] with [`Self::move_vertical`] so
+  /// that extending over an empty row keeps the column instead of jumping
+  /// across the row's newline.
+  pub(super) fn select_vertical(
+    &mut self, move_lines: isize, _: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.vertical_move_to(move_lines, true, cx);
+  }
+
+  /// The shared body of [`Self::move_vertical`] and [`Self::select_vertical`].
+  fn vertical_move_to(&mut self, move_lines: isize, extend: bool, cx: &mut Context<Self>) {
+    let was_preferred_column = self.preferred_column;
+    // The column to keep travelling in: the recorded preferred one, or the
+    // current column when none was recorded yet (e.g. the cursor was just
+    // placed and the layout has not measured it).
+    let column = was_preferred_column
+      .map(|(_, column)| column)
+      .unwrap_or_else(|| self.text.offset_to_point(self.cursor()).column);
+
+    let Some(new_offset) = self.vertical_target_offset(move_lines) else {
+      return;
+    };
 
     self.pause_blink_cursor(cx);
-    let direction = if move_lines < 0 {
-      MoveDirection::Up
+    if extend {
+      self.select_to(new_offset, cx);
     } else {
-      MoveDirection::Down
-    };
-    self.move_to(new_offset, Some(direction), cx);
-    // Set back the preferred_column
-    self.preferred_column = was_preferred_column;
+      let direction = if move_lines < 0 {
+        MoveDirection::Up
+      } else {
+        MoveDirection::Down
+      };
+      self.move_to(new_offset, Some(direction), cx);
+    }
+
+    // Both `move_to` and `select_to` record a preferred column measured from
+    // the new cursor. Keep the column this move started from instead, so
+    // repeated Up/Down keeps travelling in the same column even after
+    // crossing an empty row that clamped the cursor to column 0.
+    self.preferred_column = Some((
+      was_preferred_column.map(|(x, _)| x).unwrap_or_default(),
+      column,
+    ));
     cx.notify();
   }
 
@@ -199,5 +244,103 @@ impl InputState {
   ) {
     let offset = self.next_end_of_word();
     self.move_to(offset, None, cx);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui::{
+    AppContext as _, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+    VisualTestContext, Window, div,
+  };
+
+  use super::*;
+  use crate::widgets::editor::{CodeEditor, InputState};
+
+  struct Host(Entity<InputState>);
+
+  impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().size_full().child(CodeEditor::new(&self.0))
+    }
+  }
+
+  /// Opens a code editor over `text` with the cursor at `offset`, and hands
+  /// back the state entity.
+  fn open<'a>(
+    cx: &'a mut TestAppContext, text: &'static str, offset: usize,
+  ) -> (Entity<InputState>, &'a mut VisualTestContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      Host(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value(text, window, cx);
+        state.focus(window, cx);
+        state.move_to(offset, None, cx);
+      });
+    });
+    cx.run_until_parked();
+    (state, cx)
+  }
+
+  fn selection(state: &Entity<InputState>, cx: &mut VisualTestContext) -> String {
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      state
+        .text
+        .slice(state.selected_range.normalized())
+        .to_string()
+    })
+  }
+
+  fn cursor(state: &Entity<InputState>, cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| state.read(cx).cursor())
+  }
+
+  /// Shift+Down from the last non-empty row onto an empty row keeps the column
+  /// instead of jumping across the row's newline.
+  #[gpui::test]
+  fn select_down_onto_an_empty_row_keeps_the_column(cx: &mut TestAppContext) {
+    // "abc\n\ndef": row 0 = "abc", row 1 = "", row 2 = "def".
+    let (state, cx) = open(cx, "abc\n\ndef", 2);
+
+    cx.simulate_keystrokes("shift-down");
+    assert_eq!(selection(&state, cx), "c\n");
+
+    // The column is remembered, so a second Shift+Down lands in column 2 of
+    // row 2 rather than at its start.
+    cx.simulate_keystrokes("shift-down");
+    assert_eq!(selection(&state, cx), "c\n\nde");
+  }
+
+  /// Shift+Up crosses an empty row in one step and keeps the column, instead
+  /// of jumping over the row's line break into the previous line's text.
+  #[gpui::test]
+  fn select_up_crosses_an_empty_row_in_one_step(cx: &mut TestAppContext) {
+    // Cursor on row 2 ("def"), column 2 (between "de" and "f").
+    let (state, cx) = open(cx, "abc\n\ndef", 7);
+
+    cx.simulate_keystrokes("shift-up");
+    assert_eq!(selection(&state, cx), "\nde", "lands on the empty row");
+
+    // The column recorded before the empty row is restored: the caret lands in
+    // column 2 of row 0, not at its start.
+    cx.simulate_keystrokes("shift-up");
+    assert_eq!(selection(&state, cx), "c\n\nde", "then on row 0, column 2");
+  }
+
+  /// Plain Up/Down keeps working across empty rows.
+  #[gpui::test]
+  fn move_down_across_an_empty_row_keeps_the_column(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "abc\n\ndef", 2);
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&state, cx), 4, "row 1, column 0");
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&state, cx), 7, "row 2, column 2");
   }
 }
