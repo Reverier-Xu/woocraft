@@ -234,8 +234,27 @@ pub struct ThemeTokens {
   #[serde(default = "default_series_hues")]
   pub series: [f32; 7],
   /// Chroma of the page background. Surfaces are near-neutral, so this is
-  /// small but non-zero: a trace of the primary hue is what keeps a surface
+  /// small but non-zero: the brand hue at a low chroma is what keeps a surface
   /// from looking flat grey.
+  ///
+  /// Small has a floor, and the floor is the model's. CAM16 reports a chroma
+  /// of about `2.8` for a *pure grey* at a light page — the crate's reference
+  /// fixtures record `#ffffff` at `chroma 2.869`, taken from Material Color
+  /// Utilities — so a request well under that is not a faint tint, it is a
+  /// request the model cannot answer: the solver returns whatever hue its own
+  /// rounding lands on and the ramp comes out warm pink at the top and olive
+  /// at the bottom. That is what `0.6` did — the page was `#FCF8F8`, its card
+  /// `#E7E4E3` and its line numbers `#989595`, three different near-neutrals
+  /// from one hue, which is what makes a light theme read as dirty rather than
+  /// as light. At `4.0` the same ramp is the page's own hue end to end
+  /// (`#FAF9FD`, `#E5E4E8`, `#C8C7CB`), tinted toward the brand blue.
+  ///
+  /// `4` is also the largest whole number the default page can ask for: the
+  /// gamut holds about 5.5 at tone 98 for this hue, so a larger request would
+  /// be taken down to the wall at the page while the card, seven tones lower,
+  /// held the request — the page would be the least tinted surface in its own
+  /// ramp. It is the same number Material 3 uses for its neutral palette,
+  /// raised to 6 in 2023 for surfaces it keeps at a lower tone.
   pub surface_chroma: f32,
   #[serde(default)]
   pub syntax: SyntaxTokenHues,
@@ -305,7 +324,7 @@ impl Default for ThemeTokens {
       light_bg_tone: 98.0,
       dark_bg_tone: 12.0,
       series: default_series_hues(),
-      surface_chroma: 0.6,
+      surface_chroma: 4.0,
       syntax: SyntaxTokenHues::default(),
     }
   }
@@ -675,8 +694,24 @@ fn scale_alpha(color: Hsla, factor: f32) -> Hsla {
 
 /// A neutral surface at `tone`, tinted with `hue` by the theme's surface
 /// chroma.
+///
+/// The chroma is taken down to what the gamut holds at this tone before it is
+/// asked for. Every surface is built from this one function, so a request the
+/// gamut cannot honour at one tone would otherwise be clipped per token and
+/// the ramp would come out at different chromas at different depths — visible
+/// as a page that is bluer than its own border. Capping here caps all of them
+/// at once.
+///
+/// The wall is the cap, not the wall *less* `CHROMA_MARGIN`: that margin keeps
+/// an 8-bit value from stepping over a fill's gamut edge, and there is no edge
+/// to step over here — at a tone-98 page a warm hue holds about 1.5 and taking
+/// the margin off that leaves half a unit, which is below what 8-bit output can
+/// express and puts the ramp back at the mercy of rounding.
 fn neutral_surface(tokens: &ThemeTokens, tone: Tone, hue: f32) -> Hct {
-  Hct::new(f64::from(hue), f64::from(tokens.surface_chroma), tone)
+  let wall = Hct::max_chroma(f64::from(hue), tone);
+  let chroma = f64::from(tokens.surface_chroma).min(wall);
+
+  Hct::new(f64::from(hue), chroma.max(0.0), tone)
 }
 
 /// Picks the neutral grey that is most distinct from `background`.
@@ -1019,7 +1054,7 @@ impl ThemeColors {
 #[cfg(test)]
 mod tests {
 
-  use woocraft_colors::Contrast;
+  use woocraft_colors::{Contrast, Hct};
 
   use super::{
     ThemeColors, ThemeTokens, away_from_surface, hct_of_hsla, tone_of_hsla, toward_surface, wash,
@@ -1057,10 +1092,171 @@ mod tests {
 
   /// The border carries the page's own hue, not the text's: it is derived from
   /// the surface it rules.
+  ///
+  /// Measured in HCT rather than off the `Hsla` channels. An `Hsla` hue is an
+  /// sRGB hue, which quantises a near-neutral into sixty-degree buckets — at
+  /// the old surface chroma of 0.6 the page and its own border both reported
+  /// `h = 0` whether or not they agreed, so the assertion passed on a palette
+  /// whose ramp was actually warm pink at the top and olive at the bottom.
+  /// The HCT hue is the number the palette picks, so it is the one to check.
+  ///
+  /// The tolerance is the precision of the output, not a design constant: at a
+  /// chroma of four, one 8-bit code value is a few degrees of HCT hue, and at
+  /// the dark end of the scale a few is up to twenty. Twenty degrees at chroma
+  /// four is 1.4 CAM16-UCS units — under the just-noticeable difference of
+  /// about two — whereas the palette this replaced drifted ninety.
   #[test]
   fn border_keeps_the_surface_hue() {
-    let colors = ThemeColors::from_tokens(ThemeTokens::default(), false);
-    assert!((colors.border.h - colors.background.h).abs() < 1e-6);
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      let page = hct_of_hsla(colors.background);
+      let border = hct_of_hsla(colors.border);
+
+      assert!(
+        (border.hue() - page.hue()).abs() < 20.0,
+        "the border sits on the page's hue, {:.1}° against {:.1}° (dark: {is_dark})",
+        border.hue(),
+        page.hue()
+      );
+      assert!(
+        (border.chroma() - page.chroma()).abs() < 1.0,
+        "the border is the page's own tint, {:.2} against {:.2} (dark: {is_dark})",
+        border.chroma(),
+        page.chroma()
+      );
+    }
+  }
+
+  /// The whole neutral ramp is one hue, and that hue is the brand's.
+  ///
+  /// This is the invariant a light theme lives or dies on. Every neutral here
+  /// is the page tinted by `surface_chroma`, so any two of them that disagree
+  /// on hue are a mistake — and at a chroma small enough for 8-bit output to
+  /// round away, the *rounding* decides, which is what produced a pink page,
+  /// a grey card and olive line numbers from one hue.
+  ///
+  /// The tolerance is the precision of the output: at a chroma of four one
+  /// 8-bit code value is a few degrees of HCT hue, measured at up to twenty
+  /// over the tone scale, and twenty degrees at that chroma is under a
+  /// just-noticeable difference.
+  #[test]
+  fn the_neutral_ramp_is_one_hue() {
+    for is_dark in [false, true] {
+      for primary in [0.0, 61.5, 144.5, 259.5, 307.5] {
+        let tokens = ThemeTokens {
+          primary,
+          ..ThemeTokens::default()
+        };
+        let colors = ThemeColors::from_tokens(tokens, is_dark);
+        let page = hct_of_hsla(colors.background);
+
+        for (name, color) in [
+          ("card", colors.card),
+          ("border", colors.border),
+          ("muted_foreground", colors.muted_foreground),
+          ("scrollbar_thumb", colors.scrollbar_thumb),
+          ("editor_line_number", colors.editor_line_number),
+          ("editor_active_line", colors.editor_active_line),
+          ("foreground", colors.foreground),
+        ] {
+          let neutral = hct_of_hsla(color);
+          let drift = (neutral.hue() - page.hue()).abs();
+          let drift = drift.min(360.0 - drift);
+
+          assert!(
+            drift < 20.0,
+            "{name} drifted {drift:.1}° off the page's hue at primary {primary} \
+             (dark: {is_dark}): {:.1}° against {:.1}°",
+            neutral.hue(),
+            page.hue()
+          );
+        }
+      }
+    }
+  }
+
+  /// A tint has to be a tint in the output, not only in the request.
+  ///
+  /// The palette is emitted as 8-bit sRGB, and CAM16 itself reports a chroma
+  /// of about 2.8 for a pure grey at this tone, so a chroma below that is a
+  /// request neither the model nor the output can express: at `0.6` the page
+  /// came out `#FCF8F8`, a warm pink, from a blue-violet request. This pins the
+  /// tint *above the achromatic reading* at the same tone, the direction, and
+  /// the one-chroma rule for the default brand hue — blue is the largest
+  /// channel of every neutral, which is what "tinted toward the brand" looks
+  /// like once it reaches the screen, and the ramp differs from the page by a
+  /// rounding error rather than by a second tint.
+  #[test]
+  fn surfaces_are_tinted_not_grey() {
+    let tokens = ThemeTokens::default();
+
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(tokens, is_dark);
+      let page = hct_of_hsla(colors.background).chroma();
+
+      for (name, color) in [
+        ("background", colors.background),
+        ("card", colors.card),
+        ("border", colors.border),
+        ("foreground", colors.foreground),
+      ] {
+        let chroma = hct_of_hsla(color).chroma();
+        // What the same tone reads as when it is a pure grey: the model's own
+        // floor, not a design threshold.
+        let floor = Hct::new(f64::from(tokens.primary), 0.0, tone_of_hsla(color)).chroma();
+        assert!(
+          chroma > floor + 1.0,
+          "{name} is a tint, not a grey: chroma {chroma:.2} against a grey's \
+           {floor:.2} (dark: {is_dark})"
+        );
+        assert!(
+          (chroma - page).abs() < 1.0,
+          "{name} carries the page's tint at {chroma:.2}, against the page's {page:.2}"
+        );
+
+        let rgb = color.to_rgb();
+        assert!(
+          rgb.b > rgb.r && rgb.b > rgb.g,
+          "{name} leans blue like the brand hue (dark: {is_dark})"
+        );
+      }
+    }
+  }
+
+  /// A surface chroma the gamut cannot hold is taken down, not clipped.
+  ///
+  /// Every neutral comes out of one function, so letting the solver reduce the
+  /// chroma per token would give the page and its card different tints. A
+  /// request of a thousand is reduced to the gamut wall instead, and the wall
+  /// is what the ramp is then built at.
+  #[test]
+  fn a_surface_chroma_over_the_wall_is_capped() {
+    for is_dark in [false, true] {
+      let tokens = ThemeTokens {
+        surface_chroma: 1_000.0,
+        ..ThemeTokens::default()
+      };
+      let colors = ThemeColors::from_tokens(tokens, is_dark);
+      let page = hct_of_hsla(colors.background);
+      let card = hct_of_hsla(colors.card);
+
+      assert!(
+        page.chroma() < 1_000.0,
+        "an impossible request comes back as a real colour"
+      );
+      assert!(
+        card.chroma() > 0.0,
+        "a capped tint is still a tint, not a grey"
+      );
+      // Chroma is the surface's own axis, so the wall is per tone: the light
+      // page has less room at tone 98 than its card has at tone 90.
+      assert!(
+        page.chroma() <= card.chroma() + 1.0,
+        "the page is capped at its own tone, {:.2} against the card's {:.2}",
+        page.chroma(),
+        card.chroma()
+      );
+    }
   }
 
   /// A track is cut into its surface at the same depth in both modes.
@@ -1205,9 +1401,11 @@ mod tests {
       // is the chroma: secondary text is the same tint as the page, not a hue
       // of its own.
       let chroma = hct_of_hsla(colors.muted_foreground).chroma();
+      let page = hct_of_hsla(colors.background).chroma();
       assert!(
-        chroma < 3.0,
-        "secondary text stays as neutral as the page, got chroma {chroma:.1}"
+        chroma < page + 1.5,
+        "secondary text carries the page's tint and no more, got chroma \
+         {chroma:.1} against the page's {page:.1}"
       );
     }
   }
@@ -1397,13 +1595,13 @@ mod tests {
         );
         // The wash is the surface's own hue and chroma moved in tone, so its
         // hue is the surface's. Measured in HCT rather than read off the HSL
-        // channels: the surface is a near-neutral (chroma 0.7), and HSL's `h`
-        // is a meaningless 0 for any grey, so the two cannot be compared there.
-        // Near-neutral HCT hue is itself only as precise as 8-bit output, which
-        // is why this is a few degrees rather than an equality.
+        // channels: HSL's `h` is a sixty-degree bucket over a near-neutral, so
+        // the two cannot be compared there. Near-neutral HCT hue is itself
+        // only as precise as 8-bit output, which is why this is a few degrees
+        // rather than an equality.
         let drift = (hct_of_hsla(w).hue() - hct_of_hsla(colors.background).hue()).abs();
         assert!(
-          drift < 30.0,
+          drift < 10.0,
           "the wash drifted {drift:.1}° off the surface's hue (dark: {is_dark})"
         );
       }
