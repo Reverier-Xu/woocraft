@@ -187,20 +187,22 @@ impl RenderOnce for Kbd {
     div()
       .relative()
       .text_color(cx.theme().foreground)
-      .text_size(Size::Medium.text_size())
       .line_height(relative(1.))
       .whitespace_normal()
       .flex_shrink_0()
+      .text_size(Size::Medium.text_size())
+      .inset_0()
+      .rounded_sm()
+      .border_1()
+      .border_color(cx.theme().border)
       .refine_style(&self.style)
+      .child(" ")
       .child(
         div()
-          .absolute()
-          .inset_0()
-          .rounded_sm()
-          .border_1()
-          .border_color(cx.theme().border),
+          .text_size(Size::Medium.smaller().text_size())
+          .child(Self::format(&self.stroke)),
       )
-      .child(Self::format(&self.stroke))
+      .child(" ")
       .into_any_element()
   }
 }
