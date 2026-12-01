@@ -1,11 +1,14 @@
 //! Mapping between the Woocraft theme and the terminal ANSI palette.
 //!
-//! The palette resolution is intentionally pure (no GPUI context) so it can be
-//! unit tested and reused both for rendering cells and for answering
+//! The palette resolution is pure (no GPUI context), so it can be unit tested
+//! and reused both for rendering cells and for answering
 //! [`TerminalEvent::ColorRequest`] queries from terminal applications.
 
 use gpui::{Hsla, Rgba, black};
+use woocraft_colors::Tone;
 use woocraft_terminal::{CellColor, DynamicColors, NamedColor, Rgb};
+
+use crate::{hct_of_hsla, hct_to_hsla};
 
 /// Number of entries answered for the classic 16 ANSI slots.
 pub const ANSI_COLOR_COUNT: usize = 16;
@@ -197,18 +200,27 @@ fn rgb_channels_for_index(index: u8) -> (u8, u8, u8) {
   (r, g, b)
 }
 
+/// Moves a colour along the HCT tone axis, not HSL's `l`.
+///
+/// HSL lightness is not a perceptual axis: the same `+0.12` is a large step at
+/// low `l` and clamps at high `l`. A tone step is a fixed function of relative
+/// luminance, so the ANSI bright/dim ramps stay even across the whole palette.
+fn step_tone(color: Hsla, amount: f64) -> Hsla {
+  let hct = hct_of_hsla(color);
+  let tone = if amount >= 0.0 {
+    hct.tone().away_from(Tone::MIN, amount)
+  } else {
+    hct.tone().away_from(Tone::MAX, -amount)
+  };
+  hct_to_hsla(hct.with_tone(tone), color.a)
+}
+
 fn lighten(color: Hsla, amount: f32) -> Hsla {
-  Hsla {
-    l: (color.l + amount).min(1.0),
-    ..color
-  }
+  step_tone(color, amount as f64)
 }
 
 fn darken(color: Hsla, amount: f32) -> Hsla {
-  Hsla {
-    l: (color.l - amount).max(0.0),
-    ..color
-  }
+  step_tone(color, -(amount as f64))
 }
 
 #[cfg(test)]

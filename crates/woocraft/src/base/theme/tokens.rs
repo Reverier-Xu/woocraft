@@ -1,30 +1,18 @@
 pub mod opacity {
+  /// How far a disabled control is dimmed.
   pub const DISABLED: f32 = 0.6;
-
-  pub mod overlay {
-    /// Hover wash for a control that has to adapt to an unknown backdrop.
-    ///
-    /// The palette itself carries no alpha: every color that sits on a known
-    /// surface is solved for a contrast ratio instead, because compositing a
-    /// translucent color is linear in luminance and therefore means different
-    /// things on a light and a dark page. A hovered ghost button is the one
-    /// case a ratio cannot answer — it may be painted on the page, on a card,
-    /// or on a toolbar, so the color has to be a wash over whatever is under
-    /// it. These two are that exception, and they are the same fraction in both
-    /// modes so the wash at least keeps its weight.
-    pub const HOVER: f32 = 0.05;
-    pub const ACTIVE: f32 = 0.1;
-  }
 }
 
-/// The fractions a state steps by, as a fraction of the gap between the color
-/// and the surface it sits on.
+/// The fractions a *filled* state steps by, as a fraction of the gap between
+/// the colour and the surface it sits on.
 ///
-/// Steps in tone, not in alpha: a hover or a press moves the color a fixed
-/// fraction of the way toward (or away from) its surface, which is the same
-/// amount of movement in either mode. The alpha it replaces was a fraction of
-/// the *colour*, so the same number read as a faint shift on a light page and a
-/// strong one on a dark page.
+/// A filled control knows its surface, so a hover or a press moves the colour a
+/// fixed fraction of the way toward (or away from) it — the same amount of
+/// movement in either mode.
+///
+/// A *flat* control does not know its backdrop — it may be painted on the page,
+/// a card, a toolbar or a tinted header — so it paints a translucent layer from
+/// [`super::InteractionStates`] instead. These steps are not used for those.
 pub mod step {
   /// A hover step back toward the surface.
   pub const TOWARD: f64 = 0.12;

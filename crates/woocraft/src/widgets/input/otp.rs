@@ -122,9 +122,8 @@ impl Focusable for OtpState {
 }
 
 impl Render for OtpState {
-  // `OtpState` is never rendered directly; `OtpInput` draws the actual cells.
-  // This impl exists only so the state entity can be embedded as a child
-  // element of the OTP view.
+  // `OtpState` is never rendered directly; `OtpInput` draws the cells. This
+  // impl exists so the state entity can be embedded as a child element.
   fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
     div()
   }
@@ -159,8 +158,8 @@ impl_sizable!(OtpInput);
 
 impl RenderOnce for OtpInput {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    // Drive the blink from the shared clock, the same one the input and the
-    // code editor use, so every caret in the window keeps one phase.
+    // The shared blink clock, the same one the input and the code editor use,
+    // so every caret in the window keeps one phase.
     let is_focused = self.state.read(cx).focus_handle.is_focused(window);
     let blink_cursor = self.state.read(cx).blink_cursor.clone();
     let blink_active = blink_cursor.read(cx).is_active();
@@ -172,7 +171,7 @@ impl RenderOnce for OtpInput {
     let caret_opacity = blink_cursor.read(cx).opacity();
 
     let state = self.state.read(cx);
-    let caret_color = cx.theme().primary;
+    let caret_color = cx.theme().caret;
     let cursor_ix = state
       .value
       .chars()
@@ -182,8 +181,7 @@ impl RenderOnce for OtpInput {
     let base_group_size = state.length / group_count;
     let extra = state.length % group_count;
 
-    // Build each group directly from its cell range in one pass, avoiding a
-    // nested Vec<Vec<AnyElement>> allocation per frame.
+    // Build each group from its cell range in one pass.
     let mut groups = Vec::with_capacity(group_count);
     let mut cell_ix = 0usize;
     for group_ix in 0..group_count {
@@ -202,7 +200,7 @@ impl RenderOnce for OtpInput {
               cx.theme().input
             })
             .bg(if self.disabled {
-              cx.theme().background.opacity(0.6)
+              crate::disabled_surface(cx.theme())
             } else {
               cx.theme().background
             })
@@ -230,8 +228,8 @@ impl RenderOnce for OtpInput {
               }
               None => {
                 if focused_cell {
-                  // The caret matches the tier font size (1em), mirroring the
-                  // text input caret, instead of a fixed rem height.
+                  // The caret matches the tier font size (1em), like the text
+                  // input caret.
                   div()
                     .h(self.size.text_size())
                     .opacity(caret_opacity)

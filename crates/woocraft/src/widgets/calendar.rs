@@ -1,41 +1,28 @@
 //! Date picker calendar component with month/year navigation.
 //!
-//! Calendar provides an interactive month-view widget for selecting single
-//! dates or date ranges. Users can navigate months, years, and decades with
-//! dedicated buttons. Supports custom disabled date rules via matcher
-//! predicates. Typically used as the underlying component for date picker
-//! popups, though it can be embedded directly in forms.
-//!
-//! # Features
-//! - **Single or Range Selection**: Pick one date or a continuous date range
-//! - **Month/Year Navigation**: Arrows to move between months, year/decade
-//!   picker for faster navigation
-//! - **Disabled Dates**: Define custom rules to disable specific dates (e.g.,
-//!   weekends, past dates)
-//! - **Today Indicator**: Visual highlight of the current date
-//! - **Multi-Month View**: Optionally display 2+ months side-by-side (for range
-//!   selection)
-//! - **Keyboard Accessible**: Tab support and focus management
+//! Calendar is the interactive month-view widget for selecting a single date or
+//! a date range. Users navigate months, years and decades with dedicated
+//! buttons, and a `Matcher` rule can disable individual dates. It is the month
+//! view behind the date picker popup and can also be embedded directly.
 //!
 //! # Example
 //! ```rust,ignore
-//! use woocraft::{Calendar, Matcher, Date};
+//! use woocraft::{Calendar, CalendarState};
 //!
 //! // Single date picker - disable weekends
-//! let calendar = Calendar::new("date_picker", cx)
-//!   .with_disabled_matcher(Matcher::weekends());
+//! let state = cx.new(|cx| CalendarState::new(window, cx).disabled_matcher(vec![0, 6]));
+//! let calendar = Calendar::new(&state);
 //!
 //! // Range picker spanning 2 months
-//! let range_cal = Calendar::new("range_picker", cx)
-//!   .set_number_of_months(2);
+//! let range_cal = Calendar::new(&range_state).number_of_months(2);
 //! ```
 //!
 //! # Performance Notes
 //! The day grids for the visible month window are cached on `CalendarState`
 //! and rebuilt only when the visible year, month, or month count changes.
-//! Month name labels are translated once per locale and reused across
-//! renders. The disabled matcher is still evaluated per day cell, so keep
-//! matcher predicates fast.
+//! Month name labels are translated once per locale and reused across renders.
+//! The disabled matcher is evaluated per day cell, so keep matcher predicates
+//! fast.
 
 use std::{rc::Rc, sync::Mutex};
 
@@ -49,7 +36,8 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Date, Disableable as _, Icon, IconName, Matcher,
-  Selectable, Sizable, Size, StyledExt as _, h_flex, local_today, month_days, translate, v_flex,
+  Selectable, Sizable, Size, StyledExt as _, h_flex, local_today, month_days, opacity, translate,
+  v_flex,
 };
 
 /// i18n keys of the twelve month names, January first.
@@ -70,10 +58,9 @@ const MONTH_KEYS: [&str; 12] = [
 
 /// Single-entry per-locale cache for render-path translations.
 ///
-/// `translate` normalizes the locale and allocates a fresh `String`
-/// on every call, which adds up on widgets that translate labels every frame
-/// (calendar and date picker). Cached values are rebuilt automatically when
-/// the active locale changes.
+/// `translate` normalizes the locale and allocates a fresh `String` per call,
+/// which adds up on widgets that translate labels every frame. Cached values
+/// are rebuilt when the active locale changes.
 pub(crate) struct LocaleCache<T: Clone> {
   cached: Mutex<Option<(String, T)>>,
 }
@@ -85,8 +72,8 @@ impl<T: Clone> LocaleCache<T> {
     }
   }
 
-  /// Returns the cached value for the active locale, rebuilding it via
-  /// `build` when the locale changed or nothing was cached yet.
+  /// Returns the cached value for the active locale, rebuilding it via `build`
+  /// when the locale changed or nothing was cached yet.
   pub(crate) fn get(&self, build: impl FnOnce() -> T) -> T {
     let locale = crate::locale();
     let locale: &str = &locale;
@@ -115,10 +102,8 @@ fn month_names() -> [SharedString; 12] {
 /// Cached month day matrices for the calendar day grid.
 ///
 /// `key` is the `(current_year, current_month, number_of_months)` window the
-/// `months` grids were built for. [`CalendarState::sync_days_cache`] rebuilds
-/// `months` whenever the key differs, which covers month navigation,
-/// `set_date`, and month-count changes without dedicated invalidation call
-/// sites.
+/// `months` grids were built for; [`CalendarState::sync_days_cache`] rebuilds
+/// them whenever it differs.
 struct DaysCache {
   key: (i32, u8, usize),
   months: Vec<Vec<Vec<NaiveDate>>>,
@@ -126,8 +111,7 @@ struct DaysCache {
 
 /// Events emitted by the calendar component.
 pub enum CalendarEvent {
-  /// Emitted when the user selects or changes a date/date range.
-  /// Contains the selected `Date` (single or range).
+  /// A date or date range was selected. Carries the selected `Date`.
   Selected(Date),
 }
 
@@ -155,14 +139,9 @@ impl ViewMode {
 #[derive(IntoElement)]
 /// Interactive calendar widget for date selection.
 ///
-/// `Calendar` provides a month-view grid with navigation controls for picking
-/// single dates or continuous date ranges. The component manages internal state
-/// (current month/year, selection, year page) while delegating styling and
-/// sizing to the parent context via traits.
-///
-/// Most configuration happens through the associated `CalendarState`, accessed
-/// via context updates. The `Calendar` itself is a relatively thin wrapper
-/// around the renderer.
+/// A month-view grid with navigation controls for picking a single date or a
+/// continuous date range. All state — view mode, selection, year page — lives
+/// on the [`CalendarState`] entity this element holds.
 pub struct Calendar {
   id: ElementId,
   size: Size,
@@ -172,18 +151,11 @@ pub struct Calendar {
   number_of_months: usize,
 }
 
-/// Internal state management for the calendar component.
+/// State for the calendar component.
 ///
-/// Manages the current view mode (day/month/year), selected date(s), current
-/// month/year, year pagination, and disabled date rules. Updates to
-/// CalendarState trigger calendar re-renders and emit `CalendarEvent` when
-/// dates are selected.
-///
-/// # Configuration Methods
-/// - `disabled_matcher()`: Define which dates cannot be selected
-/// - `set_number_of_months()`: Display multiple months (useful for range
-///   selection)
-/// - `year_range()`: Set the range of years available for navigation
+/// Holds the view mode (day/month/year), the selected date(s), the current
+/// month/year, year pagination, and the disabled date rule. Updates re-render
+/// the calendar and emit [`CalendarEvent`] when a date is selected.
 pub struct CalendarState {
   focus_handle: FocusHandle,
   view_mode: ViewMode,
@@ -203,8 +175,8 @@ pub struct CalendarState {
 impl CalendarState {
   /// Create a new calendar state with today's date as the initial view.
   ///
-  /// Defaults to single-month view, Day mode, and a 100-year range (±50 years
-  /// from current year).
+  /// Defaults to single-month view, Day mode, and a 100-year range around the
+  /// current year.
   pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
     let today = local_today();
     Self {
@@ -226,10 +198,9 @@ impl CalendarState {
     .year_range((today.year() - 50, today.year() + 50))
   }
 
-  /// Set a matcher for disabling specific dates.
+  /// Set a matcher for disabling specific dates. Builder method.
   ///
-  /// Any date matching the `Matcher` predicate cannot be selected. Builder
-  /// method.
+  /// Any date matching the `Matcher` predicate cannot be selected.
   pub fn disabled_matcher(mut self, matcher: impl Into<Matcher>) -> Self {
     self.disabled_matcher = Some(Rc::new(matcher.into()));
     self
@@ -237,21 +208,18 @@ impl CalendarState {
 
   /// Update the disabled date matcher on an existing calendar.
   ///
-  /// The disabled matcher determines which dates appear grayed out and cannot
-  /// be clicked. Use `Matcher::weekends()` to disable weekends, or construct
-  /// custom matchers.
+  /// Matching dates render grayed out and cannot be clicked.
   pub fn set_disabled_matcher(
     &mut self, disabled: impl Into<Matcher>, _: &mut Window, _: &mut Context<Self>,
   ) {
     self.disabled_matcher = Some(Rc::new(disabled.into()));
   }
 
-  /// Set the selected date(s) and update the calendar view to show the
-  /// selection.
+  /// Set the selected date(s) and move the view to the selection's month.
   ///
-  /// For `Date::Single(Some(date))`, the calendar jumps to that month.
-  /// For `Date::Range(Some(start), Some(end))`, jumps to the month of the start
-  /// date. If the date matches the disabled matcher, the change is ignored.
+  /// `Date::Single(Some(date))` jumps to that month; `Date::Range(Some(start),
+  /// _)` jumps to the month of the start date. If the date matches the disabled
+  /// matcher, the change is ignored.
   pub fn set_date(&mut self, date: impl Into<Date>, _: &mut Window, cx: &mut Context<Self>) {
     let date = date.into();
     let invalid = self
@@ -283,10 +251,9 @@ impl CalendarState {
     self.date
   }
 
-  /// Set the number of months to display horizontally.
+  /// Set the number of months to display horizontally. Default: 1.
   ///
-  /// Useful for range pickers where showing 2 months side-by-side helps users
-  /// compare dates. Default: 1.
+  /// A range picker shows 2 months side by side so the user can compare dates.
   pub fn set_number_of_months(
     &mut self, number_of_months: usize, _: &mut Window, cx: &mut Context<Self>,
   ) {
@@ -296,9 +263,8 @@ impl CalendarState {
 
   /// Set the year range available for navigation.
   ///
-  /// Years are grouped into pages of 20. Default range: ±50 years from current
-  /// year. # Arguments
-  /// * `range` - Tuple of (start_year, end_year) inclusive
+  /// `range` is `start..end` with the end exclusive. Years are grouped into
+  /// pages of 20.
   pub fn year_range(mut self, range: (i32, i32)) -> Self {
     self.years = (range.0..range.1)
       .collect::<Vec<_>>()
@@ -336,10 +302,9 @@ impl CalendarState {
 
   /// Rebuilds the cached day grids when the visible month window changed.
   ///
-  /// Called from `Calendar::render` before the day grid is rendered; the key
-  /// comparison picks up every mutation of `current_year`/`current_month`/
-  /// `number_of_months`, including direct field writes from click handlers.
-  /// Never notifies: this is pure cache maintenance.
+  /// Called from `Calendar::render`; the key comparison picks up every mutation
+  /// of `current_year`/`current_month`/`number_of_months`, including direct
+  /// field writes from click handlers. Never notifies.
   fn sync_days_cache(&mut self) {
     let key = (self.current_year, self.current_month, self.number_of_months);
     if self.days_cache.key == key {
@@ -565,7 +530,7 @@ impl Calendar {
         this.child(
           h_flex()
             .justify_center()
-            // Same tier-relative gap (0.75em) as the multi-month header so
+            // Same tier-relative gap (0.75em) as the multi-month header, so
             // both views space the month/year cluster identically.
             .gap(self.size.em(0.75))
             .child(
@@ -613,7 +578,7 @@ impl Calendar {
               h_flex()
                 .justify_center()
                 // Gap between the month and year names tracks the size tier
-                // (0.75em) instead of hard-coded rem steps.
+                // (0.75em).
                 .gap(self.size.em(0.75))
                 // Raw text does not inherit the button's size the way the
                 // single-month variant does, so set it explicitly.
@@ -646,11 +611,19 @@ impl Calendar {
     &self, id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool,
     secondary_active: bool, muted: bool, disabled: bool, _: &mut Window, cx: &App,
   ) -> Stateful<Div> {
+    // The range band and its hover are two solved state steps, so a hovered
+    // range day is always heavier than the band it sits in, and the muted band
+    // is the weaker of the two so an out-of-month day recedes. A solved tone is
+    // used rather than an accent alpha, which composites to a different weight
+    // on each polarity.
+    let range_band = cx.theme().state.selected;
+    let range_band_muted = cx.theme().state.hover;
+    let range_band_hover = cx.theme().state.selected_hover;
+
     h_flex()
       .id(id.into())
       // Day/month/year cell edge is 2.25em of the size tier (2.25rem at
-      // Medium) so the cell grid scales with the calendar's size instead of
-      // hard-coded rem steps.
+      // Medium), so the cell grid scales with the calendar's size.
       .size(self.size.em(2.25))
       .map(|this| match self.size {
         Size::Small => this.rounded(cx.theme().radius / 2.0),
@@ -660,37 +633,28 @@ impl Calendar {
       .justify_center()
       .when(muted, |this| {
         this.text_color(if disabled {
-          cx.theme().muted_foreground.opacity(0.3)
+          cx.theme().muted_foreground.opacity(opacity::DISABLED)
         } else {
           cx.theme().muted_foreground
         })
       })
       .when(secondary_active, |this| {
-        // In-range days reuse the primary hue at low alpha so the range reads
-        // as one continuous band with the selected endpoints.
-        this
-          .bg(if muted {
-            cx.theme().primary.opacity(0.12)
-          } else {
-            cx.theme().primary.opacity(0.25)
-          })
-          .text_color(if muted {
-            cx.theme().muted_foreground
-          } else {
-            cx.theme().foreground
-          })
+        let band = if muted { range_band_muted } else { range_band };
+        this.bg(band).text_color(if muted {
+          cx.theme().muted_foreground
+        } else {
+          cx.theme().foreground
+        })
       })
       .when(!active && !disabled, |this| {
-        // Hover stays on the primary hue like the range band, just fainter
-        // than the in-range fill so the two states remain distinguishable.
+        // Hover stays one step above whatever the day already sits on, so a
+        // hovered range day brightens the band instead of replacing it.
         this.hover(|this| {
           if secondary_active {
-            this
-              .bg(cx.theme().primary.opacity(0.4))
-              .text_color(cx.theme().foreground)
+            this.bg(range_band_hover).text_color(cx.theme().foreground)
           } else {
             this
-              .bg(cx.theme().primary.opacity(0.15))
+              .bg(cx.theme().state.hover)
               .text_color(cx.theme().foreground)
           }
         })
@@ -717,8 +681,7 @@ impl Calendar {
 
     h_flex()
       .text_size(self.size.text_size())
-      // Gap between the month grids equals the tier text size (0.75/1/1.25rem),
-      // the same values the previous hard-coded gap_3/gap_4/gap_5 steps used.
+      // Gap between the month grids equals the tier text size (0.75/1/1.25rem).
       .gap(self.size.text_size())
       .justify_between()
       .children(state.days().iter().enumerate().map(|(offset_month, days)| {
@@ -763,9 +726,8 @@ impl Calendar {
 
     h_flex()
       .gap_0p5()
-      // Row gap and top margin track the size tier (0.75em; the previous
-      // hard-coded steps were 0.5/0.75/1rem), and the grid width is 17em of
-      // the tier (13/17/18rem before) so it stays in step with the day grid.
+      // Row gap and top margin track the size tier (0.75em), and the grid
+      // width is 17em of the tier, so it stays in step with the day grid.
       .mt(self.size.em(0.75))
       .gap_y(self.size.em(0.75))
       .w(self.size.em(17.))

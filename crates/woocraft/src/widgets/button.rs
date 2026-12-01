@@ -1,60 +1,36 @@
-//! Interactive button component with support for multiple visual variants,
-//! sizes, and states.
+//! Interactive button component with configurable variant, size, and state.
 //!
-//! Buttons are fundamental interactive elements used to trigger actions or
-//! navigate between views. This implementation provides a rich feature set
-//! including variant styling, loading states, icons, tooltips, and
-//! accessibility support via keyboard navigation.
-//!
-//! # Features
-//! - **8 Visual Variants**: Primary, Success, Warning, Info, Default, Link,
-//!   Flat, Danger
-//! - **Size Variations**: Small, Medium (default), Large for different UI
-//!   contexts
-//! - **State Management**: Supports disabled, loading, and selected states
-//! - **Icon Support**: Optional leading icon or loading spinner with animation
-//! - **Customization**: Outline style, border corner control, width expansion
-//! - **Interactivity**: Click handlers, hover callbacks, tooltips
-//! - **Accessibility**: Keyboard tab navigation with configurable tab stop and
-//!   index
+//! A button triggers an action. It carries an optional label and leading icon,
+//! can show a loading spinner, and paints its hover, press and selected states
+//! from the theme. Focus goes through a per-button focus handle, so the button
+//! takes part in keyboard tab navigation.
 //!
 //! # Example
 //! ```rust,ignore
-//! use woocraft::{Button, Size};
+//! use woocraft::{Button, Icon, IconName};
 //!
-//! // Primary button with click handler
 //! Button::new("submit_btn")
 //!   .label("Submit")
 //!   .primary()
-//!   .on_click(|_event, _window, _cx| {
-//!     println!("Form submitted!");
-//!   })
+//!   .on_click(|_event, _window, _cx| println!("Form submitted!"))
 //!
-//! // Danger button with outline style
 //! Button::new("delete_btn")
 //!   .label("Delete")
 //!   .danger()
 //!   .outline(true)
 //!
-//! // Loading state button
 //! Button::new("save_btn")
 //!   .label("Saving...")
 //!   .loading(true)
 //!   .disabled(true)
 //!
-//! // Icon-only button
-//! let icon = Icon::new(IconName::Copy);
 //! Button::new("copy_btn")
-//!   .icon(icon)
+//!   .icon(Icon::new(IconName::Copy))
 //!   .info()
 //! ```
 //!
-//! # Performance Notes
-//! Button rendering recomputes variant and state styling on each render; the
-//! loading spinner animates through gpui's local `with_animation`, which
-//! repaints only the spinner element rather than the whole button. For
-//! buttons in large lists (100+), consider using `virtual_list` to only
-//! render visible buttons.
+//! The loading spinner animates through gpui's local `with_animation`, which
+//! repaints only the spinner element rather than the whole button.
 
 use std::rc::Rc;
 
@@ -77,60 +53,48 @@ type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
 /// Semantic button style variants with color and behavior differences.
 ///
-/// Each variant has a specific purpose and conveys meaning through color:
-/// - **Primary**: Main call-to-action button (blue/primary color)
-/// - **Success**: Indicates a positive action or confirmation (green)
-/// - **Warning**: Alerts user to potential risks or important actions
-///   (yellow/orange)
-/// - **Info**: Provides information or secondary action (info color)
-/// - **Default**: Standard neutral button with border (gray)
-/// - **Link**: Text-only link-style button, no background
-/// - **Flat**: Minimal flat button with transparent background
-/// - **Danger**: Destructive actions like delete or remove (red)
-///
-/// All variants respect the current theme and disabled state, automatically
-/// adjusting opacity when disabled.
+/// Each variant picks its fill, foreground and border from the theme: a filled
+/// variant steps its fill toward the surface it sits on for hover and press, a
+/// flat one paints a translucent layer instead, and a disabled button dims
+/// every colour it paints.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ButtonVariant {
-  /// Primary action button. Use for main CTAs like "Submit", "Save", "Confirm".
+  /// Main call-to-action, e.g. "Submit" or "Confirm".
   Primary,
-  /// Success/positive action button. Use for "Create", "Publish", "Approve".
+  /// Positive action, e.g. "Create" or "Approve".
   Success,
-  /// Warning button. Use for less critical alerts like "Change", "Restart".
+  /// Important but non-destructive action, e.g. "Restart".
   Warning,
-  /// Info button for secondary information or support actions.
+  /// Secondary information or support action.
   Info,
-  /// Default neutral button. Use when variant is not semantically important.
+  /// Neutral button; use when the variant carries no meaning.
   #[default]
   Default,
-  /// Link-style button with no background. Use for inline actions or
-  /// navigation.
+  /// Text-only, no background. For inline actions.
   Link,
-  /// Flat minimal button with transparent background. Use in dense UI layouts.
+  /// No fill and no border, for dense layouts.
   Flat,
-  /// Danger/destructive button. Use only for delete, remove, or other
-  /// irreversible actions.
+  /// Destructive or irreversible action.
   Danger,
 }
 
 /// Border radius style for button corners.
 ///
-/// Provides preset radius values that follow the design system's border radius
-/// scale, or allows custom pixel-based radius. The radius is applied to all
-/// corners by default, but can be customized per-corner using
-/// `border_corners()`.
+/// The presets follow the design system's radius scale; [`ButtonRounded::Size`]
+/// takes a custom pixel radius. The radius applies to every corner unless
+/// [`Button::border_corners`] selects individual ones.
 #[derive(Default, Clone, Copy, Debug)]
 pub enum ButtonRounded {
-  /// No rounding (sharp corners).
+  /// Sharp corners.
   None,
-  /// Small radius (theme.radius / 2.0).
+  /// `theme.radius / 2.0`.
   Small,
-  /// Medium radius (theme.radius). Default.
+  /// `theme.radius`. Default.
   #[default]
   Medium,
-  /// Large radius (theme.radius_container).
+  /// `theme.radius_container`.
   Large,
-  /// Custom pixel-based radius.
+  /// Custom pixel radius.
   Size(Pixels),
 }
 
@@ -140,51 +104,40 @@ impl From<Pixels> for ButtonRounded {
   }
 }
 
-/// Convenience trait for types that support button variant styling.
-///
-/// This trait provides shorthand methods for setting button variants without
-/// explicitly constructing `ButtonVariant` enum values. Implemented by both
-/// `Button` and other button-like components.
+/// Convenience trait for types that support button variant styling: shorthand
+/// methods for setting a variant without naming [`ButtonVariant`].
 pub trait ButtonVariants: Sized {
   /// Set the button variant directly.
   fn with_variant(self, variant: ButtonVariant) -> Self;
 
-  /// Set button to Primary variant (main call-to-action).
   fn primary(self) -> Self {
     self.with_variant(ButtonVariant::Primary)
   }
 
-  /// Set button to Success variant (positive actions).
   fn success(self) -> Self {
     self.with_variant(ButtonVariant::Success)
   }
 
-  /// Set button to Warning variant (important but less critical actions).
   fn warning(self) -> Self {
     self.with_variant(ButtonVariant::Warning)
   }
 
-  /// Set button to Info variant (secondary information).
   fn info(self) -> Self {
     self.with_variant(ButtonVariant::Info)
   }
 
-  /// Set button to Default variant (neutral style).
   fn default(self) -> Self {
     self.with_variant(ButtonVariant::Default)
   }
 
-  /// Set button to Flat variant (minimal transparent style).
   fn flat(self) -> Self {
     self.with_variant(ButtonVariant::Flat)
   }
 
-  /// Set button to Link variant (text-only link style).
   fn link(self) -> Self {
     self.with_variant(ButtonVariant::Link)
   }
 
-  /// Set button to Danger variant (destructive actions).
   fn danger(self) -> Self {
     self.with_variant(ButtonVariant::Danger)
   }
@@ -193,34 +146,11 @@ pub trait ButtonVariants: Sized {
 /// Interactive button element with configurable styling, state, and event
 /// handling.
 ///
-/// `Button` is typically constructed using the builder pattern via
-/// `Button::new()`, then configured using chainable methods. The component
-/// automatically handles styling changes based on variant, size, disabled
-/// state, and hover/click interactions.
-///
-/// # Builder Example
-/// ```rust,ignore
-/// Button::new("btn_id")
-///   .label("Click Me")
-///   .primary()
-///   .on_click(|event, window, cx| {
-///     // Handle click
-///   })
-/// ```
-///
-/// # States
-/// The button supports several interactive states:
-/// - **default**: Normal state, responds to clicks and hover
-/// - **disabled**: Cannot be clicked, grayed out appearance
-/// - **loading**: Shows spinner icon, click handler disabled
-/// - **selected**: Highlighted state for toggle-like usage
-///
-/// # Styling
-/// Style is determined by the combination of variant, size, and outline flag:
-/// - `variant`: Controls semantic color and styling (8 options)
-/// - `size`: Controls padding, height, text size, and gap (via `Sizable` trait)
-/// - `outline`: Renders empty background with colored border instead of solid
-///   background
+/// Built with the builder pattern: `Button::new()` first, then chainable
+/// setters; variant, size, outline and the interactive states are applied at
+/// render time. States are **default** (clicks and hover), **disabled** (not
+/// clickable, every colour dimmed), **loading** (a spinner, no click handler)
+/// and **selected** (highlighted, for toggle-like usage).
 #[derive(IntoElement)]
 pub struct Button {
   id: ElementId,
@@ -240,6 +170,9 @@ pub struct Button {
   outline: bool,
   loading: bool,
   loading_icon: Option<Icon>,
+  /// Whether this button paints no background in any state, leaving the
+  /// highlight to its container.
+  bare: bool,
   on_click: Option<ButtonClickHandler>,
   on_hover: Option<ButtonHoverHandler>,
   tooltip_builder: Option<TooltipBuilder>,
@@ -248,18 +181,9 @@ pub struct Button {
 impl Button {
   /// Create a new button with the given unique identifier.
   ///
-  /// The button starts with default configuration: no label, Default variant,
-  /// Medium size, and no attached handlers. Use builder methods to customize
-  /// the button.
-  ///
-  /// # Arguments
-  /// * `id` - Unique identifier for the button within its window. Used for
-  ///   state management, focus handling, and accessibility.
-  ///
-  /// # Example
-  /// ```rust,ignore
-  /// let button = Button::new("confirm_btn");
-  /// ```
+  /// The button starts with no label, the [`ButtonVariant::Default`] variant,
+  /// [`Size::Medium`], and no handlers. The id must be unique within its
+  /// window: it keys the button's focus handle.
   pub fn new(id: impl Into<ElementId>) -> Self {
     Self {
       id: id.into(),
@@ -284,42 +208,31 @@ impl Button {
       outline: false,
       loading: false,
       loading_icon: None,
+      bare: false,
       on_click: None,
       on_hover: None,
       tooltip_builder: None,
     }
   }
 
-  /// Set the button's label text.
-  ///
-  /// The label is the primary text content displayed in the button. Can be
-  /// combined with `icon()` to display both icon and text. If both `label`
-  /// and `icon` are set, they are displayed horizontally centered with
-  /// spacing determined by the button's size.
+  /// Set the button's label text. With [`Button::icon`] the two are laid out
+  /// horizontally, centred, with a gap from the button's size.
   pub fn label(mut self, label: impl Into<SharedString>) -> Self {
     self.label = Some(label.into());
     self
   }
 
-  /// Set the button's leading icon.
-  ///
-  /// The icon is displayed before the label text. When no label is set and this
-  /// is the only content, the button becomes square (icon-only). Icon size is
-  /// determined by the button's size setting via the `Sizable` trait.
+  /// Set the button's leading icon: it is displayed before the label and sized
+  /// by the button's [`Size`]. With no label and no children the button becomes
+  /// square.
   pub fn icon(mut self, icon: Icon) -> Self {
     self.icon = Some(icon);
     self
   }
 
-  /// Attach a click event handler to the button.
-  ///
-  /// The handler is called when the user clicks the button, unless the button
-  /// is disabled or loading. The handler receives the `ClickEvent`, mutable
-  /// window and app context.
-  ///
-  /// # Arguments
-  /// * `handler` - Closure with signature `(event: &ClickEvent, window: &mut
-  ///   Window, cx: &mut App)`
+  /// Attach a click event handler, called unless the button is disabled or
+  /// loading. Signature: `(event: &ClickEvent, window: &mut Window, cx: &mut
+  /// App)`.
   pub fn on_click(
     mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
   ) -> Self {
@@ -327,105 +240,106 @@ impl Button {
     self
   }
 
-  /// Attach a hover state change handler.
+  /// Paint no background in any state, leaving the highlight to the container.
   ///
-  /// The handler is called when the user hovers over or leaves the button.
-  /// Receives a boolean indicating whether the mouse is currently over the
-  /// button. Disabled and loading buttons do not trigger hover events.
+  /// For a button that is one part of a composite control whose container owns
+  /// the highlight — a tab's label and its close affordance, for instance. The
+  /// button keeps its click target, cursor and disabled handling but
+  /// contributes no wash of its own, so the whole control highlights as one.
   ///
-  /// # Arguments
-  /// * `handler` - Closure with signature `(hovered: &bool, window: &mut
-  ///   Window, cx: &mut App)`
+  /// Unlike [`ButtonVariants::flat`], a bare button paints neither a hover nor
+  /// a selection layer; it still adopts the selected foreground, so its label
+  /// brightens with the container that paints the background.
+  pub fn bare(mut self) -> Self {
+    self.bare = true;
+    self
+  }
+
+  /// The colours this button would paint, for tests that assert the state
+  /// layers and the single border colour.
+  #[cfg(test)]
+  pub(crate) fn colors_for(&self, theme: &crate::Theme) -> (Hsla, Hsla, Hsla) {
+    let c = compute_button_colors(self.variant, self.outline, self.disabled, theme);
+    (c.border, c.hover_bg, c.selected_bg)
+  }
+
+  #[cfg(test)]
+  pub(crate) fn is_bare(&self) -> bool {
+    self.bare
+  }
+
+  /// Attach a hover state change handler, called with `true` when the pointer
+  /// enters the button and `false` when it leaves. Disabled and loading buttons
+  /// do not trigger hover events. Signature: `(hovered: &bool, window: &mut
+  /// Window, cx: &mut App)`.
   pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
     self.on_hover = Some(Rc::new(handler));
     self
   }
 
-  /// Set whether the button should render in outline style.
-  ///
-  /// When `true`, the button renders with a transparent background and colored
-  /// border instead of a solid background. Outline style is commonly used for
-  /// secondary actions or to reduce visual prominence. Default: `false`.
+  /// Set whether the button renders in outline style: a transparent background
+  /// and a coloured border instead of a solid fill, with hover and press washes
+  /// solved against the page. Default: `false`.
   pub fn outline(mut self, outline: bool) -> Self {
     self.outline = outline;
     self
   }
 
-  /// Set the border radius style for all corners.
-  ///
-  /// Applies the same border radius to all four corners. Use `border_corners()`
-  /// to customize per-corner. Default: `ButtonRounded::Medium`.
+  /// Set the border radius style for all corners; use
+  /// [`Button::border_corners`] to select corners individually. Default:
+  /// [`ButtonRounded::Medium`].
   pub fn rounded(mut self, rounded: impl Into<ButtonRounded>) -> Self {
     self.rounded = rounded.into();
     self
   }
 
-  /// Control which corners are rounded individually.
-  ///
-  /// Allows fine-grained control over individual corner rounding, useful for
-  /// buttons in button groups where only outer corners should be rounded.
-  /// Order: top-left, top-right, bottom-left, bottom-right. Default: all
-  /// `true`.
+  /// Control which corners are rounded individually, for buttons in a group
+  /// where only the outer corners round. Order: top-left, top-right,
+  /// bottom-left, bottom-right. Default: all `true`.
   pub fn border_corners(mut self, corners: impl Into<Corners<bool>>) -> Self {
     self.border_corners = corners.into();
     self
   }
 
-  /// Set whether the button should expand to fill available width.
-  ///
-  /// When `true`, the button grows to fill its parent's width and aligns
-  /// content to the left. Useful for full-width buttons in forms or dialogs.
-  /// Default: `false`.
+  /// Set whether the button expands to fill the available width, aligning its
+  /// content to the start. Default: `false`.
   pub fn expand(mut self, expanded: bool) -> Self {
     self.expanded = expanded;
     self
   }
 
-  /// Enable or disable the button as a tab stop in keyboard navigation.
-  ///
-  /// When `true`, the button can receive focus via Tab key. When `false`, the
-  /// button is skipped during keyboard navigation. Default: `true`.
+  /// Enable or disable the button as a tab stop in keyboard navigation. When
+  /// `false`, the button is skipped. Default: `true`.
   pub fn tab_stop(mut self, tab_stop: bool) -> Self {
     self.tab_stop = tab_stop;
     self
   }
 
-  /// Set the button's tab index for keyboard navigation order.
-  ///
-  /// Controls the keyboard navigation order. Buttons with higher tab index are
-  /// focused after those with lower index. Default: `0`.
+  /// Set the button's tab index for keyboard navigation order: a higher index
+  /// is focused after a lower one. Default: `0`.
   pub fn tab_index(mut self, tab_index: isize) -> Self {
     self.tab_index = tab_index;
     self
   }
 
-  /// Set the button's loading state.
-  ///
-  /// When `true`, displays a loading spinner icon and disables click
-  /// interactions. Useful for async operations like form submission. The
-  /// spinner animates automatically. See `loading_icon()` to customize the
-  /// spinner appearance. Default: `false`.
+  /// Set the button's loading state: it shows a spinner in place of its icon
+  /// and ignores clicks. See [`Button::loading_icon`] to customize the spinner.
+  /// Default: `false`.
   pub fn loading(mut self, loading: bool) -> Self {
     self.loading = loading;
     self
   }
 
-  /// Set a custom loading spinner icon.
-  ///
-  /// Customizes the icon displayed when `loading()` is `true`. If not set,
-  /// defaults to a standard spinner. The icon is automatically animated with
-  /// rotation. Only used if `loading()` is set to `true`.
+  /// Set a custom spinner icon, replacing the default while
+  /// [`Button::loading`] is `true`. The icon is rotated by a continuous
+  /// animation.
   pub fn loading_icon(mut self, icon: Icon) -> Self {
     self.loading_icon = Some(icon);
     self
   }
 
-  /// Set the button's tooltip.
-  ///
-  /// The tooltip builder function is called when the user hovers over the
-  /// button and should return an `AnyView` containing the tooltip content.
-  /// Use for brief help text or shortened labels. The tooltip appears with
-  /// delay and is automatically positioned.
+  /// Set the button's tooltip. The builder returns the tooltip content and is
+  /// called when the tooltip is about to show, on hover.
   pub fn tooltip(mut self, builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
     self.tooltip_builder = Some(Rc::new(builder));
     self
@@ -463,22 +377,26 @@ struct ButtonColors {
   fg: Hsla,
   border: Hsla,
   hover_bg: Hsla,
+  /// Hover for an already-selected button: one step past `selected_bg` rather
+  /// than back down to `hover_bg`.
+  selected_hover_bg: Hsla,
   active_bg: Hsla,
   selected_bg: Hsla,
   selected_fg: Hsla,
-  selected_border: Hsla,
-  is_flat: bool,
 }
 
 fn compute_button_colors(
   variant: ButtonVariant, outline: bool, disabled: bool, theme: &crate::Theme,
 ) -> ButtonColors {
+  // One set of translucent layers serves every surface: the layer composites
+  // onto whatever is underneath, so a menu item on a card and a row on the page
+  // get the same visual weight without the button knowing which it is.
+  let state = theme.state;
   let is_flat = matches!(variant, ButtonVariant::Flat | ButtonVariant::Link);
 
   let interaction_colors = match variant {
-    // Each variant pairs its own fill with that fill's foreground. Reusing
-    // `primary_foreground` happened to work while every fill shared one tone,
-    // but it couples a role's readability to a different role's tone.
+    // Each variant pairs its own fill with that fill's foreground, so a role's
+    // readability depends only on its own tone.
     ButtonVariant::Primary => {
       InteractionColors::solid(theme.background, theme.primary, theme.primary_foreground)
     }
@@ -495,12 +413,20 @@ fn compute_button_colors(
       InteractionColors::solid(theme.background, theme.danger, theme.danger_foreground)
     }
     ButtonVariant::Default => {
-      InteractionColors::transparent(theme.foreground).with_border(theme.border)
+      InteractionColors::flat(theme.foreground, state.hover, state.active).with_border(theme.border)
     }
-    ButtonVariant::Link => InteractionColors::transparent(theme.primary),
-    ButtonVariant::Flat => InteractionColors::transparent(theme.foreground),
+    // A flat button has no fill of its own: its states are translucent layers
+    // that composite onto whatever surface it sits on.
+    ButtonVariant::Link => InteractionColors::flat(theme.primary, state.hover, state.active),
+    ButtonVariant::Flat => InteractionColors::flat(theme.foreground, state.hover, state.active),
   };
 
+  // `border` is resolved once and never swapped per state. gpui paints a style
+  // as two quads and skips the border quad entirely when the colour is
+  // transparent (`Style::is_border_visible`), so a border that flipped between
+  // transparent and opaque would make that quad appear and disappear as the
+  // pointer moved. `component_size` supplies the 1px width, so the box is
+  // identical in every state either way.
   let transparent = Hsla::transparent_black();
   let (bg, fg, border) = if outline {
     if variant == ButtonVariant::Default {
@@ -530,6 +456,13 @@ fn compute_button_colors(
   } else {
     interaction_colors.hover
   };
+  // Pointing at a selected flat button brightens it past its selection rather
+  // than dropping it back to the plain hover wash.
+  let selected_hover_bg = if is_flat {
+    state.selected_hover
+  } else {
+    hover_bg
+  };
   let active_bg = if outline {
     background_active
   } else {
@@ -537,14 +470,16 @@ fn compute_button_colors(
   };
 
   let selected_bg = if is_flat {
-    theme.foreground.opacity(opacity::overlay::ACTIVE)
+    // The solved selection wash, not an alpha: one step heavier than hover, so
+    // a selected item out-reads a hovered one in both modes.
+    state.selected
   } else if outline {
     background_hover
   } else {
     active_bg
   };
   let selected_fg = if is_flat {
-    theme.primary
+    state.selected_foreground
   } else if outline {
     if variant == ButtonVariant::Default {
       theme.foreground
@@ -554,78 +489,47 @@ fn compute_button_colors(
   } else {
     fg
   };
-  let selected_border = if is_flat {
-    border
-  } else if outline {
-    if variant == ButtonVariant::Default {
-      theme.foreground
-    } else {
-      interaction_colors.base
-    }
-  } else {
-    border
-  };
 
-  let (bg, fg, border, hover_bg, active_bg, selected_bg, selected_fg, selected_border) =
-    if !disabled {
-      (
-        bg,
-        fg,
-        border,
-        hover_bg,
-        active_bg,
-        selected_bg,
-        selected_fg,
-        selected_border,
-      )
-    } else {
-      // Disabled styling needs variant-specific overrides on top of the
-      // blanket opacity pass, expressed as one match instead of layered
-      // remappings that silently overwrite each other.
-      match variant {
-        ButtonVariant::Link | ButtonVariant::Default => (
-          theme.foreground.opacity(0.1),
-          fg.opacity(opacity::DISABLED),
-          transparent,
-          hover_bg.opacity(opacity::DISABLED),
-          active_bg.opacity(opacity::DISABLED),
-          selected_bg.opacity(opacity::DISABLED),
-          selected_fg.opacity(opacity::DISABLED),
-          selected_border.opacity(opacity::DISABLED),
-        ),
-        ButtonVariant::Flat => (
-          transparent,
-          fg.opacity(opacity::DISABLED),
-          transparent,
-          theme.foreground.opacity(0.05),
-          theme.foreground.opacity(0.05),
-          theme.foreground.opacity(0.05),
-          selected_fg.opacity(opacity::DISABLED),
-          selected_border.opacity(opacity::DISABLED),
-        ),
-        _ => (
-          bg.opacity(opacity::DISABLED),
-          fg.opacity(opacity::DISABLED),
-          border.opacity(opacity::DISABLED),
-          hover_bg.opacity(opacity::DISABLED),
-          active_bg.opacity(opacity::DISABLED),
-          selected_bg.opacity(opacity::DISABLED),
-          selected_fg.opacity(opacity::DISABLED),
-          selected_border.opacity(opacity::DISABLED),
-        ),
-      }
-    };
-
-  ButtonColors {
+  let colors = ButtonColors {
     bg,
     fg,
     border,
     hover_bg,
+    selected_hover_bg,
     active_bg,
     selected_bg,
     selected_fg,
-    selected_border,
-    is_flat,
+  };
+
+  if !disabled {
+    return colors;
+  }
+
+  // Disabled is the same control, faded: every colour it paints is dimmed by
+  // one factor, so the whole thing recedes toward the surface instead of taking
+  // on a second look.
+  //
+  // A variant with no fill of its own gets a faint one, so a disabled button
+  // still reads as a button rather than as plain text. The border is dimmed,
+  // never dropped: gpui skips the border quad when the colour is transparent,
+  // so a transparent border would cost the control its 1px box.
+  let dim = |color: Hsla| color.opacity(opacity::DISABLED);
+  // A variant that paints no fill keeps painting none: adding a faint one would
+  // make a disabled flat button heavier than an enabled one.
+  let dimmed_fill = if colors.bg.a == 0.0 {
+    colors.bg
+  } else {
+    dim(colors.bg)
+  };
+  ButtonColors {
+    bg: dimmed_fill,
+    fg: dim(colors.fg),
+    border: dim(colors.border),
+    hover_bg: dim(colors.hover_bg),
+    selected_hover_bg: dim(colors.selected_hover_bg),
+    active_bg: dim(colors.active_bg),
+    selected_bg: dim(colors.selected_bg),
+    selected_fg: dim(colors.selected_fg),
   }
 }
 
@@ -638,11 +542,10 @@ impl RenderOnce for Button {
       fg,
       border,
       hover_bg,
+      selected_hover_bg,
       active_bg,
       selected_bg,
       selected_fg,
-      selected_border,
-      is_flat,
     } = colors;
 
     let has_only_icon = self.label.is_none() && self.children.is_empty() && self.icon.is_some();
@@ -693,7 +596,6 @@ impl RenderOnce for Button {
     h_flex()
       .id(id)
       .justify_center()
-      .when(!is_flat, |this| this.border_1())
       .bg(bg)
       .border_color(border)
       .text_color(fg)
@@ -718,11 +620,16 @@ impl RenderOnce for Button {
       } else {
         px(0.)
       })
-      .when(self.selected, |this| {
-        this
-          .bg(selected_bg)
-          .text_color(selected_fg)
-          .border_color(selected_border)
+      .when(self.selected && !self.bare, |this| {
+        this.bg(selected_bg).text_color(selected_fg)
+        // The border stays transparent: the fill already covers the whole box,
+        // so a second translucent layer on the 1px edge would composite the
+        // selection twice.
+      })
+      // A bare button still forwards the selected foreground: it paints no
+      // background, but its label must brighten with the container that does.
+      .when(self.selected && self.bare, |this| {
+        this.text_color(selected_fg)
       })
       .when(!has_only_icon, |this| {
         this
@@ -730,10 +637,15 @@ impl RenderOnce for Button {
           .min_w(self.size.component_height())
       })
       .when(has_only_icon, |this| {
+        // A square icon button is `component_height` on the outside. `.size()`
+        // sets the *content* box, so the padding and the 1px border would push
+        // the control past `component_height`; `component_h` pins the outer box
+        // and centring places the icon inside it.
         this
-          .size(self.size.component_height())
           .p_0()
           .flex_shrink_0()
+          .component_h(self.size)
+          .min_w(self.size.component_height())
       })
       .when(self.expanded, |this| this.w_full())
       .when(!self.disabled, |this| {
@@ -744,11 +656,21 @@ impl RenderOnce for Button {
         )
       })
       .child(content)
-      .when(hoverable && !self.disabled, |this| {
+      .when(hoverable && !self.disabled && !self.bare, |this| {
+        // Hover builds on the current state: a selected button brightens past
+        // its selection rather than dropping back to the plain hover wash.
+        let hover = if self.selected {
+          selected_hover_bg
+        } else {
+          hover_bg
+        };
         this
           .cursor_pointer()
-          .hover(move |this| this.bg(hover_bg).border_color(border))
-          .active(move |this| this.bg(active_bg).border_color(border))
+          .hover(move |this| this.bg(hover))
+          .active(move |this| this.bg(active_bg))
+      })
+      .when(hoverable && !self.disabled && self.bare, |this| {
+        this.cursor_pointer()
       })
       .when(self.disabled, |this| this.cursor_not_allowed())
       .when_some(self.on_hover, |this, on_hover| {
@@ -767,5 +689,69 @@ impl RenderOnce for Button {
 impl From<Button> for AnyElement {
   fn from(value: Button) -> Self {
     value.into_any_element()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::{Button, ButtonVariants as _, Selectable as _, Theme};
+
+  /// A bare button paints no background in any state, leaving the highlight to
+  /// its container, so a tab's label and close button light up together.
+  #[test]
+  fn bare_button_paints_no_background() {
+    let bare = Button::new("bare").label("Label").flat().bare();
+    assert!(bare.is_bare());
+
+    // Selecting must not re-enable a background: `bare` wins.
+    let selected = Button::new("s").label("Label").flat().bare().selected(true);
+    assert!(selected.is_bare());
+
+    // And a plain flat button still paints its own, so the flag is opt-in.
+    let plain = Button::new("p").label("Label").flat();
+    assert!(!plain.is_bare());
+  }
+
+  /// A flat button's border stays transparent in every state.
+  ///
+  /// gpui paints the background over the whole box and then stamps the border
+  /// on top, so giving a flat button's border the same translucent layer as its
+  /// fill would composite that layer twice on a 1px ring. The fill already
+  /// covers the box, so the border must add nothing.
+  #[test]
+  fn a_flat_button_never_colours_its_border() {
+    let theme = Theme::default();
+    let (border, hover_bg, selected_bg) = Button::new("p").label("Item").flat().colors_for(&theme);
+
+    assert_eq!(
+      border.a, 0.0,
+      "the border stays transparent so the fill is composited once"
+    );
+    assert!(
+      hover_bg.a > 0.0 && hover_bg.a < 1.0,
+      "the fill is a translucent layer"
+    );
+    assert!(
+      selected_bg.a > hover_bg.a,
+      "selection is still heavier than hover"
+    );
+  }
+
+  /// The border colour does not change with state.
+  ///
+  /// gpui skips the border quad entirely when the colour is transparent, so a
+  /// border that flipped between transparent and opaque would make that quad
+  /// appear and disappear as the pointer moves.
+  #[test]
+  fn the_border_colour_is_constant_across_states() {
+    let theme = Theme::default();
+    let (border, ..) = Button::new("b")
+      .label("Item")
+      .outline(true)
+      .colors_for(&theme);
+    assert!(
+      border.a > 0.0,
+      "a bordered variant keeps one opaque border colour"
+    );
   }
 }

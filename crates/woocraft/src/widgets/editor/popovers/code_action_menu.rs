@@ -92,7 +92,9 @@ impl RenderOnce for MenuItem {
       .text_size(Size::Medium.text_size())
       .line_height(relative(1.))
       .rounded(cx.theme().radius.half())
-      .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
+      // A popover is painted on the card, and the theme solves the hover state
+      // against the card.
+      .hover(|this| this.bg(cx.theme().state.hover))
       .when(self.selected, |this| {
         this
           .bg(cx.theme().accent)
@@ -148,7 +150,7 @@ pub struct CodeActionMenu {
 }
 
 impl CodeActionMenu {
-  /// Creates a new `CompletionMenu` with the given offset and completion items.
+  /// Creates a new `CodeActionMenu`.
   ///
   /// NOTE: This element should not call from InputState::new, unless that will
   /// stack overflow.
@@ -248,7 +250,7 @@ impl CodeActionMenu {
     self.open
   }
 
-  /// Hide the completion menu and reset the trigger start offset.
+  /// Hide the code action menu.
   pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
     self.open = false;
     cx.notify();

@@ -16,14 +16,10 @@ use crate::{
 };
 
 /// Handler type invoked when a notification (or its action) is clicked.
-///
-/// The handler receives a mutable reference to the current `Window` and `App`.
 type NotificationClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-/// Where the notification center will be placed on screen.
-///
-/// Controls alignment of the notification container relative to the window.
+/// Where the notification center is placed on screen, relative to the window.
 pub enum NotificationPlacement {
   TopLeft,
   #[default]
@@ -48,9 +44,7 @@ impl NotificationPlacement {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-/// Semantic type of a notification.
-///
-/// Determines the icon and color used when rendering the notification.
+/// Semantic type of a notification: picks the icon and the color.
 pub enum NotificationType {
   #[default]
   Info,
@@ -79,9 +73,9 @@ impl NotificationType {
   }
 }
 
-/// A single notification description used to create notifications.
+/// A single notification description.
 ///
-/// Construct with `Notification::new()` or helper constructors like
+/// Construct with `Notification::new()` or a helper constructor like
 /// `Notification::info(...)` / `Notification::success(...)`.
 #[derive(Clone)]
 pub struct Notification {
@@ -124,8 +118,8 @@ impl Notification {
 
   /// Set a unique key for the notification.
   ///
-  /// If a key is provided and another pending notification with the same key
-  /// exists, the previous one will be removed before pushing the new one.
+  /// Pushing a notification whose key is already pending removes the previous
+  /// one first.
   pub fn key(mut self, key: impl Into<SharedString>) -> Self {
     self.key = Some(key.into());
     self
@@ -179,7 +173,7 @@ impl Notification {
 
   /// Enable or disable automatic hiding for the notification.
   ///
-  /// When `false`, the notification will remain until explicitly acted on.
+  /// When `false`, the notification stays until explicitly closed.
   pub fn autohide(mut self, autohide: bool) -> Self {
     self.autohide = autohide;
     self
@@ -205,9 +199,9 @@ impl Notification {
 
   /// Add an action button to the notification.
   ///
-  /// The `label` will be displayed as the action text and `on_click` will be
-  /// called when the action is triggered. Adding an action disables autohide
-  /// by default so users can interact with the notification.
+  /// `label` is the action text and `on_click` runs when the action is
+  /// triggered. Adding an action turns autohide off so users can interact with
+  /// the notification.
   pub fn action(
     mut self, label: impl Into<SharedString>, on_click: impl Fn(&mut Window, &mut App) + 'static,
   ) -> Self {
@@ -244,11 +238,11 @@ struct NotificationItem {
   started_at: Option<Instant>,
   hovered: bool,
   /// Set when the notification is closing: the card stays mounted while its
-  /// exit animation plays and is purged once the animation completes.
+  /// exit animation plays and is purged once it completes.
   closing: bool,
-  /// Last measured card height, recorded during prepaint while the card is
-  /// not closing. Drives the height collapse that lets the remaining cards
-  /// slide into the freed slot instead of jumping.
+  /// Last measured card height, recorded during prepaint while the card is not
+  /// closing. Drives the height collapse that lets the remaining cards slide
+  /// into the freed slot.
   measured_height: Pixels,
 }
 
@@ -318,18 +312,16 @@ impl NotificationState {
 
   /// Drive all autohide timers from a single shared tick loop.
   ///
-  /// One windowed tick advances every running notification and closes the
-  /// expired ones, so the whole queue pays for one timer regardless of its
-  /// size. Hover pause/resume only flips per-item state and re-arms this
-  /// loop, which is a no-op while it is already ticking.
+  /// One tick advances every running notification and closes the expired
+  /// ones, so the queue pays for one timer regardless of its size. Re-arming
+  /// while the loop is already ticking is a no-op.
   fn start_advancing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.is_advancing {
       return;
     }
     self.is_advancing = true;
-    // Detached rather than kept as a `Task`: the loop ends itself once no
-    // item needs animating, and holding a handle would keep the state entity
-    // alive only to drop it from inside its own future.
+    // Detached rather than kept as a `Task`: the loop ends itself once no item
+    // needs advancing.
     cx.spawn_in(window, async move |state, cx| {
       loop {
         cx.background_executor()
@@ -350,10 +342,8 @@ impl NotificationState {
   /// Advance every autohide item by one tick of the shared loop.
   ///
   /// Returns `true` while at least one notification still needs the loop:
-  /// active (autohide, not hovered) items keep it alive; paused or sticky
-  /// ones do not. `cx.notify()` fires only when something visible can
-  /// change — an item was removed, or a running progress bar moved — so
-  /// parked notifications cost no re-renders.
+  /// active (autohide, not hovered) items keep it alive; paused or sticky ones
+  /// do not. `cx.notify()` fires only when something visible can change.
   fn advance(&mut self, cx: &mut Context<Self>) -> bool {
     let now = Instant::now();
 
@@ -441,10 +431,9 @@ impl NotificationState {
 
   /// Start closing a notification.
   ///
-  /// The item is kept in the queue with `closing` set so the card can play
-  /// its exit animation (fade, slide, and height collapse); the card purges
-  /// itself from the queue once the animation completes. Callers must notify
-  /// to trigger the render that starts the exit.
+  /// The item stays in the queue with `closing` set so the card can play its
+  /// exit animation; the card purges itself once the animation completes.
+  /// Callers must notify to trigger the render that starts the exit.
   pub fn close(&mut self, id: usize) {
     if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
       item.closing = true;
@@ -509,14 +498,11 @@ impl_styled!(NotificationCenter);
 
 impl RenderOnce for NotificationCenter {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    // Bridge `NotificationState` notifications to the view that is rendering
-    // this center: without it, pushes, autohide closes and progress ticks
-    // would only repaint when the parent view happens to re-render for other
-    // reasons. This mirrors the wiring gpui does inside `use_keyed_state` —
-    // the observer is registered exactly once per element-state lifetime
-    // (keyed by the state entity id), detached, and forwards each state
-    // notification to the current view, which keeps the refresh chain
-    // explicit instead of coincidental.
+    // Bridge `NotificationState` notifications to the view rendering this
+    // center, so pushes, autohide closes and progress ticks repaint it. The
+    // observer is registered once per element-state lifetime (keyed by the
+    // state entity id) and forwards each state notification to the current
+    // view.
     let current_view = window.current_view();
     let observed_state = self.state.clone();
     window.use_keyed_state::<()>(
@@ -653,10 +639,9 @@ impl RenderOnce for NotificationCard {
     let progress_ratio = self.state.read(cx).progress_ratio(self.id);
 
     // Enter fades and slides in from the anchored edge; close runs the same
-    // presence in reverse (fade + slide back out) while the wrapper below
-    // collapses the card's slot to zero height, so the remaining cards slide
-    // into place instead of jumping. When the exit completes the card purges
-    // itself from the queue.
+    // presence in reverse while the wrapper below collapses the card's slot to
+    // zero height. When the exit completes the card purges itself from the
+    // queue.
     let transition = if self.closing {
       Transition::new(duration::NOTIFICATION_EXIT).easing(Easing::EaseIn)
     } else {
@@ -668,8 +653,7 @@ impl RenderOnce for NotificationCard {
 
     if self.closing && !sample.should_render() {
       // Exit finished: drop the item from the queue and notify, so the next
-      // frame rebuilds without this card's (empty) placeholder and its flex
-      // gap does not linger.
+      // frame rebuilds without this card's placeholder.
       self.state.update(cx, |state, cx| {
         state.items.retain(|item| item.id != self.id);
         cx.notify();
@@ -705,6 +689,8 @@ impl RenderOnce for NotificationCard {
           .child(
             Button::new(("notification-close", self.id as u64))
               .flat()
+              // Flat states are translucent layers, so the highlight
+              // composites onto the card's own surface.
               .icon(Icon::new(IconName::Dismiss))
               .on_click({
                 let state = self.state.clone();
@@ -808,8 +794,7 @@ impl RenderOnce for NotificationCard {
       })
       .when(self.closing, |this| {
         // Reclaim the flex gap around this slot in step with the height
-        // collapse, so removing the card at the end of the exit leaves the
-        // remaining cards exactly where the animation put them.
+        // collapse, so the remaining cards stay where the animation put them.
         let collapse = -gap * (1.0 - presence);
         this
           .h(self.measured_height * presence)
@@ -829,13 +814,41 @@ impl RenderOnce for NotificationCard {
   }
 }
 
-// `NotificationState` is a plain state entity and is never mounted in a
-// window's view tree: the UI refreshes through the observer bridged by
-// `NotificationCenter::render`. This empty `Render` impl is kept only so the
-// entity stays renderable for callers that hold it as a view handle; it plays
-// no part in the refresh chain.
+// `NotificationState` is never mounted in a window's view tree: the UI
+// refreshes through the observer bridged by `NotificationCenter::render`. This
+// empty `Render` impl exists only so callers can hold the entity as a view
+// handle.
 impl Render for NotificationState {
   fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
     div()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::{Button, ButtonVariants as _};
+
+  /// The close button's highlight is translucent, so it composites onto the
+  /// popover surface and the tinted header alike.
+  #[test]
+  fn the_close_button_composites_onto_whatever_is_behind_it() {
+    let theme = crate::Theme::default();
+    let (_, hover_bg, _) = Button::new("close").label("x").flat().colors_for(&theme);
+
+    assert!(
+      hover_bg.a > 0.0 && hover_bg.a < 1.0,
+      "the close button hovers with a layer, not a solid fill"
+    );
+
+    // Over a saturated header the layer keeps the header's hue: the composite
+    // stays close to the primary's chroma instead of greying it out.
+    let header = theme.primary;
+    let composited = header.blend(hover_bg);
+    let before = crate::hct_of_hsla(header).chroma();
+    let after = crate::hct_of_hsla(composited).chroma();
+    assert!(
+      after > before * 0.8,
+      "the layer keeps the accent's chroma ({after:.1} vs {before:.1})"
+    );
   }
 }

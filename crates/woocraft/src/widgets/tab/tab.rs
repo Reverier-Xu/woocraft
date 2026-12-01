@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Disableable, Icon, IconName, Sizable, Size, Tooltip,
-  WidgetGroup, h_flex, opacity,
+  WidgetGroup, h_flex,
 };
 
 type TabClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -132,8 +132,8 @@ impl Tab {
     self
   }
 
-  /// Set whether to only show icon (without label), default is false.
-  /// When true, the label will be shown as a tooltip.
+  /// Set whether to only show the icon (without label), default is false.
+  /// When true, the label is shown as a tooltip.
   pub fn icon_only(mut self, icon_only: bool) -> Self {
     self.icon_only = icon_only;
     self
@@ -188,22 +188,19 @@ impl RenderOnce for Tab {
 
     let tooltip_label = self.label.clone();
     let hover_group = SharedString::from(format!("tab-hover-{}", self.ix));
-    // Selection lights up the whole tab unit (label and close button
-    // together); hover is left to each button's own action.
-    let selected_bg = cx.theme().foreground.opacity(opacity::overlay::ACTIVE);
-    let selected_fg = cx.theme().primary;
-
-    // The button itself stays unselected: the selection background is painted
-    // by the tab base so it spans the whole group instead of stacking on top
-    // of the button.
+    let states = cx.theme().state;
+    // Neither inner button paints a background: the tab base owns every state,
+    // so the label and the close affordance highlight and select together as
+    // one unit.
     let mut button = Button::new(button_id)
       .with_size(self.size)
       .flat()
+      .bare()
       .disabled(self.disabled)
       .tab_stop(false)
-      // Button's inner content row is `justify_center`; `expanded` switches
-      // it to fill-and-left-align so the tab content reads left-aligned.
-      // Icon-only (vertical) tabs keep their centered square look.
+      // Button's inner content row is `justify_center`; `expanded` switches it
+      // to fill-and-left-align. Icon-only (vertical) tabs keep their centered
+      // square look.
       .when(!self.icon_only, |this| this.expand(true));
 
     if let Some(on_click) = self.on_click {
@@ -216,9 +213,7 @@ impl RenderOnce for Tab {
       && let Some(label) = self.label
     {
       // The label wraps in a flexible truncating box so it ellipsizes inside
-      // the fixed tab width when the bar gets crowded. The box fills the row
-      // (the icon keeps its slot at the start) and left-aligns the text, so
-      // tab content is left-aligned rather than centered.
+      // the fixed tab width when the bar gets crowded.
       button = button.child(div().min_w_0().flex_1().truncate().child(label));
     }
     if let Some(prefix) = self.prefix {
@@ -243,6 +238,7 @@ impl RenderOnce for Tab {
       let mut close_btn = Button::new(close_button_id)
         .with_size(self.size)
         .flat()
+        .bare()
         .icon(Icon::new(IconName::Dismiss))
         .tab_stop(false)
         .disabled(self.disabled);
@@ -266,11 +262,9 @@ impl RenderOnce for Tab {
       div()
     };
 
-    // The close button is a sibling of the tab button (grouped into one flat
-    // unit), not a child of it: nesting a smaller button inside the tab would
-    // stretch the tab's content box and blow past `2em`, inflating the tab
-    // bar. As siblings both stay full-size `2em` and the bar closes on its
-    // container height.
+    // The close button is a sibling of the tab button, not a child: nesting a
+    // smaller button inside the tab would stretch the tab's content box past
+    // `2em` and inflate the tab bar. As siblings both stay full-size `2em`.
     let group = WidgetGroup::new(("tab-group", self.ix))
       .flat()
       .w_full()
@@ -286,8 +280,21 @@ impl RenderOnce for Tab {
       .when(!self.icon_only, |this| this.w(TAB_WIDTH).flex_shrink_0())
       .rounded(self.size.component_radius())
       .group(hover_group.clone())
+      // The base paints every state, so the label and the close button light up
+      // together.
       .when(self.selected, |this| {
-        this.bg(selected_bg).text_color(selected_fg)
+        this
+          .bg(states.selected)
+          .text_color(states.selected_foreground)
+      })
+      .when(!self.selected && !self.disabled, |this| {
+        this
+          .hover(move |this| this.bg(states.hover))
+          .active(move |this| this.bg(states.active))
+      })
+      .when(self.selected && !self.disabled, |this| {
+        // Pointing at an already-selected tab brightens it.
+        this.hover(move |this| this.bg(states.selected_hover))
       })
       .child(group)
       .on_mouse_down(MouseButton::Left, |_, _, cx| {

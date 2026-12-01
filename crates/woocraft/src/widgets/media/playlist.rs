@@ -13,17 +13,17 @@ use crate::{
 };
 
 /// Width of the reserved leading marker slot of each row, in ems of the
-/// playlist's size tier: the footprint of one tier-sized icon, matching the
-/// check slot `ListItem` reserves so row text never shifts on playback
-/// changes.
+/// playlist's size tier: one tier-sized icon, the same slot `ListItem` reserves
+/// for its check icon. Reserving it keeps the row text in place as the
+/// now-playing marker appears and disappears.
 const NOW_PLAYING_MARKER_EM: f32 = 1.25;
 
 /// The player's playlist, read live from [`Player::playlist`].
 ///
 /// A standalone control: render it on its own, or in a
 /// [`PlayerView`](super::PlayerView) through
-/// [`PlayerView::controls`](super::PlayerView::controls); the view never
-/// renders it on its own. Rows use the shared list-row metrics and
+/// [`PlayerView::controls`](super::PlayerView::controls); the view does not
+/// render it on its own. Rows use the shared list-row metrics and the
 /// hover/selected treatment; clicking a row jumps the player to it
 /// (`set_playlist_position`).
 ///
@@ -79,16 +79,16 @@ impl RenderOnce for PlayerPlaylist {
 
 /// One playlist row: `list_size` metrics, the hover/selected treatment shared
 /// with `ListItem` and table rows, and a reserved leading slot for the
-/// now-playing marker so the label never shifts.
+/// now-playing marker.
 fn playlist_row(
   entry: &PlaylistEntry, player: &Entity<Player>, player_id: u64, size: Size, theme: &Theme,
 ) -> Stateful<Div> {
-  // Same player-scoped row key packing `List` uses, so two playlists in one
+  // Player-scoped row key, the packing `List` uses, so two playlists in one
   // window never share element ids.
   let row_id = (player_id << 32) | (entry.index as u64 & 0xFFFF_FFFF);
   let index = entry.index;
   // The title leads when mpv resolved one; the filename then reads as
-  // secondary information — muted colour at the row's own tier.
+  // secondary information, muted.
   let label: SharedString = entry
     .title
     .clone()
@@ -128,7 +128,9 @@ fn playlist_row(
           this.child(
             Icon::new(IconName::Play)
               .with_size(size)
-              .text_color(theme.primary),
+              // The row is already marked by the icon's presence, so the
+              // colour takes the selected foreground rather than the brand fill.
+              .text_color(theme.state.selected_foreground),
           )
         }),
     )

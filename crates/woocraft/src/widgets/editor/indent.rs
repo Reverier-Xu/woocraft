@@ -271,8 +271,10 @@ impl ViewportElement {
       last_indents = current_indents;
     }
 
-    builder.translate(bounds.origin);
-    active_builder.translate(bounds.origin);
+    // Indent guides are anchored to the text, so they follow the horizontal
+    // scroll offset in no-wrap mode.
+    builder.translate(bounds.origin + point(-last_layout.scroll_x, px(0.)));
+    active_builder.translate(bounds.origin + point(-last_layout.scroll_x, px(0.)));
     (builder.build().ok(), active_builder.build().ok())
   }
 }
@@ -454,7 +456,6 @@ impl InputState {
       let start_offset = self.selected_range.start;
       let offset = self.start_of_line_of_selection(window, cx);
       let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-      // FIXME: To improve performance
       if self
         .text
         .slice(offset..self.text.len())

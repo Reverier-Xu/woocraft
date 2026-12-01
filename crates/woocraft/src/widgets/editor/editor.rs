@@ -96,7 +96,6 @@ impl Editor {
     self
   }
 
-  /// Set to disable the editor.
   /// Set the tab index for the editor, default is 0.
   pub fn tab_index(mut self, index: isize) -> Self {
     self.tab_index = index;
@@ -155,7 +154,7 @@ impl RenderOnce for Editor {
     let gap_x = self.size.component_gap();
 
     let bg = if state.disabled {
-      cx.theme().background.opacity(0.6)
+      crate::disabled_surface(cx.theme())
     } else if state.mode.is_code_editor() {
       cx.theme().editor_background
     } else {
@@ -225,6 +224,7 @@ impl RenderOnce for Editor {
       .on_action(window.listener_for(&self.state, InputState::show_character_palette))
       .on_action(window.listener_for(&self.state, InputState::copy))
       .on_action(window.listener_for(&self.state, InputState::on_action_search))
+      .on_action(window.listener_for(&self.state, InputState::on_action_toggle_soft_wrap))
       .on_key_down(window.listener_for(&self.state, InputState::on_key_down))
       .on_mouse_down(
         MouseButton::Left,

@@ -1,14 +1,13 @@
 //! Attaching a [`PopupMenu`] to an element.
 //!
 //! One entry point for both menu flavours — an anchored dropdown and a
-//! right-click context menu — over one menu widget. There is deliberately no
-//! separate "dropdown" type: where the menu opens is a knob on the returned
-//! [`MenuPopover`], not a second verb.
+//! right-click context menu — over one menu widget. Where the menu opens is a
+//! knob on the returned [`MenuPopover`], not a second verb.
 //!
 //! The menu is an overlay *inside* the wrapped element rather than a box around
-//! it: wrapping would put a second layout box between a panel and its content,
-//! and any content sized as a percentage of its parent (`h_full`, `size_full`)
-//! then has no definite height to resolve against and collapses.
+//! it: a wrapper would put a second layout box between a panel and its content,
+//! and content sized as a percentage of its parent (`h_full`, `size_full`) then
+//! has no definite height to resolve against and collapses.
 
 use std::{cell::RefCell, panic::Location, rc::Rc};
 
@@ -20,14 +19,17 @@ use gpui::{
 };
 
 use super::popup_menu::PopupMenu;
-use crate::{ActiveTheme as _, Button, CardStyle as _, Popover, StyleSized as _, Theme, v_flex};
+use crate::{
+  ActiveTheme as _, Button, CardStyle as _, Popover, Selectable as _, StyleSized as _, Theme,
+  v_flex,
+};
 
 pub(crate) type MenuBuilderFn =
   dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
 /// Attaches a menu to an element.
 ///
-/// One verb. Where the menu opens is a knob on the returned [`MenuPopover`]:
+/// Where the menu opens is a knob on the returned [`MenuPopover`]:
 /// `.anchor(..)` picks the side and `.at_pointer()` turns it into a right-click
 /// menu at the cursor. Elements with their own identity key the menu by it (see
 /// the inherent `Button::menu`); everything else keys it by the call site.
@@ -55,6 +57,9 @@ pub struct MenuPopover<T: ParentElement + Styled + IntoElement + 'static> {
   /// The element's style lives here while the trigger is taken; kept so
   /// `Styled` stays usable after construction.
   style: gpui::StyleRefinement,
+  /// Applied to the trigger every frame with the menu's open state, so a
+  /// trigger can show that its menu is the one on screen.
+  on_open: Option<Rc<dyn Fn(T, bool) -> T>>,
 }
 
 impl<T: ParentElement + Styled + IntoElement + 'static> MenuPopover<T> {
@@ -70,7 +75,14 @@ impl<T: ParentElement + Styled + IntoElement + 'static> MenuPopover<T> {
       trigger: Some(trigger),
       builder: Rc::new(builder),
       style: gpui::StyleRefinement::default(),
+      on_open: None,
     }
+  }
+
+  /// Applies `f` to the trigger each frame, told whether the menu is open.
+  fn on_open(mut self, f: impl Fn(T, bool) -> T + 'static) -> Self {
+    self.on_open = Some(Rc::new(f));
+    self
   }
 
   /// Opens the menu on the given side of the trigger instead of below it.
@@ -209,12 +221,16 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
           );
         }
 
-        let mut element = this
+        let trigger = this
           .trigger
           .take()
-          .expect("the trigger is only taken once per layout")
-          .children(overlay)
-          .into_any_element();
+          .expect("the trigger is only taken once per layout");
+        let is_open = open && has_items;
+        let trigger = match this.on_open.clone() {
+          Some(f) => f(trigger, is_open),
+          None => trigger,
+        };
+        let mut element = trigger.children(overlay).into_any_element();
 
         let layout_id = element.request_layout(window, cx);
 
@@ -361,10 +377,15 @@ fn menu_card(cx: &App, menu: Entity<PopupMenu>) -> AnyElement {
 
 impl Button {
   /// Builds the menu this button opens, keyed by the button's own id.
+  ///
+  /// While the menu is open the button keeps a selected state, so the trigger
+  /// reads as "this is the menu you are looking at" instead of snapping back to
+  /// its resting look the moment the pointer leaves it.
   pub fn menu(
     self, f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
   ) -> MenuPopover<Self> {
-    MenuPopover::new(self.element_id(), self, f)
+    let id = self.element_id();
+    MenuPopover::new(id, self, f).on_open(|button, open| button.selected(open))
   }
 }
 

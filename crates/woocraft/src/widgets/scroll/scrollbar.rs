@@ -16,12 +16,10 @@ use gpui::{
 
 use crate::{ActiveTheme, ScrollbarShow};
 
-// Motion note: the thumb fade-out deliberately stays on a wall-clock
-// (`Instant`) fade driven by `request_animation_frame`, not the motion system
+// Motion note: the thumb fade-out runs on a wall-clock (`Instant`) fade driven
+// by `request_animation_frame`, not on the motion system
 // (`crate::base::motion`). The fade is one branch of a hover / scroll-activity
-// / idle-timer state machine evaluated in paint; rewriting it as a keyed
-// target-value transition would require restructuring that state machine for
-// no visual change.
+// / idle-timer state machine evaluated in paint.
 
 const WIDTH: Rems = rems(1.);
 const MIN_THUMB_SIZE: f32 = 48.;
@@ -261,16 +259,15 @@ impl ScrollbarAxis {
 
 /// A themed scrollbar drawn on top of an existing scroll region.
 ///
-/// This is the drawing half of the scroll story; [`Scroll`](crate::Scroll) is
-/// the container half and uses this element internally. Reach for `Scrollbar`
-/// directly when something else produces the region — a virtual list, a table
-/// with a fixed header, a viewport that paints its own content — so it still
-/// gets the same thumb, hover and drag behaviour.
+/// [`Scroll`](crate::Scroll) is the container half and uses this element
+/// internally. Reach for `Scrollbar` directly when something else produces the
+/// region — a virtual list, a table with a fixed header, a viewport that paints
+/// its own content — so it still gets the same thumb, hover and drag behaviour.
 ///
 /// The element positions itself: it fills the padding box of the nearest
-/// positioned ancestor, so it is added as a **sibling** of the scroll
-/// container inside a `relative` box. It must not be nested inside the scroll
-/// container itself, where GPUI would offset it by the scroll offset (see
+/// positioned ancestor, so it is added as a **sibling** of the scroll container
+/// inside a `relative` box. It must not be nested inside the scroll container
+/// itself, where GPUI would offset it by the scroll offset (see
 /// [`Scroll`](crate::Scroll), which encapsulates that structure).
 ///
 /// ```rust,ignore
@@ -382,8 +379,10 @@ impl Scrollbar {
       _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
     };
 
+    // The resting thumb is the shared hover token, so a scrollbar reads at the
+    // same weight as a hovered row in both modes.
     (
-      cx.theme().scrollbar_thumb,
+      cx.theme().state.hover,
       cx.theme().scrollbar,
       gpui::transparent_black(),
       width,
@@ -574,7 +573,7 @@ impl Element for Scrollbar {
                 Self::style_for_hovered_bar(cx)
               };
             } else if elapsed < FADE_OUT_DELAY {
-              idle_state.0 = cx.theme().scrollbar_thumb;
+              idle_state.0 = cx.theme().state.hover;
 
               if !state.get().idle_timer_scheduled {
                 let state = state.clone();
@@ -591,7 +590,7 @@ impl Element for Scrollbar {
               }
             } else if elapsed < FADE_OUT_DURATION {
               let opacity = 1.0 - (elapsed - FADE_OUT_DELAY).powi(10);
-              idle_state.0 = cx.theme().scrollbar_thumb.opacity(opacity);
+              idle_state.0 = cx.theme().state.hover.opacity(opacity);
               window.request_animation_frame();
             }
           }
@@ -683,9 +682,9 @@ impl Element for Scrollbar {
 
     /// Copy of the per-axis geometry needed by the mouse event handlers.
     ///
-    /// A tiny `Copy` snapshot avoids building and deep-copying the full
-    /// `AxisPrepaintState` into every closure on each frame; the shared
-    /// `Rc<[AxisEventData]>` is cloned per closure by reference count only.
+    /// A tiny `Copy` snapshot avoids deep-copying the full `AxisPrepaintState`
+    /// into every closure; the shared `Rc<[AxisEventData]>` is cloned per
+    /// closure by reference count only.
     #[derive(Clone, Copy)]
     struct AxisEventData {
       axis: Axis,

@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Button, ButtonVariant, ButtonVariants as _, Disableable, Icon, IconLabel, Input,
-  Label, Selectable, Sizable, Size, StyleSized as _, StyledExt, h_flex,
+  Label, Selectable, Sizable, Size, StyleSized as _, StyledExt, h_flex, opacity,
 };
 
 type WidgetGroupClickHandler = Box<dyn Fn(&Vec<usize>, &mut Window, &mut App) + 'static>;
@@ -143,10 +143,9 @@ impl WidgetGroup {
 
   /// Attach a click handler that receives the selected child indices.
   ///
-  /// Note: when set, this **replaces** the individual `on_click` handlers of
-  /// child `Button`s (gpui builder semantics replace the previous handler),
-  /// so a grouped button's own handler is not invoked; the group handler
-  /// receives the selection instead.
+  /// When set, this **replaces** the individual `on_click` handlers of child
+  /// `Button`s, so a grouped button's own handler is not invoked; the group
+  /// handler receives the selection instead.
   pub fn on_click(
     mut self, handler: impl Fn(&Vec<usize>, &mut Window, &mut App) + 'static,
   ) -> Self {
@@ -200,8 +199,13 @@ impl WidgetGroup {
     }
   }
 
+  /// The divider between two children is the border they would have drawn.
+  ///
+  /// Both neighbours have their facing borders stripped, so the group owes the
+  /// seam exactly one 1px line: an active neighbour's accent, else the group's
+  /// resting border, else nothing for a variant with no border (flat, link).
   fn divider_color(
-    left_active: Option<Hsla>, right_active: Option<Hsla>, disabled: bool, cx: &App,
+    left_active: Option<Hsla>, right_active: Option<Hsla>, bordered: bool, disabled: bool, cx: &App,
   ) -> Hsla {
     if let Some(color) = right_active {
       return color;
@@ -211,9 +215,13 @@ impl WidgetGroup {
       return color;
     }
 
+    if !bordered {
+      return Hsla::transparent_black();
+    }
+
     let mut base = cx.theme().input;
     if disabled {
-      base.a *= 0.6;
+      base = base.opacity(opacity::DISABLED);
     }
     base
   }
@@ -293,10 +301,9 @@ impl WidgetGroup {
     }
   }
 
-  /// Hides the facing borders of adjacent children so two neighbors never
-  /// stack two borders; the group inserts a real 1px divider in between.
-  /// The outermost children keep their outer borders, which form the group's
-  /// frame.
+  /// Hides the facing borders of adjacent children so two neighbors never stack
+  /// two borders; the group inserts a real 1px divider in between. The
+  /// outermost children keep their outer borders, which form the group's frame.
   fn strip_facing_borders<T: Styled + FluentBuilder>(
     this: T, hide_leading: bool, hide_trailing: bool, layout: Axis,
   ) -> T {
@@ -347,12 +354,12 @@ impl RenderOnce for WidgetGroup {
 
     let children_len = self.children.len();
     let effective_size = self.size.unwrap_or_default();
-    // Flat/Link groups carry no borders, so they get no dividers either — the
-    // children are meant to read as one borderless unit (e.g. a dock tab and
-    // its close button).
-    let show_dividers = !matches!(effective_variant, ButtonVariant::Flat | ButtonVariant::Link);
+    // Every variant gets a divider slot, so a borderless group and a bordered
+    // one lay out to the same widths. A flat or link variant draws a
+    // transparent border, so its seam is transparent too.
+    let show_dividers = true;
+    let bordered = !matches!(effective_variant, ButtonVariant::Flat | ButtonVariant::Link);
 
-    // Active colors drive divider coloring between adjacent children.
     let active_colors: Vec<Option<Hsla>> = self
       .children
       .iter()
@@ -397,8 +404,13 @@ impl RenderOnce for WidgetGroup {
             let mut elements = Vec::with_capacity(2);
 
             if ix > 0 && show_dividers {
-              let color =
-                Self::divider_color(active_colors[ix - 1], active_colors[ix], self.disabled, cx);
+              let color = Self::divider_color(
+                active_colors[ix - 1],
+                active_colors[ix],
+                bordered,
+                self.disabled,
+                cx,
+              );
               elements.push(Self::divider(self.layout, color, effective_size));
             }
 
@@ -437,7 +449,7 @@ impl RenderOnce for WidgetGroup {
                   .component_h(effective_size)
                   .px(effective_size.component_px())
                   .bg(if self.disabled {
-                    cx.theme().background.opacity(0.6)
+                    crate::disabled_surface(cx.theme())
                   } else {
                     cx.theme().background
                   })
@@ -478,5 +490,47 @@ impl RenderOnce for WidgetGroup {
           })
         },
       )
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui::{App, Hsla, TestAppContext};
+
+  use super::WidgetGroup;
+
+  /// A flat group's seam is transparent, not absent.
+  ///
+  /// The children's facing borders are stripped, so the group owes the seam
+  /// exactly one 1px line; inserting nothing would make a flat group's children
+  /// a pixel narrower than a bordered group's.
+  #[gpui::test]
+  fn a_borderless_group_still_gets_a_transparent_seam(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+      let seam = WidgetGroup::divider_color(None, None, false, false, cx);
+      assert_eq!(seam, Hsla::transparent_black());
+    });
+  }
+
+  /// An active neighbour's accent wins over the resting border.
+  #[gpui::test]
+  fn an_active_neighbour_colours_the_seam(cx: &mut TestAppContext) {
+    let accent = Hsla {
+      h: 0.5,
+      s: 0.8,
+      l: 0.5,
+      a: 1.0,
+    };
+    cx.update(|cx: &mut App| {
+      assert_eq!(
+        WidgetGroup::divider_color(Some(accent), None, true, false, cx),
+        accent
+      );
+      // The right neighbour is checked first, so it wins when both are active.
+      assert_eq!(
+        WidgetGroup::divider_color(None, Some(accent), true, false, cx),
+        accent
+      );
+    });
   }
 }

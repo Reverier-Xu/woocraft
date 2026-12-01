@@ -55,7 +55,7 @@ pub struct Label {
   highlights_text: Option<HighlightsMatch>,
   cached_full_text: SharedString,
   // Render-time caches rebuilt by `refresh_caches` after every builder
-  // mutation, so `render` never re-derives them per frame.
+  // mutation, so `render` does not re-derive them.
   cached_full_text_lowercase: Option<SharedString>,
   cached_match_lowercase: Option<SharedString>,
   cached_masked_text: Option<SharedString>,
@@ -135,8 +135,8 @@ impl Label {
     if let Some(matched) = &self.highlights_text {
       let matched_str = matched.as_str();
       if !matched_str.is_empty() {
-        // Lowercase forms are cached at builder time (see `refresh_caches`);
-        // the fallbacks keep the lookup correct if the cache is missing.
+        // Lowercase forms come from the builder-time cache; the fallbacks cover
+        // a cache that was never filled.
         let search_lower = self
           .cached_match_lowercase
           .clone()
@@ -201,7 +201,9 @@ impl Label {
       highlights.push((
         range.clone(),
         HighlightStyle {
-          color: Some(cx.theme().primary),
+          // A matched run is emphasised text, so it takes the selected
+          // foreground rather than the brand fill.
+          color: Some(cx.theme().state.selected_foreground),
           ..Default::default()
         },
       ));
@@ -217,8 +219,8 @@ impl RenderOnce for Label {
   fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
     let highlights = self.measure_highlights(cx);
     let text = if self.masked {
-      // Masked form is cached at builder time; the fallback keeps masked
-      // rendering correct if the cache was not refreshed.
+      // Masked form comes from the builder-time cache; the fallback covers a
+      // cache that was never filled.
       self
         .cached_masked_text
         .unwrap_or_else(|| MASKED.repeat(self.cached_full_text.chars().count()).into())

@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnimationExt as _, AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _,
-  IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _,
-  StyleRefinement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder as _,
+  AnimationExt as _, AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+  ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+  Styled, Transformation, Window, div, percentage, prelude::FluentBuilder as _,
 };
 
 use crate::{
@@ -114,17 +114,16 @@ impl RenderOnce for IconLabel {
       self.icon
     };
 
+    // A selected label uses the selected foreground, the same step `ListItem`
+    // and `Tab` use. `primary` is a fill role and is not legible as text.
     let mut text_color = if self.selected {
-      theme.primary
+      theme.state.selected_foreground
     } else {
       theme.foreground
     };
 
     if self.disabled {
-      text_color = Hsla {
-        a: opacity::DISABLED,
-        ..text_color
-      };
+      text_color = text_color.opacity(opacity::DISABLED);
     }
 
     h_flex()

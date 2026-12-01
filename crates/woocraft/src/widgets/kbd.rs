@@ -1,23 +1,19 @@
 //! Visual representation of keyboard keys and keyboard shortcuts.
 //!
-//! Displays a keystroke or key combination in a bordered box, useful for
-//! documenting keyboard shortcuts in help text, tooltips, or instructions.
-//! Automatically formats modifier keys (Ctrl, Shift, Alt, Cmd) and special keys
-//! (Enter, Escape, etc.) with platform-specific symbols (e.g., ⌘ on macOS, Ctrl
-//! on Linux/Windows).
+//! Renders a keystroke in a bordered box, for help text, tooltips or
+//! instructions. Modifier and special keys use platform-specific symbols
+//! (⌘ on macOS, Ctrl on Linux/Windows).
 
 use gpui::{
   Action, AsKeystroke, FocusHandle, IntoElement, KeyBinding, KeyContext, Keystroke,
   ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div, relative,
 };
 
-use crate::{ActiveTheme, Size, StyledExt};
+use crate::{ActiveTheme, StyledExt};
 
 /// Platform-specific display symbols for special keys and modifier names,
-/// keyed by the lowercase gpui key name. The modifier pass in `format` looks
-/// up the same table ("ctrl"/"alt"/"shift", plus "cmd" for the platform
-/// modifier) so modifiers and standalone modifier keys always render
-/// identically.
+/// keyed by the lowercase gpui key name. `format` looks modifiers up in the
+/// same table, so a modifier and a standalone modifier key render identically.
 #[cfg(target_os = "macos")]
 const SPECIAL_KEY_SYMBOLS: &[(&str, &str)] = &[
   ("ctrl", "⌃"),
@@ -143,11 +139,9 @@ impl Kbd {
       .map(|key| Self::new(key.as_keystroke().clone()))
   }
 
-  /// Formats a keystroke for human-readable display.
-  ///
-  /// Combines modifiers (Ctrl, Shift, Alt, Cmd) with the key, using
-  /// platform-specific symbols (⌘ on macOS, Ctrl on others) and special
-  /// key names (Space, Enter, Esc, Backspace, etc.) formatted appropriately.
+  /// Formats a keystroke for human-readable display: the modifiers (Ctrl, Alt,
+  /// Shift, then the platform key) followed by the key name, joined by the
+  /// platform divider.
   pub fn format(key: &Keystroke) -> String {
     #[cfg(target_os = "macos")]
     const DIVIDER: &str = "";
@@ -180,29 +174,50 @@ impl Kbd {
 impl_styled!(Kbd);
 
 impl RenderOnce for Kbd {
-  fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
-    // The key is the whole box: no padding, so a shortcut never widens the row
-    // it sits in. The border is drawn as an overlay inside those bounds rather
-    // than as a box border, so it costs no layout space either.
+  fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+    // The badge paints a frame *around* the label without taking layout space:
+    // the outer box is exactly the text and the frame is an absolutely
+    // positioned sibling grown outwards by `pad`, so the hit box and baseline
+    // match the surrounding text.
+    //
+    // Follow the text size actually in effect rather than a fixed rem: a `Kbd`
+    // inside `.text_sm()` or a zoomed UI must match its neighbours.
+    let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+    let pad = font_size * 0.25;
+
     div()
       .relative()
-      .text_color(cx.theme().foreground)
+      .flex()
+      .flex_row()
+      .items_center()
+      .justify_center()
+      .text_size(font_size)
       .line_height(relative(1.))
-      .whitespace_normal()
+      .text_color(cx.theme().foreground)
+      .whitespace_nowrap()
       .flex_shrink_0()
-      .text_size(Size::Medium.text_size())
-      .inset_0()
-      .rounded_sm()
-      .border_1()
-      .border_color(cx.theme().border)
       .refine_style(&self.style)
-      .child(" ")
+      .child(
+        // The frame, expanded outwards by `pad` on every side. Negative insets
+        // resolve against the parent's padding box, so this does not affect the
+        // layout of the label or of the row the kbd sits in.
+        div()
+          .absolute()
+          .top(-pad)
+          .left(-pad)
+          .right(-pad)
+          .bottom(-pad)
+          .rounded_sm()
+          .border_1()
+          .border_color(cx.theme().border)
+          .bg(cx.theme().background),
+      )
       .child(
         div()
-          .text_size(Size::Medium.smaller().text_size())
+          .text_size(font_size)
+          .line_height(relative(1.))
           .child(Self::format(&self.stroke)),
       )
-      .child(" ")
       .into_any_element()
   }
 }

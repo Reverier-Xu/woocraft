@@ -1,26 +1,22 @@
-//! Color system for interactive component states.
+//! Color system for interactive component states: [`InteractionColors`] gives
+//! every interactive element the same set of states (hover, active, disabled),
+//! and [`ColorExt`] adds the blend and alpha operations used at the `Hsla`
+//! boundary.
 //!
-//! Provides InteractionColors for consistent styling of interactive elements
-//! across different states (hover, active, disabled). Includes ColorExt trait
-//! for color manipulation operations (blend, alpha).
-//!
-//! States step along the tone axis rather than through alpha wherever the
-//! surface under the control is known: a step of `t` is the same fraction of
-//! the same tone gap in both modes, while an alpha is a fraction of a composite
-//! that is linear in luminance. The one exception is a state that has to work
-//! over an *unknown* backdrop — a ghost button can be painted on the page, on a
-//! card or on a toolbar — so those stay washes; see
-//! [`crate::base::theme::opacity::overlay`].
+//! A filled style steps along the tone axis, because the surface under it is
+//! known. A flat style has no fill of its own, so its states are translucent
+//! layers that composite onto whatever it is placed on — the page, a card, a
+//! toolbar, a tinted notification header. See
+//! [`crate::base::theme::InteractionStates`].
 
 use gpui::Hsla;
 
-use crate::base::theme::{opacity, step, toward_surface};
+use crate::base::theme::{step, toward_surface};
 
 /// Color palette for interactive components across all states.
 ///
-/// Defines base, foreground, border, hover, and active colors for consistent
-/// interactive element styling. Supports solid, transparent, and outline color
-/// modes.
+/// Carries the base, foreground and border colours of a control plus the two
+/// layers it paints when hovered or pressed.
 #[derive(Debug, Clone, Copy)]
 pub struct InteractionColors {
   /// Base/background color for the component.
@@ -36,12 +32,12 @@ pub struct InteractionColors {
 }
 
 impl InteractionColors {
-  /// Creates interactive colors for a solid (filled) button style.
+  /// Creates interactive colors for a solid (filled) style.
   ///
-  /// `surface` is what the button sits on, so hover and press can step the fill
-  /// back toward it by a stated fraction of the gap. The fill keeps its hue and
-  /// chroma; only its distance from the surface changes, and the same fraction
-  /// means the same thing in a light and a dark theme.
+  /// `surface` is what the control sits on, so hover and press can step the
+  /// fill back toward it by a stated fraction of the gap. The fill keeps its
+  /// hue and chroma; only its distance from the surface changes, so the same
+  /// fraction means the same thing in a light and a dark theme.
   pub fn solid(surface: Hsla, color: Hsla, foreground: Hsla) -> Self {
     Self {
       base: color,
@@ -52,24 +48,17 @@ impl InteractionColors {
     }
   }
 
-  /// Creates interactive colors for a transparent (ghost) button style.
-  ///
-  /// Base is transparent, foreground is visible. Hover and press are washes of
-  /// the foreground, because a ghost button's backdrop is whatever it was
-  /// placed on and cannot be solved for in advance.
-  pub fn transparent(foreground: Hsla) -> Self {
+  /// A flat style: no fill of its own, only a foreground and the translucent
+  /// layers it paints on hover and press. The layers come from the theme
+  /// ([`state.hover`](crate::Theme::state)), so every flat surface shares one
+  /// weight and composites correctly wherever it is painted.
+  pub fn flat(foreground: Hsla, hover: Hsla, active: Hsla) -> Self {
     Self {
       base: Hsla::transparent_black(),
       foreground,
       border: Hsla::transparent_black(),
-      hover: Hsla {
-        a: opacity::overlay::HOVER,
-        ..foreground
-      },
-      active: Hsla {
-        a: opacity::overlay::ACTIVE,
-        ..foreground
-      },
+      hover,
+      active,
     }
   }
 
@@ -80,14 +69,13 @@ impl InteractionColors {
   }
 }
 
-/// Extension trait for color manipulation on Hsla colors.
-///
-/// Convenience color operations used at the Hsla boundary.
+/// Extension trait for color manipulation on Hsla colors at the Hsla boundary.
 pub trait ColorExt: Sized {
   /// Sets the alpha value (0.0 = transparent, 1.0 = opaque).
   fn opacity(self, alpha: f32) -> Self;
 
-  /// Blends this color with an overlay color using alpha compositing.
+  /// Blends `overlay` onto `self` with standard source-over alpha
+  /// compositing.
   fn blend(self, overlay: Self) -> Self;
 }
 

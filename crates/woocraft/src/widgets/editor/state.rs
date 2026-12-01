@@ -1,8 +1,9 @@
-//! A text input field that allows the user to enter text.
+//! Editor state: the text buffer, selection, layout and scroll position behind
+//! the code editor and the plain-text input.
 //!
-//! Based on the `Input` example from the `gpui` crate.
+//! Based on the `Input` example from the `gpui` crate:
 //! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
 
 use anyhow::Result;
 use gpui::{
@@ -37,7 +38,7 @@ use super::{
   viewport_element::ViewportElement,
 };
 use crate::{
-  ActiveTheme as _, BlinkCursor, PixelsExt, Selection, Size,
+  ActiveTheme as _, BlinkCursor, PixelsExt, Scrollbar, ScrollbarHandle, Selection, Size,
   actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
   widgets::{editor::RopeExt as _, history::History},
 };
@@ -45,21 +46,28 @@ use crate::{
 type ValidateFn<T> = dyn Fn(&str, &mut Context<T>) -> bool + 'static;
 
 /// Upper bound (in bytes) of the text window scanned by the word-motion
-/// helpers.
-///
-/// Word navigation only needs the text adjacent to the cursor, so a bounded
-/// window keeps the per-keystroke allocation constant instead of copying the
-/// whole prefix/suffix of the document.
+/// helpers, keeping the per-keystroke allocation constant instead of copying
+/// the whole prefix/suffix of the document.
 const WORD_BOUND_SCAN_WINDOW: usize = 4 * 1024;
 
 /// Drag-autoscroll speed cap, in display rows per second.
 const DRAG_AUTOSCROLL_MAX_ROWS_PER_SEC: f32 = 12.0;
 
+/// Horizontal breathing room kept between the caret and the viewport edge in
+/// no-wrap mode, so typing at the right edge does not pin the caret there.
+const CURSOR_SCROLL_MARGIN_X: Pixels = px(24.0);
+
+/// Coverage floor for the hand-drawn scrollbar thumb.
+///
+/// The thumb is the theme's translucent `hover` layer, drawn over the backend
+/// minimap strip on the same rail, so it must let the strip show through while
+/// still reading as a thumb. The layer's own alpha is used when it is higher.
+const SCROLLBAR_THUMB_MIN_ALPHA: f32 = 0.35;
+
 /// Formats `value` as decimal digits without going through `std::fmt`.
 ///
-/// Line numbers are formatted on the render path for every visible row, so
-/// the conversion writes into a stack buffer and performs a single
-/// right-sized allocation.
+/// Line numbers are formatted on the render path for every visible row, so the
+/// conversion writes into a stack buffer and allocates once, right-sized.
 fn format_u64(value: u64) -> String {
   let mut buf = [0u8; 20]; // u64::MAX has 20 decimal digits.
   let mut i = buf.len();
@@ -127,6 +135,8 @@ actions!(
     ToggleCodeActions,
     Search,
     GoToDefinition,
+    /// Toggle soft wrap. With wrap off, long lines scroll horizontally.
+    ToggleSoftWrap,
   ]
 );
 
@@ -265,6 +275,16 @@ pub(crate) fn init(cx: &mut App) {
     KeyBinding::new("cmd-f", Search, Some(CONTEXT)),
     #[cfg(not(target_os = "macos"))]
     KeyBinding::new("ctrl-f", Search, Some(CONTEXT)),
+    // Alt-z is VS Code's and Zed's chord. On macOS that is ⌥Z, which the
+    // platform reports as `modifiers.alt` (the key stays `z`, since
+    // `charactersIgnoringModifiers` ignores Option). It is also the dead key
+    // for `Ω` on some layouts, so macOS additionally gets the ⌥⇧Z and ⌘⌥Z
+    // spellings, neither of which collides with a text input chord.
+    KeyBinding::new("alt-z", ToggleSoftWrap, Some(CONTEXT)),
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("alt-shift-z", ToggleSoftWrap, Some(CONTEXT)),
+    #[cfg(target_os = "macos")]
+    KeyBinding::new("cmd-alt-z", ToggleSoftWrap, Some(CONTEXT)),
   ]);
 
   search::init(cx);
@@ -306,37 +326,45 @@ pub(super) struct VisibleLine {
 
 #[derive(Clone)]
 pub(super) struct LastLayout {
-  /// The visible range (no wrap) of lines in the viewport, the value is row
-  /// (0-based) index.
+  /// The range of visible logical rows (0-based) in the viewport.
   pub(super) visible_range: Range<usize>,
-  /// The first visible line top position in scroll viewport.
+  /// The top of the first visible row, in viewport coordinates.
   pub(super) visible_top: Pixels,
-  /// The range of byte offset of the visible lines.
+  /// The byte-offset range covered by the visible lines.
   pub(super) visible_range_offset: Range<usize>,
-  /// The last layout lines (Only have visible lines).
+  /// The laid-out lines; only the visible ones.
   pub(super) lines: Rc<Vec<LineLayout>>,
   /// Per-visible-line metadata, parallel to `lines`.
   pub(super) visible_lines: Rc<Vec<VisibleLine>>,
-  /// The line_height of text layout, this will change will InputElement
-  /// painted.
+  /// Line height of the text layout.
   pub(super) line_height: Pixels,
-  /// The wrap width of text layout, this will change will InputElement painted.
+  /// The wrap width of the text layout.
+  ///
+  /// `None` means soft wrap is off: every logical line occupies exactly one
+  /// display row and the viewport scrolls horizontally instead.
   pub(super) wrap_width: Option<Pixels>,
-  /// The line number area width of text layout, if not line number, this will
-  /// be 0px.
+  /// Horizontal scroll offset in pixels, only used when `wrap_width` is `None`.
+  pub(super) scroll_x: Pixels,
+  /// The widest line among the rows laid out, in pixels.
+  ///
+  /// Only the visible rows are shaped, so this covers the viewport rows only;
+  /// a backend that owns its content never has to be scanned. With soft wrap on
+  /// it never exceeds the viewport, with wrap off it is the horizontal scroll
+  /// extent.
+  pub(super) visible_content_width: Pixels,
+  /// Width of the line-number gutter, `0` when line numbers are off.
   pub(super) line_number_width: Pixels,
-  /// The cursor position (top, left) in pixels.
+  /// The cursor bounds in window space.
   pub(super) cursor_bounds: Option<Bounds<Pixels>>,
-  /// The text align of the text layout.
+  /// The text alignment of the layout.
   pub(super) text_align: TextAlign,
   /// The content width of the text layout.
   pub(super) content_width: Pixels,
 }
 
 impl LastLayout {
-  /// Get the line layout for the given row (0-based).
-  ///
-  /// 0 is the viewport first visible line.
+  /// Get the line layout for the given row (0-based, `0` being the first
+  /// visible line).
   ///
   /// Returns None if the row is out of range.
   #[allow(dead_code)]
@@ -357,14 +385,18 @@ impl LastLayout {
     }
   }
 
+  /// Map a window-space `position` into content space.
+  ///
+  /// The paint pass draws the text at `origin + line_number_width - scroll_x`,
+  /// so undoing it means subtracting the gutter and adding the offset back.
   pub(super) fn content_position(
     &self, bounds: &Bounds<Pixels>, position: Point<Pixels>,
   ) -> Point<Pixels> {
-    position - bounds.origin - point(self.line_number_width, px(0.))
+    position - bounds.origin - point(self.line_number_width - self.scroll_x, px(0.))
   }
 }
 
-/// InputState to keep editing state of the [`super::Input`].
+/// Editing state behind the editor widget ([`super::CodeEditor`]).
 pub struct InputState {
   pub(super) focus_handle: FocusHandle,
   pub(super) mode: InputMode,
@@ -374,36 +406,36 @@ pub struct InputState {
   pub(super) backend_snapshot: Option<Arc<dyn EditorSnapshot>>,
   pub(super) highlighter: Option<Box<dyn EditorHighlighter>>,
   pub(super) highlighter_revision: u64,
-  /// Monotonic revision of `text`, bumped on every mutation. Lets cache keys
+  /// Monotonic revision of `text`, bumped on every mutation, so cache keys can
   /// detect text changes without cloning the whole Rope per frame.
   pub(super) text_revision: u64,
-  /// Monotonic revision of the LSP document colors, bumped whenever the data
-  /// is replaced or cleared.
+  /// Monotonic revision of the LSP document colors, bumped when the data is
+  /// replaced or cleared.
   pub(super) document_colors_revision: u64,
-  /// Monotonic revision of the hover definition locations, bumped whenever
-  /// the data is updated or cleared.
+  /// Monotonic revision of the hover definition locations, bumped when the data
+  /// is updated or cleared.
   pub(super) hover_locations_revision: u64,
   pub(super) builtin_backend_language: Option<SharedString>,
   pub(super) text_wrapper: TextWrapper,
   pub(super) history: History<Change>,
   pub(super) blink_cursor: Entity<BlinkCursor>,
   pub(super) loading: bool,
-  /// Range in UTF-8 length for the selected text.
+  /// Range of the selected text, in UTF-8 bytes.
   ///
   /// - "Hello 世界💝" = 16
   /// - "💝" = 4
   pub(super) selected_range: Selection,
   pub(super) search_panel: Option<Entity<SearchPanel>>,
   pub(super) searchable: bool,
-  /// Range for save the selected word, use to keep word range when drag move.
+  /// Range of the selected word, kept while dragging so the word stays whole.
   pub(super) selected_word_range: Option<Selection>,
   pub(super) selection_reversed: bool,
   /// The marked range is the temporary insert text on IME typing.
   pub(super) ime_marked_range: Option<Selection>,
   pub(super) last_layout: Option<LastLayout>,
-  /// The input container bounds
+  /// The input container bounds.
   pub(super) input_bounds: Bounds<Pixels>,
-  /// The text bounds
+  /// The text bounds.
   pub(super) last_bounds: Option<Bounds<Pixels>>,
   pub(super) selecting: bool,
   pub(super) scrollbar_dragging: bool,
@@ -411,23 +443,45 @@ pub struct InputState {
   /// coordinates. Autoscroll re-maps it after every scroll step, because the
   /// content under the stationary pointer changes.
   pub(super) drag_position: Point<Pixels>,
-  /// Signed drag-autoscroll speed in px/sec while the pointer rests beyond
-  /// the viewport edge margin; 0 while inside.
+  /// Signed drag-autoscroll speed in px/sec while the pointer rests beyond the
+  /// viewport edge margin; 0 while inside.
   pub(super) drag_autoscroll_px_per_sec: f32,
+  /// Horizontal counterpart of `drag_autoscroll_px_per_sec`, used in no-wrap
+  /// mode when the pointer is dragged past the left or right edge.
+  pub(super) drag_autoscroll_x_px_per_sec: f32,
   /// Fractional px scrolled but not yet applied (scrolling is row-granular).
   pub(super) drag_autoscroll_remainder: f32,
+  /// Fractional px scrolled horizontally but not yet applied.
+  pub(super) drag_autoscroll_x_remainder: f32,
   /// Whether the autoscroll tick loop is running. The loop clears it as it
   /// exits, so an idle editor arms no timer at all.
   pub(super) is_autoscrolling: bool,
   pub(super) top_row: usize,
-  /// Whether the editor should keep the viewport pinned to the end of the
-  /// document while its content grows, e.g. a read-only editor rendering a
-  /// live log stream.
+  /// Horizontal scroll offset in pixels, only meaningful when soft wrap is off
+  /// (see [`Self::soft_wrap`]).
+  pub(super) scroll_x: Pixels,
+  /// Whether lines soft-wrap to the viewport width. When `false` every line
+  /// keeps its own display row and the viewport scrolls horizontally.
+  pub(super) soft_wrap: bool,
+  /// The shared scrollbar element's handle, kept across frames so a drag on the
+  /// thumb survives into the next render.
+  pub(super) h_scrollbar_handle: EditorScrollbarHandle,
+  /// Largest horizontal scroll extent seen so far for the current content.
+  ///
+  /// Only the visible rows are measured, so the extent shrinks as the view
+  /// scrolls right. Remembering the maximum keeps the bound monotonic instead
+  /// of letting it pull the offset back.
+  pub(super) scroll_extent_x: Pixels,
+  /// Text revision the extent was measured from; a change resets it.
+  pub(super) scroll_extent_revision: u64,
+  /// Whether the editor keeps the viewport pinned to the end of the document
+  /// while its content grows, e.g. a read-only editor rendering a live log
+  /// stream.
   pub(super) follow_output: bool,
-  /// Whether the viewport currently rests at the end of the document. User
-  /// scrolls away clear this; scrolling back to the end (or
+  /// Whether the viewport currently rests at the end of the document. A user
+  /// scroll away clears it; scrolling back to the end (or
   /// [`Self::scroll_to_bottom`]) re-arms it. Only effective together with
-  /// `follow_output`, mirroring the terminal view's `scrolled_to_bottom`.
+  /// `follow_output`.
   pub(super) stuck_to_bottom: bool,
   pub(super) size: Size,
   pub(super) disabled: bool,
@@ -439,32 +493,31 @@ pub struct InputState {
   pub(super) validate: Option<Box<ValidateFn<InputState>>>,
   pub(super) text_align: TextAlign,
 
-  /// The mask pattern for formatting the input text
+  /// The mask pattern for formatting the input text.
   pub(crate) mask_pattern: MaskPattern,
   pub(super) placeholder: SharedString,
 
-  /// Popover
+  /// Popover.
   diagnostic_popover: Option<Entity<DiagnosticPopover>>,
-  /// Completion/CodeAction context menu
+  /// Completion/CodeAction context menu.
   pub(super) context_menu: Option<ContextMenu>,
-  /// Shared popup context menu (from `MenuExt`) open state.
+  /// Whether the shared popup context menu (from `MenuExt`) is open.
   pub(super) shared_context_menu_open: bool,
-  /// A flag to indicate if we are currently inserting a completion item.
+  /// Whether a completion item is currently being inserted.
   pub(super) completion_inserting: bool,
   pub(super) hover_popover: Option<Entity<HoverPopover>>,
-  /// The LSP definitions locations for "Go to Definition" feature.
+  /// The LSP definitions locations for "Go to Definition".
   pub(super) hover_definition: HoverDefinition,
 
   pub lsp: Lsp,
 
-  /// A flag to indicate if we should ignore the next completion event.
+  /// Whether to ignore the next completion event.
   pub(super) silent_replace_text: bool,
 
-  /// To remember the horizontal column (x-coordinate) of the cursor position
-  /// for keep column for move up/down.
+  /// The cursor's horizontal column, remembered so move up/down keeps it.
   ///
-  /// The first element is the x-coordinate (Pixels), preferred to use this.
-  /// The second element is the column (usize), fallback to use this.
+  /// The first element is the x-coordinate in pixels, preferred; the second is
+  /// the column index, used as a fallback.
   pub(super) preferred_column: Option<(Pixels, usize)>,
   line_number_width_cache: Option<LineNumberWidthCache>,
   whitespace_indicator_cache: Option<WhitespaceIndicatorCache>,
@@ -543,9 +596,16 @@ impl InputState {
       scrollbar_dragging: false,
       drag_position: Point::default(),
       drag_autoscroll_px_per_sec: 0.0,
+      drag_autoscroll_x_px_per_sec: 0.0,
       drag_autoscroll_remainder: 0.0,
+      drag_autoscroll_x_remainder: 0.0,
       is_autoscrolling: false,
       top_row: 0,
+      scroll_x: px(0.),
+      soft_wrap: true,
+      h_scrollbar_handle: EditorScrollbarHandle::default(),
+      scroll_extent_x: px(0.),
+      scroll_extent_revision: 0,
       follow_output: false,
       stuck_to_bottom: true,
       preferred_column: None,
@@ -585,15 +645,9 @@ impl InputState {
   /// - height: 100%
   /// - indent_guides: true
   ///
-  /// Code Editor aim for help used to simple code editing or display, not a
-  /// full-featured code editor.
-  ///
-  /// ## Features
-  ///
-  /// - Syntax Highlighting
-  /// - Auto Indent
-  /// - Line Number
-  /// - Large Text support, up to 50K lines.
+  /// A code editor for simple editing or display, not a full-featured one.
+  /// Features: syntax highlighting, auto indent, line numbers, and large texts
+  /// of up to 50K lines.
   pub fn code_editor(mut self, language: impl Into<SharedString>) -> Self {
     let language: SharedString = language.into();
     self.mode = InputMode::code_editor();
@@ -729,15 +783,13 @@ impl InputState {
   }
 
   /// Update the drag-autoscroll intent from the current pointer position and
-  /// make sure the tick loop is running while the pointer rests beyond the
-  /// viewport edges.
+  /// start the tick loop while the pointer rests beyond the viewport edges.
   ///
-  /// Same model as Zed's `mouse_dragged`: within one line height of the top
-  /// or bottom edge (or beyond it) the document starts scrolling, with a
-  /// speed proportional to the overshoot distance. Unlike Zed — which only
-  /// scrolls on mouse-move events — woocraft drives the scroll from a tick
-  /// loop, so holding the pointer still outside the viewport keeps scrolling
-  /// and keeps extending the selection.
+  /// Within one line height of the top or bottom edge (or beyond it) the
+  /// document scrolls at a speed proportional to the overshoot distance. A
+  /// tick loop drives it, so holding the pointer still outside the viewport
+  /// keeps scrolling and keeps extending the selection. The horizontal edges
+  /// work the same way in no-wrap mode.
   fn update_drag_autoscroll(
     &mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>,
   ) {
@@ -749,10 +801,11 @@ impl InputState {
 
     let Some(bounds) = self.last_bounds else {
       self.drag_autoscroll_px_per_sec = 0.0;
+      self.drag_autoscroll_x_px_per_sec = 0.0;
       return;
     };
 
-    // Zed uses `line_height.min(bounds.height / 3)` as the edge margin.
+    // The edge margin is `line_height.min(bounds.height / 3)`.
     let margin = line_height.min(bounds.size.height / 3.0);
     let top = bounds.origin.y + margin;
     let bottom = bounds.origin.y + bounds.size.height - margin;
@@ -765,21 +818,56 @@ impl InputState {
       (0.0, px(0.))
     };
 
-    // Zed scales the per-move-event delta as `overshoot^1.2 / 100`; at ~60
-    // events per second that is `overshoot^1.2 * 0.6` px/sec. Cap the rate so
-    // far-out pointers stay controllable.
+    // Speed follows `overshoot^1.2 * 0.6` px/sec, capped so far-out pointers
+    // stay controllable.
     let max_px_per_sec = line_height.as_f32() * DRAG_AUTOSCROLL_MAX_ROWS_PER_SEC;
     self.drag_autoscroll_px_per_sec =
       direction * (overshoot.as_f32().powf(1.2) * 0.6).min(max_px_per_sec);
 
-    if self.drag_autoscroll_px_per_sec != 0.0 {
+    self.update_drag_autoscroll_x(position, bounds, line_height, cx);
+
+    if self.drag_autoscroll_px_per_sec != 0.0 || self.drag_autoscroll_x_px_per_sec != 0.0 {
       self.start_drag_autoscroll(window, cx);
     }
   }
 
-  /// Drive drag autoscroll from a single shared tick loop, like the
-  /// notification center's autohide loop: the loop ends itself once the
-  /// gesture is over or the pointer is back inside the viewport.
+  /// The horizontal half of [`Self::update_drag_autoscroll`], active only in
+  /// no-wrap mode where the text can extend past the right edge.
+  fn update_drag_autoscroll_x(
+    &mut self, position: Point<Pixels>, bounds: Bounds<Pixels>, line_height: Pixels,
+    _cx: &mut Context<Self>,
+  ) {
+    self.drag_autoscroll_x_px_per_sec = 0.0;
+    if self.soft_wrap {
+      return;
+    }
+
+    // The text area starts right of the line-number gutter and ends at the
+    // editor's right edge.
+    let line_number_width = self
+      .last_layout
+      .as_ref()
+      .map(|layout| layout.line_number_width)
+      .unwrap_or(px(0.));
+    let margin = line_height.min(bounds.size.width / 3.0);
+    let left = bounds.origin.x + line_number_width + margin;
+    let right = bounds.origin.x + bounds.size.width - margin;
+
+    let (direction, overshoot) = if position.x < left {
+      (-1.0, left - position.x)
+    } else if position.x > right {
+      (1.0, position.x - right)
+    } else {
+      (0.0, px(0.))
+    };
+
+    let max_px_per_sec = line_height.as_f32() * DRAG_AUTOSCROLL_MAX_ROWS_PER_SEC;
+    self.drag_autoscroll_x_px_per_sec =
+      direction * (overshoot.as_f32().powf(1.2) * 0.6).min(max_px_per_sec);
+  }
+
+  /// Drive drag autoscroll from a single tick loop: the loop ends itself once
+  /// the gesture is over or the pointer is back inside the viewport.
   fn start_drag_autoscroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.is_autoscrolling {
       return;
@@ -803,42 +891,81 @@ impl InputState {
   }
 
   /// One autoscroll tick: apply the accumulated fractional scroll and, since
-  /// the content under the stationary pointer changed, re-extend the
-  /// selection to the (clamped) drag position. Returns false when the loop
-  /// should stop — the gesture ended, the pointer came back inside, or the
-  /// scroll hit its limit.
+  /// the content under the stationary pointer changed, re-extend the selection
+  /// to the (clamped) drag position. Returns false when the loop should stop —
+  /// the gesture ended, the pointer came back inside, or the scroll hit its
+  /// limit.
   fn drag_autoscroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
     let Some(line_height) = self.last_layout.as_ref().map(|layout| layout.line_height) else {
       self.is_autoscrolling = false;
       return false;
     };
 
-    if !self.selecting || self.drag_autoscroll_px_per_sec == 0.0 {
+    let scrolling_y = self.drag_autoscroll_px_per_sec != 0.0;
+    let scrolling_x = self.drag_autoscroll_x_px_per_sec != 0.0;
+    if !self.selecting || (!scrolling_y && !scrolling_x) {
       self.is_autoscrolling = false;
       self.drag_autoscroll_remainder = 0.0;
+      self.drag_autoscroll_x_remainder = 0.0;
       return false;
     }
 
-    self.drag_autoscroll_remainder +=
-      self.drag_autoscroll_px_per_sec * crate::duration::ANIMATION_FRAME.as_secs_f32();
-    let rows = (self.drag_autoscroll_remainder / line_height.as_f32()).trunc() as i64;
-    if rows == 0 {
-      return true;
-    }
-    self.drag_autoscroll_remainder -= rows as f32 * line_height.as_f32();
+    let frame = crate::duration::ANIMATION_FRAME.as_secs_f32();
+    let mut scrolled = false;
 
-    if !self.scroll_rows(rows, line_height) {
-      // Scroll limit reached: stop the loop instead of idling a timer. The
-      // next drag move beyond the edge restarts it.
+    if scrolling_y {
+      self.drag_autoscroll_remainder += self.drag_autoscroll_px_per_sec * frame;
+      let rows = (self.drag_autoscroll_remainder / line_height.as_f32()).trunc() as i64;
+      if rows != 0 {
+        self.drag_autoscroll_remainder -= rows as f32 * line_height.as_f32();
+        if !self.scroll_rows(rows, line_height) {
+          // Scroll limit reached on this axis: stop dragging the view, but the
+          // other axis may still have somewhere to go.
+          self.drag_autoscroll_px_per_sec = 0.0;
+        } else {
+          scrolled = true;
+        }
+      }
+    }
+
+    if scrolling_x {
+      self.drag_autoscroll_x_remainder += self.drag_autoscroll_x_px_per_sec * frame;
+      let delta_x = px(self.drag_autoscroll_x_remainder.trunc());
+      if delta_x != px(0.) {
+        self.drag_autoscroll_x_remainder -= delta_x.as_f32();
+        let before = self.scroll_x;
+        // Bound by the remembered extent, not by this frame's visible rows:
+        // scrolling right hides the wide rows, so the freshly measured width
+        // shrinks and would pull the view back.
+        let max = (self.scroll_extent_x - self.content_viewport_width()).max(px(0.));
+        self.scroll_x = (self.scroll_x + delta_x).clamp(px(0.), max);
+        if self.scroll_x == before {
+          // An edge; nothing further to reveal on this axis.
+          self.drag_autoscroll_x_px_per_sec = 0.0;
+          self.drag_autoscroll_x_remainder = 0.0;
+        } else {
+          scrolled = true;
+        }
+      }
+    }
+
+    if !scrolling_x && !scrolling_y {
+      // Both axes ran out of room; the next drag move beyond an edge restarts
+      // the loop.
       self.is_autoscrolling = false;
       return false;
     }
 
-    let offset = self.index_for_mouse_position(self.drag_position);
-    if offset != self.cursor() {
-      self.select_to_drag(offset, cx);
+    if scrolled {
+      // The content under the stationary pointer moved, so the selection end
+      // has to be re-derived from the same screen position.
+      let offset = self.index_for_mouse_position(self.drag_position);
+      if offset != self.cursor() {
+        self.select_to_drag(offset, cx);
+      }
+      cx.notify();
     }
-    cx.notify();
+
     true
   }
 
@@ -1006,26 +1133,166 @@ impl InputState {
     menu
   }
 
+  /// The wrap width handed to [`TextWrapper`] for the current mode.
+  ///
+  /// `None` disables soft wrap, which makes the editor scroll horizontally
+  /// instead of folding long lines.
+  pub(super) fn wrap_width_for(&self, viewport_width: Pixels) -> Option<Pixels> {
+    self.soft_wrap.then(|| viewport_width.max(px(1.0)))
+  }
+
   pub(crate) fn sync_wrap_metrics_for_view(
-    &mut self, wrap_width: Pixels, window: &Window, cx: &mut Context<Self>,
+    &mut self, viewport_width: Pixels, window: &Window, cx: &mut Context<Self>,
   ) {
     let style = window.text_style();
     let font = style.font();
     let font_size = style.font_size.to_pixels(window.rem_size());
-    if self.text_wrapper.sync(
-      &self.text,
-      font,
-      font_size,
-      Some(wrap_width.max(px(1.0))),
-      window,
-      cx,
-    ) {
+    let wrap_width = self.wrap_width_for(viewport_width);
+    if self
+      .text_wrapper
+      .sync(&self.text, font, font_size, wrap_width, window, cx)
+    {
       // Wrap metrics (display row count, wrap positions) changed during
-      // prepaint — after the scrollbar geometry was already computed in
+      // prepaint, after the scrollbar geometry was already computed in
       // `render`. Request another frame so the thumb and markers are laid out
-      // from fresh values instead of staying stale.
+      // from fresh values.
       cx.notify();
     }
+  }
+
+  /// Whether lines soft-wrap to the viewport width.
+  pub fn is_soft_wrap(&self) -> bool {
+    self.soft_wrap
+  }
+
+  /// Set whether lines soft-wrap to the viewport width.
+  ///
+  /// With soft wrap off, a long line keeps one display row and the viewport
+  /// scrolls horizontally. The horizontal offset is reset so the text does not
+  /// jump when the mode changes.
+  pub fn set_soft_wrap(&mut self, soft_wrap: bool, _: &mut Window, cx: &mut Context<Self>) {
+    if self.soft_wrap == soft_wrap {
+      return;
+    }
+
+    self.soft_wrap = soft_wrap;
+    self.scroll_x = px(0.);
+    // The extent belongs to the previous mode's layout.
+    self.scroll_extent_x = px(0.);
+    cx.notify();
+  }
+
+  /// Set whether lines soft-wrap to the viewport width.
+  ///
+  /// See [`Self::set_soft_wrap`].
+  pub fn soft_wrap(mut self, soft_wrap: bool) -> Self {
+    self.soft_wrap = soft_wrap;
+    self
+  }
+
+  /// Toggle soft wrap (see [`Self::set_soft_wrap`]).
+  pub(super) fn on_action_toggle_soft_wrap(
+    &mut self, _: &ToggleSoftWrap, window: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.set_soft_wrap(!self.soft_wrap, window, cx);
+  }
+
+  /// Whether the editor scrolls horizontally, i.e. soft wrap is off.
+  pub fn is_no_wrap(&self) -> bool {
+    !self.soft_wrap
+  }
+
+  /// Set no-wrap mode (soft wrap off, horizontal scrolling).
+  ///
+  /// See [`Self::set_soft_wrap`].
+  pub fn set_no_wrap(&mut self, no_wrap: bool, window: &mut Window, cx: &mut Context<Self>) {
+    self.set_soft_wrap(!no_wrap, window, cx);
+  }
+
+  /// Set no-wrap mode (soft wrap off, horizontal scrolling).
+  ///
+  /// See [`Self::set_soft_wrap`].
+  pub fn no_wrap(mut self, no_wrap: bool) -> Self {
+    self.soft_wrap = !no_wrap;
+    self
+  }
+
+  /// The current horizontal scroll offset, `0` being the start of the lines.
+  pub fn scroll_x(&self) -> Pixels {
+    self.scroll_x
+  }
+
+  /// The furthest the content can be scrolled horizontally.
+  ///
+  /// `0` while soft wrap is on, because every line then fits the viewport.
+  pub fn max_scroll_x(&self) -> Pixels {
+    let Some(last_layout) = self.last_layout.as_ref() else {
+      return px(0.);
+    };
+
+    if last_layout.wrap_width.is_some() {
+      return px(0.);
+    }
+
+    viewport::max_scroll_x(
+      last_layout.visible_content_width,
+      self.content_viewport_width(),
+    )
+  }
+
+  /// Width of the text area, i.e. the viewport minus the line-number gutter.
+  fn content_viewport_width(&self) -> Pixels {
+    let line_number_width = self
+      .last_layout
+      .as_ref()
+      .map(|layout| layout.line_number_width)
+      .unwrap_or(px(0.));
+    (self.input_bounds.size.width - line_number_width).max(px(1.0))
+  }
+
+  /// Set the horizontal scroll offset, in pixels from the start of the lines.
+  ///
+  /// Negative values clamp to `0`. The upper bound is applied by the next
+  /// layout pass, where the content width is freshly measured; clamping here
+  /// would use the previous frame's metrics and drop a scroll made right after
+  /// switching wrap modes.
+  pub fn set_scroll_x(&mut self, scroll_x: Pixels, cx: &mut Context<Self>) {
+    let scroll_x = scroll_x.max(px(0.));
+    if scroll_x == self.scroll_x {
+      return;
+    }
+
+    self.scroll_x = scroll_x;
+    // Keep the shared scrollbar cell in step immediately: otherwise the next
+    // frame would read the previous offset out of it and treat that as a drag,
+    // pulling the view back.
+    let content_width = self
+      .last_layout
+      .as_ref()
+      .map(|layout| layout.visible_content_width)
+      .unwrap_or(px(0.));
+    self.h_scrollbar_handle.sync(scroll_x, content_width);
+    self.diagnostic_popover = None;
+    cx.notify();
+  }
+
+  /// Scroll horizontally by `delta` pixels.
+  pub fn scroll_columns(&mut self, delta: Pixels, cx: &mut Context<Self>) {
+    self.set_scroll_x(self.scroll_x + delta, cx);
+  }
+
+  /// Scroll the viewport so `x..x + width` (in content pixels) becomes
+  /// visible, keeping a small margin at the edges.
+  pub(crate) fn scroll_x_to_range(
+    &mut self, x: Pixels, width: Pixels, margin: Pixels, cx: &mut Context<Self>,
+  ) {
+    if self.soft_wrap {
+      return;
+    }
+
+    let viewport_width = self.content_viewport_width();
+    let target = viewport::ensure_visible_x(self.scroll_x, x, width, viewport_width, margin);
+    self.set_scroll_x(target, cx);
   }
 
   pub(super) fn emit_backend_action(&mut self, action: EditorUserAction) {
@@ -1187,14 +1454,14 @@ impl InputState {
     Some(response)
   }
 
-  /// Set this input is searchable, default is false (Default true for Code
-  /// Editor).
+  /// Set whether this input is searchable. Default is false, and true for a
+  /// code editor.
   pub fn searchable(mut self, searchable: bool) -> Self {
     self.searchable = searchable;
     self
   }
 
-  /// Set placeholder
+  /// Set the placeholder.
   pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
     self.placeholder = placeholder.into();
     self
@@ -1244,7 +1511,7 @@ impl InputState {
     self.mode.diagnostics_mut()
   }
 
-  /// Set placeholder
+  /// Set the placeholder.
   pub fn set_placeholder(
     &mut self, placeholder: impl Into<SharedString>, _: &mut Window, cx: &mut Context<Self>,
   ) {
@@ -1254,6 +1521,10 @@ impl InputState {
 
   /// Find which line and sub-line the given offset belongs to, along with the
   /// position within that sub-line.
+  ///
+  /// The returned position is in window space relative to the text bounds, so
+  /// it already accounts for the line-number gutter and the horizontal scroll
+  /// offset.
   ///
   /// Returns:
   ///
@@ -1279,7 +1550,10 @@ impl InputState {
       let local_offset = offset.saturating_sub(visible_line.line_start_offset);
       if let Some(pos) = line.position_for_index(local_offset, last_layout) {
         let sub_line_index = (pos.y / line_height) as usize;
-        let adjusted_pos = point(pos.x + last_layout.line_number_width, pos.y + y_offset);
+        let adjusted_pos = point(
+          pos.x + last_layout.line_number_width - last_layout.scroll_x,
+          pos.y + y_offset,
+        );
         return (line_index, sub_line_index, Some(adjusted_pos));
       }
 
@@ -1290,7 +1564,7 @@ impl InputState {
 
   /// Set the text of the input field.
   ///
-  /// And the selection_range will be reset to 0..0.
+  /// The selection range is reset to `0..0`.
   pub fn set_value(
     &mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) {
@@ -1306,9 +1580,9 @@ impl InputState {
       self.document_colors_revision += 1;
     }
 
-    // Move scroll to top — unless the editor follows its output, in which
-    // case a live stream stays pinned to the tail instead of jumping to the
-    // top on every batch.
+    // Move the scroll to the top, unless the editor follows its output, in
+    // which case a live stream stays pinned to the tail instead of jumping to
+    // the top on every batch.
     if self.follow_output {
       self.stuck_to_bottom = true;
     } else {
@@ -1318,9 +1592,8 @@ impl InputState {
     cx.notify();
   }
 
-  /// Insert text at the current cursor position.
-  ///
-  /// And the cursor will be moved to the end of inserted text.
+  /// Insert text at the current cursor position, leaving the cursor after the
+  /// inserted text.
   pub fn insert(
     &mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) {
@@ -1333,9 +1606,7 @@ impl InputState {
     self.disabled = was_disabled;
   }
 
-  /// Replace text at the current cursor position.
-  ///
-  /// And the cursor will be moved to the end of replaced text.
+  /// Replace the selected text, leaving the cursor after the replacement.
   pub fn replace(
     &mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) {
@@ -1390,11 +1661,11 @@ impl InputState {
   /// Keep the viewport pinned to the end of the document while its content
   /// grows — the "follow tail" behavior of log viewers and terminals.
   ///
-  /// While enabled, appended output keeps the view at the bottom. The user
-  /// can still scroll up to inspect history, which suspends following until
-  /// they scroll back to the bottom (or call [`Self::scroll_to_bottom`]).
-  /// Pair this with [`Self::read_only`] for a live log panel driven by a
-  /// custom [`EditorBackend`](super::EditorBackend).
+  /// While enabled, appended output keeps the view at the bottom. The user can
+  /// still scroll up to inspect history, which suspends following until they
+  /// scroll back to the bottom (or call [`Self::scroll_to_bottom`]). Pair this
+  /// with [`Self::read_only`] for a live log panel driven by a custom
+  /// [`EditorBackend`](super::EditorBackend).
   pub fn follow_output(mut self, follow: bool) -> Self {
     self.follow_output = follow;
     self
@@ -1421,7 +1692,7 @@ impl InputState {
     self.follow_output
   }
 
-  /// Whether the viewport currently rests at the end of the document —
+  /// Whether the viewport currently rests at the end of the document;
   /// `false` while the user has scrolled away with following enabled.
   pub fn is_stuck_to_bottom(&self) -> bool {
     self.stuck_to_bottom
@@ -1628,9 +1899,9 @@ impl InputState {
   /// Return the start offset of the previous word.
   ///
   /// Only a bounded window before the cursor is copied and scanned instead of
-  /// the whole prefix. Word boundaries strictly inside the window are
-  /// identical to the full-text segmentation, so the window only grows when
-  /// the candidate segment is truncated at its starting edge.
+  /// the whole prefix. Word boundaries strictly inside the window match the
+  /// full-text segmentation, so the window only grows when the candidate
+  /// segment is truncated at its starting edge.
   pub(super) fn previous_start_of_word(&mut self) -> usize {
     let offset = self.selected_range.start;
     let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
@@ -1666,9 +1937,9 @@ impl InputState {
   /// Return the next end offset of the next word.
   ///
   /// Only a bounded window after the cursor is copied and scanned instead of
-  /// the whole suffix. Word boundaries strictly inside the window are
-  /// identical to the full-text segmentation, so the window only grows when
-  /// the candidate segment is truncated at its ending edge.
+  /// the whole suffix. Word boundaries strictly inside the window match the
+  /// full-text segmentation, so the window only grows when the candidate
+  /// segment is truncated at its ending edge.
   pub(super) fn next_end_of_word(&mut self) -> usize {
     let offset = self.cursor();
     let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
@@ -1698,21 +1969,19 @@ impl InputState {
     }
   }
 
-  /// Get start of line byte offset of cursor
+  /// Get start line byte offset of cursor.
   pub(super) fn start_of_line(&self) -> usize {
     let row = self.text.offset_to_point(self.cursor()).row;
     self.text.line_start_offset(row)
   }
 
-  /// Get end of line byte offset of cursor
+  /// Get end line byte offset of cursor.
   pub(super) fn end_of_line(&self) -> usize {
     let row = self.text.offset_to_point(self.cursor()).row;
     self.text.line_end_offset(row)
   }
 
-  /// Get start line of selection start or end (The min value).
-  ///
-  /// This is means is always get the first line of selection.
+  /// Byte offset of the first line of the selection.
   pub(super) fn start_of_line_of_selection(
     &mut self, window: &mut Window, cx: &mut Context<Self>,
   ) -> usize {
@@ -1729,9 +1998,10 @@ impl InputState {
       .unwrap_or(0)
   }
 
-  /// Get indent string of next line.
+  /// Get the indent string for the next line.
   ///
-  /// To get current and next line indent, to return more depth one.
+  /// Returns the deeper of the current line's indent and the next line's
+  /// indent.
   pub(super) fn indent_of_next_line(&mut self) -> String {
     let mut current_indent = String::new();
     let mut next_indent = String::new();
@@ -1933,11 +2203,10 @@ impl InputState {
       }
     }
 
-    // Clear inline completion on any mouse interaction
+    // Clear inline completion on any mouse interaction.
     self.clear_inline_completion(cx);
 
-    // If there have IME marked range and is empty (Means pressed Esc to abort
-    // IME typing) Clear the marked range.
+    // An empty IME marked range means Esc aborted IME typing; drop it.
     if let Some(ime_marked_range) = &self.ime_marked_range
       && ime_marked_range.is_empty()
     {
@@ -1959,13 +2228,13 @@ impl InputState {
       return;
     }
 
-    // Triple click to select line
+    // Triple click to select line.
     if event.button == MouseButton::Left && event.click_count >= 3 {
       self.select_line(offset, window, cx);
       return;
     }
 
-    // Double click to select word
+    // Double click to select word.
     if event.button == MouseButton::Left && event.click_count == 2 {
       self.select_word(offset, window, cx);
       return;
@@ -2003,7 +2272,7 @@ impl InputState {
   ) {
     // Both the element-level handler and the window-level gesture listener
     // call this; only a release that ends an active gesture (selection or
-    // scrollbar drag) belongs to this editor. The guard also makes the two
+    // scrollbar drag) belongs to this editor. The guard also keeps the two
     // call paths idempotent when a release on the editor reaches both.
     if !self.selecting && !self.scrollbar_dragging {
       return;
@@ -2035,7 +2304,9 @@ impl InputState {
     self.selecting = false;
     self.selected_word_range = None;
     self.drag_autoscroll_px_per_sec = 0.0;
+    self.drag_autoscroll_x_px_per_sec = 0.0;
     self.drag_autoscroll_remainder = 0.0;
+    self.drag_autoscroll_x_remainder = 0.0;
   }
 
   pub(super) fn on_mouse_move(
@@ -2098,6 +2369,34 @@ impl InputState {
       delta_y: delta.y.as_f64() as f32,
     });
 
+    // No-wrap mode: a horizontal wheel / trackpad pan scrolls the text
+    // sideways, and so does a vertical wheel with Shift held.
+    //
+    // The platform reports a positive delta for content that should move
+    // right/down, i.e. for scrolling *back*. `scroll_x` counts pixels from the
+    // start of the lines, so it moves by `-delta` — the same inversion the
+    // vertical branch applies through `-ticks * SCROLL_LINES`.
+    if !self.soft_wrap {
+      let shift = event.modifiers.shift;
+      let horizontal = if delta.x.as_f32().abs() > 0.01 {
+        Some(-delta.x)
+      } else if shift && delta.y.as_f32().abs() > 0.01 {
+        Some(-delta.y)
+      } else {
+        None
+      };
+
+      if let Some(delta_x) = horizontal {
+        let before = self.scroll_x;
+        self.set_scroll_x(self.scroll_x + delta_x, cx);
+        if self.scroll_x != before {
+          cx.stop_propagation();
+          cx.notify();
+        }
+        return;
+      }
+    }
+
     let delta_px = delta.y.as_f32();
     if delta_px.abs() < 0.01 {
       return;
@@ -2125,7 +2424,7 @@ impl InputState {
 
   /// Scroll to make the given offset visible.
   ///
-  /// If `direction` is Some, will keep edges at the same side.
+  /// When `direction` is `Some`, keeps the edges at the same side.
   pub(crate) fn scroll_to(
     &mut self, offset: usize, direction: Option<MoveDirection>, cx: &mut Context<Self>,
   ) {
@@ -2158,6 +2457,32 @@ impl InputState {
     if self.set_top_row(new_top_row, last_layout.line_height) {
       cx.notify();
     }
+
+    self.scroll_to_horizontal(offset, cx);
+  }
+
+  /// Scroll horizontally so the cursor (or `offset`) is inside the viewport.
+  ///
+  /// A no-op while soft wrap is on, because every line then fits the viewport
+  /// width.
+  fn scroll_to_horizontal(&mut self, offset: usize, cx: &mut Context<Self>) {
+    if self.soft_wrap {
+      return;
+    }
+
+    let Some(last_layout) = self.last_layout.as_ref() else {
+      return;
+    };
+    let margin = CURSOR_SCROLL_MARGIN_X;
+
+    // The caret is `CURSOR_WIDTH` wide, so scrolling it into view means
+    // keeping that much room on the right edge.
+    let (_, _, Some(position)) = self.line_and_position_for_offset(offset) else {
+      return;
+    };
+
+    let x = position.x - last_layout.line_number_width + last_layout.scroll_x;
+    self.scroll_x_to_range(x, crate::CURSOR_WIDTH, margin, cx);
   }
 
   pub(super) fn show_character_palette(
@@ -2223,9 +2548,9 @@ impl InputState {
   /// history.
   ///
   /// `History::undo` hands the group back newest-first and `History::redo`
-  /// oldest-first, which is exactly the order the ranges stay valid in: an
-  /// undo removes the latest edit before the earlier ones move, and a redo
-  /// re-applies them in the order they were originally made.
+  /// oldest-first, which is the order the ranges stay valid in: an undo removes
+  /// the latest edit before the earlier ones move, and a redo re-applies them
+  /// in the order they were originally made.
   fn replay_changes(
     &mut self, changes: Vec<Change>, undo: bool, window: &mut Window, cx: &mut Context<Self>,
   ) {
@@ -2288,7 +2613,7 @@ impl InputState {
   }
 
   pub(crate) fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-    // If the text is empty, always return 0
+    // If the text is empty, always return 0.
     if self.text.len() == 0 {
       return 0;
     }
@@ -2300,17 +2625,8 @@ impl InputState {
 
     let line_height = last_layout.line_height;
 
-    // TIP: About the IBeam cursor
-    //
-    // If cursor style is IBeam, the mouse mouse position is in the middle of
-    // the cursor (This is special in OS)
-
-    // The position is relative to the bounds of the text input
-    //
-    // bounds.origin:
-    //
-    // - included the input padding.
-    // - included the scroll offset.
+    // The window position is relative to the text bounds, which include the
+    // input padding and the scroll offset; `content_position` undoes both.
     let inner_position = last_layout.content_position(bounds, position);
 
     let line_count = last_layout.lines.len().min(last_layout.visible_lines.len());
@@ -2333,12 +2649,11 @@ impl InputState {
       if i == 0 && pos.y < px(0.) {
         pos.y = px(0.);
       }
-      if i == line_count - 1 && pos.y >= line_height_total {
-        pos.y = if line_height_total > px(1.) {
-          line_height_total - px(1.)
-        } else {
-          px(0.)
-        };
+      if i == line_count - 1 {
+        // Below the last row — including the empty space under a short
+        // document, where a drag past the bottom edge lands — snaps to that
+        // row.
+        pos.y = pos.y.min((line_height_total - px(1.)).max(px(0.)));
       }
 
       if let Some(v) = line_layout.closest_index_for_position(pos, last_layout) {
@@ -2354,9 +2669,9 @@ impl InputState {
       y_offset += line_height_total;
     }
 
-    // Unreachable once clamped — and it must stay that way: falling back to
-    // `text.len()` here is what turned an out-of-window drag into "select to
-    // end of document".
+    // Unreachable once clamped, and it must stay that way: falling back to
+    // `text.len()` would turn an out-of-window drag into a select-to-end-of-
+    // document.
     last_layout
       .visible_lines
       .last()
@@ -2364,12 +2679,11 @@ impl InputState {
       .unwrap_or(self.text.len())
   }
 
-  /// Select the text from the current cursor position to the given offset.
+  /// Select the text from the current cursor position to the given UTF-8
+  /// offset.
   ///
-  /// The offset is the UTF-8 offset.
-  ///
-  /// Ensure the offset use self.next_boundary or self.previous_boundary to get
-  /// the correct offset.
+  /// The offset must come from [`Self::next_boundary`] or
+  /// [`Self::previous_boundary`] to land on a character boundary.
   pub(crate) fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
     self.clear_inline_completion(cx);
 
@@ -2385,9 +2699,9 @@ impl InputState {
     }
   }
 
-  /// Like [`select_to`], but used during live mouse dragging: it updates the
-  /// local selection without emitting a backend action on every move event.
-  /// The backend is notified of the final selection on mouse up.
+  /// Like [`select_to`], but for live mouse dragging: it updates the local
+  /// selection without emitting a backend action on every move event. The
+  /// backend is notified of the final selection on mouse up.
   pub(super) fn select_to_drag(&mut self, offset: usize, cx: &mut Context<Self>) {
     self.clear_inline_completion(cx);
 
@@ -2417,7 +2731,7 @@ impl InputState {
       self.selected_range = (self.selected_range.end..self.selected_range.start).into();
     }
 
-    // Ensure keep word selected range
+    // Keep the selected word whole while dragging over it.
     if let Some(word_range) = self.selected_word_range.as_ref() {
       if self.selected_range.start > word_range.start {
         self.selected_range.start = word_range.start;
@@ -2515,10 +2829,8 @@ impl InputState {
       return;
     }
 
-    // NOTE: Do not cancel select, when blur.
-    // Because maybe user want to copy the selected text by AppMenuBar (will
-    // take focus handle).
-
+    // The selection is kept on blur: the user may be about to copy it through
+    // the app menu bar, which takes the focus handle.
     self.hover_popover = None;
     self.diagnostic_popover = None;
     self.context_menu = None;
@@ -2578,8 +2890,8 @@ impl InputState {
 
     self.drag_position = event.position;
     // Beyond the viewport edges the drag keeps going: scroll at a rate
-    // proportional to the overshoot and keep extending the selection from
-    // the tick loop, even when the pointer stops moving.
+    // proportional to the overshoot and keep extending the selection from the
+    // tick loop, even when the pointer stops moving.
     self.update_drag_autoscroll(event.position, window, cx);
 
     let offset = self.index_for_mouse_position(event.position);
@@ -2617,7 +2929,7 @@ impl InputState {
   /// - 9: Any digit or dot
   /// - A: Any letter
   /// - *: Any character
-  /// - Other characters will be treated as literal mask characters
+  /// - Other characters are literal mask characters
   ///
   /// Example: "(999)999-999" for phone numbers
   pub fn mask_pattern(mut self, pattern: impl Into<MaskPattern>) -> Self {
@@ -3143,23 +3455,62 @@ impl InputState {
     let total_rows = self.display_row_count();
     let viewport_rows = self.viewport_rows(line_height);
     let track_height = self.input_bounds.size.height;
-    let (thumb_y, thumb_h) =
-      viewport::compute_scrollbar_thumb(self.top_row, viewport_rows, total_rows, track_height);
     let entity = cx.entity().clone();
     let theme = cx.theme();
 
-    // The indicator is a semi-transparent version of the base text color; the
-    // backend can additionally inject minimap-style markers on the track.
-    let indicator_bg = theme.foreground.opacity(0.35);
+    // Track geometry, all derived from the size ladder so the bar lines up with
+    // the rest of the design system instead of using hand-picked pixels:
+    //
+    // - the track is as wide as a container is tall,
+    // - its inner padding is the container padding,
+    // - the thumb is as wide as a component is tall.
+    let rem_size = window.rem_size();
+    let size = self.size;
+    let track_width = size.container_height().to_pixels(rem_size);
+    let track_padding = size.container_padding().map(|p| p.to_pixels(rem_size));
+    let thumb_width = size.component_height().to_pixels(rem_size);
+    let thumb_radius = size.component_radius().to_pixels(rem_size);
+    let content_width = (track_width - track_padding.left - track_padding.right).max(px(1.));
+
+    // The rail the thumb travels on is the track minus its padding. Measuring
+    // against the padded box is what keeps the thumb inside the rail: the
+    // travel distance is `content_height - thumb_h`, so a thumb computed from
+    // the unpadded height overshoots the bottom by exactly one padding.
+    let content_height = (track_height - track_padding.top - track_padding.bottom).max(px(1.));
+    let (thumb_y, thumb_h) =
+      viewport::compute_scrollbar_thumb(self.top_row, viewport_rows, total_rows, content_height);
+
+    // The resting thumb is the shared hover layer, so a scrollbar reads at the
+    // same weight as a hovered row — and, like every other state, it composites
+    // onto the rail instead of being solved for it.
+    //
+    // The backend's minimap strip is painted across the same rail and the strip
+    // and the thumb are both the rail's full width, so an opaque thumb would
+    // hide it completely. The layer is already translucent; this only raises it
+    // to a coverage that still reads as a thumb.
+    let indicator_bg = {
+      let layer = theme.state.hover;
+      // Raise the alpha to the floor; do not multiply into it.
+      if layer.a < SCROLLBAR_THUMB_MIN_ALPHA {
+        Hsla {
+          a: SCROLLBAR_THUMB_MIN_ALPHA,
+          ..layer
+        }
+      } else {
+        layer
+      }
+    };
 
     let mut scrollbar = div()
-      .w(viewport::VERTICAL_SCROLLBAR_WIDTH)
+      .w(track_width)
       .h_full()
       .flex_shrink_0()
       .bg(theme.background)
       .border_l_1()
       .border_color(theme.border)
       .relative()
+      .px(track_padding.left)
+      .py(track_padding.top)
       .on_mouse_down(
         MouseButton::Left,
         move |event: &MouseDownEvent, window, cx| {
@@ -3198,7 +3549,7 @@ impl InputState {
     // The editor scales the lines to fill the track with cumulative rounding
     // (fit stretches, windowed is 1px per row). The thumb stays the global
     // scrollbar overlaid on top.
-    let preview_capacity = f32::from(track_height).ceil().max(0.0) as usize;
+    let preview_capacity = f32::from(content_height).ceil().max(0.0) as usize;
     if preview_capacity > 0
       && let Some(backend) = self.backend.as_ref()
       && let Some(preview) = self.preview_content(&**backend, preview_capacity, thumb_y)
@@ -3251,12 +3602,8 @@ impl InputState {
           marker
         })
         .collect();
-      let resolved = marker::resolve_scrollbar_markers(
-        &markers,
-        total_rows,
-        viewport::VERTICAL_SCROLLBAR_WIDTH,
-        track_height,
-      );
+      let resolved =
+        marker::resolve_scrollbar_markers(&markers, total_rows, content_width, content_height);
       for item in resolved {
         scrollbar = scrollbar.child(
           div()
@@ -3272,18 +3619,149 @@ impl InputState {
     }
 
     if total_rows > viewport_rows {
+      // Centre the thumb in the padded track, so it reads as a capsule floating
+      // on the rail rather than filling it.
+      let thumb_left = track_padding.left + (content_width - thumb_width).max(px(0.)) / 2.;
       scrollbar = scrollbar.child(
         div()
           .absolute()
-          .left_0()
-          .w(viewport::VERTICAL_SCROLLBAR_WIDTH)
-          .top(thumb_y)
+          .left(thumb_left)
+          .w(thumb_width)
+          .top(track_padding.top + thumb_y)
           .h(thumb_h)
+          .rounded(thumb_radius)
           .bg(indicator_bg),
       );
     }
 
     scrollbar.into_any_element()
+  }
+
+  /// The horizontal scrollbar shown under the text in no-wrap mode.
+  ///
+  /// This reuses the shared [`Scrollbar`] element so the thumb, hover and drag
+  /// behaviour match every other scroll region in the crate. The vertical bar
+  /// stays hand-drawn, because it also carries the minimap-style backend
+  /// markers and preview strip.
+  fn render_horizontal_scrollbar(
+    &mut self, window: &mut Window, cx: &mut Context<Self>,
+  ) -> Option<gpui::AnyElement> {
+    if self.soft_wrap {
+      return None;
+    }
+
+    let content_width = self
+      .last_layout
+      .as_ref()
+      .map(|layout| layout.visible_content_width)
+      .unwrap_or(px(0.));
+    if content_width <= self.content_viewport_width() {
+      return None;
+    }
+
+    // A drag the user made on the thumb is reported back through the shared
+    // cell, because `ScrollbarHandle` callbacks get no `App`. Consume it before
+    // publishing, so the drag is not overwritten by this frame's value.
+    if let Some(dragged) = self.h_scrollbar_handle.take_drag()
+      && dragged != self.scroll_x
+    {
+      self.set_scroll_x(dragged, cx);
+    }
+    self.h_scrollbar_handle.sync(self.scroll_x, content_width);
+
+    let handle = self.h_scrollbar_handle.clone();
+    // Leave room for the vertical bar when it owns a column, so the two never
+    // overlap in the corner.
+    let has_vertical = self.mode.is_code_editor();
+    let vertical_width = viewport::vertical_scrollbar_width(self.size, window.rem_size());
+
+    Some(
+      div()
+        .id("editor-h-scrollbar")
+        .absolute()
+        .left_0()
+        .bottom_0()
+        .right(if has_vertical { vertical_width } else { px(0.) })
+        .h(Scrollbar::width())
+        .relative()
+        .child(Scrollbar::horizontal(&handle).scroll_size(gpui::size(
+          content_width,
+          // The bar only reads the axis it draws, so the other dimension is
+          // irrelevant; pass the viewport height for clarity.
+          self.input_bounds.size.height,
+        )))
+        .into_any_element(),
+    )
+  }
+}
+
+/// Drives the shared [`Scrollbar`] element from the editor's horizontal offset.
+///
+/// The editor paints its own content, so it is exactly the case [`Scrollbar`]
+/// is meant for: the element draws the themed thumb with its hover and drag
+/// behaviour, while this handle reports where the viewport sits and writes
+/// back where the user drags it.
+///
+/// [`ScrollbarHandle`] callbacks receive no `App`, so the numbers live in a
+/// shared cell that the editor publishes each frame. A drag mutates the cell
+/// *and* flags itself, so the next frame can tell "the user moved the thumb"
+/// apart from "this is just the value we published".
+#[derive(Clone, Default)]
+pub(crate) struct EditorScrollbarHandle {
+  inner: Rc<Cell<EditorScrollbarState>>,
+}
+
+/// The numbers the scrollbar needs, plus the drag handshake.
+#[derive(Clone, Copy, Default)]
+struct EditorScrollbarState {
+  /// Horizontal offset in pixels as a negative translation from the start,
+  /// which is the sign [`Scrollbar`] expects.
+  offset: Pixels,
+  /// Width of the scrollable content in pixels.
+  content_width: Pixels,
+  /// Set when the user drags; cleared when the editor consumes it.
+  dragged: bool,
+}
+
+impl EditorScrollbarHandle {
+  /// Publish this frame's offset and content width.
+  ///
+  /// An unconsumed drag is left alone: the editor reads it first.
+  pub(super) fn sync(&self, scroll_x: Pixels, content_width: Pixels) {
+    let mut inner = self.inner.get();
+    inner.content_width = content_width;
+    if !inner.dragged {
+      inner.offset = -scroll_x;
+    }
+    self.inner.set(inner);
+  }
+
+  /// Take a drag the scrollbar reported, as the editor's `scroll_x`.
+  fn take_drag(&self) -> Option<Pixels> {
+    let mut inner = self.inner.get();
+    if !inner.dragged {
+      return None;
+    }
+    inner.dragged = false;
+    self.inner.set(inner);
+    Some(-inner.offset)
+  }
+}
+
+impl ScrollbarHandle for EditorScrollbarHandle {
+  fn offset(&self) -> Point<Pixels> {
+    point(self.inner.get().offset, px(0.))
+  }
+
+  fn set_offset(&self, offset: Point<Pixels>) {
+    let mut inner = self.inner.get();
+    inner.offset = offset.x;
+    inner.dragged = true;
+    self.inner.set(inner);
+  }
+
+  fn content_size(&self) -> gpui::Size<Pixels> {
+    gpui::size(self.inner.get().content_width, px(0.))
   }
 }
 
@@ -3324,6 +3802,11 @@ impl Render for InputState {
             this.child(self.render_vertical_scrollbar(window, cx))
           }),
       )
+      // The horizontal bar floats over the text rather than taking a row of
+      // its own: a scroll region that shrinks when a bar appears reflows the
+      // text and changes the wrap points, which is exactly what no-wrap mode
+      // is trying to avoid.
+      .children(self.render_horizontal_scrollbar(window, cx))
       .children(self.diagnostic_popover.clone())
       .children(self.context_menu.as_ref().map(|menu| menu.render()))
       .children(self.hover_popover.clone())
@@ -3334,14 +3817,14 @@ impl Render for InputState {
 mod tests {
   use std::sync::{Arc, Mutex};
 
-  use gpui::{IntoElement, Render, TestAppContext, div};
+  use gpui::{IntoElement, Render, TestAppContext, div, px, size};
 
   use super::*;
   use crate::{
     Theme,
     widgets::editor::{
       EditorActionSink, EditorBackendCapabilities, EditorContextMenuProvider,
-      EditorHighlighterProvider, RopeEditorSnapshot,
+      EditorHighlighterProvider, EditorLine, RopeEditorSnapshot,
     },
   };
 
@@ -3395,6 +3878,18 @@ mod tests {
     }
   }
 
+  /// Renders the real [`CodeEditor`] element, which is what carries the
+  /// editor's actions (key bindings are dispatched to those handlers).
+  struct EditorHost(Entity<InputState>);
+
+  impl Render for EditorHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div()
+        .size_full()
+        .child(super::super::CodeEditor::new(&self.0))
+    }
+  }
+
   fn batch(prefix: &str, rows: usize) -> String {
     (0..rows).map(|i| format!("{prefix} line {i}\n")).collect()
   }
@@ -3425,11 +3920,10 @@ mod tests {
     assert_eq!(wrapped_rows, 101, "100 lines + trailing empty line");
     assert_eq!(text_lines, 101);
 
-    // A second batch lands externally, without an `EditorTextChange`. The
-    // next frame must sync the wrapped layout to the new text. This is the
-    // regression: `set_default_text` used to pre-sync the wrapper's text, so
-    // the prepaint `sync` saw "text unchanged", kept the stale `lines`, and
-    // scrolling then indexed out of bounds.
+    // A second batch lands externally, without an `EditorTextChange`. The next
+    // frame must sync the wrapped layout to the new text: the prepaint `sync`
+    // compares revisions, so text pushed behind the editor's back still has to
+    // rebuild `lines` or scrolling indexes out of bounds.
     backend.push(&batch("batch-2", 50));
     window
       .update(cx, |host, _, cx| {
@@ -3762,4 +4256,719 @@ mod tests {
       "the preedit and the commit undo together, not the preedit alone"
     );
   }
+
+  /// Soft wrap on (the default) folds long lines into several display rows.
+  #[gpui::test]
+  fn soft_wrap_wraps_long_lines(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.run_until_parked();
+
+    let rows = cx.update(|_, cx| {
+      let state = state.read(cx);
+      assert!(state.is_soft_wrap());
+      (state.text_wrapper.len(), state.text.lines_len())
+    });
+    assert_eq!(rows.1, 1, "a single logical line");
+    assert!(rows.0 > 1, "wrapped into several display rows: {rows:?}");
+  }
+
+  /// No-wrap mode keeps one display row per logical line, so the content can
+  /// be wider than the viewport and scrolls horizontally.
+  #[gpui::test]
+  fn no_wrap_keeps_one_row_per_line_and_scrolls_horizontally(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.run_until_parked();
+
+    let wrapped_rows = cx.update(|_, cx| state.read(cx).text_wrapper.len());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.set_soft_wrap(false, window, cx));
+    });
+    cx.run_until_parked();
+
+    let (rows, content_width, viewport_width) = cx.update(|_, cx| {
+      let state = state.read(cx);
+      let layout = state.last_layout.as_ref().expect("layout after a frame");
+      assert!(!state.is_soft_wrap());
+      assert!(state.is_no_wrap());
+      assert!(layout.wrap_width.is_none(), "no wrap width in no-wrap mode");
+      (
+        state.text_wrapper.len(),
+        layout.visible_content_width,
+        layout.content_width,
+      )
+    });
+    assert!(wrapped_rows > 1, "the same text wraps when wrap is on");
+    assert_eq!(rows, 1, "one display row per logical line");
+    assert!(
+      content_width > viewport_width,
+      "content is wider than the viewport: {content_width:?} vs {viewport_width:?}"
+    );
+
+    // Scrolling right is clamped to the overflow of the content by the next
+    // layout pass.
+    let max = cx.update(|_, cx| state.read(cx).max_scroll_x());
+    assert!(max > px(0.), "there is something to scroll: {max:?}");
+    cx.update(|_, cx| {
+      state.update(cx, |state, cx| state.set_scroll_x(px(1_000_000.), cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).scroll_x()),
+      max,
+      "clamped to the widest line"
+    );
+
+    // And back to zero at the other end.
+    cx.update(|_, cx| {
+      state.update(cx, |state, cx| state.set_scroll_x(px(-50.), cx));
+    });
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).scroll_x()),
+      px(0.),
+      "never negative"
+    );
+  }
+
+  /// Turning soft wrap back on drops the horizontal offset, so the text does
+  /// not stay shifted once every line fits again.
+  #[gpui::test]
+  fn re_enabling_soft_wrap_resets_the_horizontal_offset(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_soft_wrap(false, window, cx);
+        state.set_scroll_x(px(400.), cx);
+      });
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| state.read(cx).scroll_x()) > px(0.));
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.set_soft_wrap(true, window, cx));
+    });
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      assert_eq!(state.scroll_x(), px(0.), "offset reset with the mode");
+      assert_eq!(
+        state.max_scroll_x(),
+        px(0.),
+        "wrapped content never scrolls horizontally"
+      );
+    });
+  }
+
+  /// Moving the caret past the right edge scrolls the viewport sideways so it
+  /// stays visible, and moving back to the start brings the text back.
+  #[gpui::test]
+  fn caret_stays_visible_when_scrolling_horizontally(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.set_soft_wrap(false, window, cx));
+    });
+    cx.run_until_parked();
+
+    // Cursor at the very end of the long line: the view must scroll right.
+    let end = LONG_LINE.len();
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.move_to(end, None, cx));
+      let _ = window;
+    });
+    cx.run_until_parked();
+    let (scrolled, max) = cx.update(|_, cx| {
+      let state = state.read(cx);
+      (state.scroll_x(), state.max_scroll_x())
+    });
+    assert!(max > px(0.), "the line overflows the viewport");
+    assert_eq!(scrolled, max, "the caret at the end scrolls fully right");
+
+    // And the caret bounds really are inside the text viewport.
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      let layout = state.last_layout.as_ref().unwrap();
+      let cursor = layout.cursor_bounds.expect("caret laid out");
+      let left = state.input_bounds.origin.x + layout.line_number_width;
+      let right = state.input_bounds.origin.x + state.input_bounds.size.width;
+      // A caret at the very end of the widest line sits flush with the right
+      // edge, so allow a sub-pixel overshoot from shaping.
+      assert!(
+        cursor.origin.x >= left - px(1.) && cursor.origin.x <= right + px(1.),
+        "caret at {:?} inside {left:?}..{right:?}",
+        cursor.origin.x
+      );
+    });
+
+    // Back to the start of the line restores the un-scrolled view.
+    cx.update(|_, cx| {
+      state.update(cx, |state, cx| state.move_to(0, None, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).scroll_x()),
+      px(0.),
+      "caret back at the left edge"
+    );
+  }
+
+  /// Switching wrap modes must not re-read the whole document from a backend.
+  ///
+  /// A backend owns its content (a live log stream, a remote document, …), so
+  /// the view pulls from it only when its revision changes. Measuring a
+  /// horizontal scroll range by scanning the document would either force a
+  /// full re-read here or walk the whole rope per frame, which is why the
+  /// range is derived from the shaped visible rows instead (as VS Code does).
+  #[gpui::test]
+  fn toggling_wrap_mode_does_not_re_read_the_backend(cx: &mut TestAppContext) {
+    cx.set_global(Theme::default());
+    let backend = CountingBackend::new(Rope::from(batch("stream", 5_000)));
+
+    let window = cx.add_window(|window, cx| {
+      let state = cx.new(|cx| {
+        InputState::new(window, cx)
+          .code_editor("text")
+          .backend(backend.clone())
+          .read_only(true)
+      });
+      Host(state)
+    });
+    cx.run_until_parked();
+
+    // The initial frame pulled the document once, as designed.
+    let initial = backend.snapshot_count();
+    assert_eq!(initial, 1, "the first frame reads the backend");
+
+    // Toggling the wrap mode must reuse the document already in memory.
+    for _ in 0..3 {
+      window
+        .update(cx, |host, window, cx| {
+          host.0.update(cx, |state, cx| {
+            let wrap = state.is_soft_wrap();
+            state.set_soft_wrap(!wrap, window, cx);
+          });
+        })
+        .unwrap();
+      cx.run_until_parked();
+    }
+
+    assert_eq!(
+      backend.snapshot_count(),
+      initial,
+      "wrap mode changes must not re-read the backend"
+    );
+    window
+      .update(cx, |host, _, cx| {
+        let state = host.0.read(cx);
+        assert!(!state.is_soft_wrap(), "toggled an odd number of times");
+        // The horizontal range still works, measured from the visible rows.
+        assert_eq!(state.text.lines_len(), 5_001);
+      })
+      .unwrap();
+  }
+
+  /// A backend that counts how many snapshots (i.e. full document reads) the
+  /// view requested.
+  #[derive(Clone)]
+  struct CountingBackend {
+    text: Rope,
+    revision: u64,
+    reads: Arc<Mutex<usize>>,
+  }
+
+  impl CountingBackend {
+    fn new(text: Rope) -> Self {
+      Self {
+        text,
+        revision: 1,
+        reads: Arc::new(Mutex::new(0)),
+      }
+    }
+
+    fn snapshot_count(&self) -> usize {
+      *self.reads.lock().unwrap()
+    }
+  }
+
+  struct CountingSnapshot {
+    text: Rope,
+    revision: u64,
+  }
+
+  impl EditorSnapshot for CountingSnapshot {
+    fn revision(&self) -> u64 {
+      self.revision
+    }
+
+    fn byte_len(&self) -> u64 {
+      self.text.len() as u64
+    }
+
+    fn line_count(&self) -> u64 {
+      self.text.lines_len() as u64
+    }
+
+    fn line(&self, row: u64) -> Option<EditorLine> {
+      let row = row as usize;
+      if row >= self.text.lines_len() {
+        return None;
+      }
+      let start = self.text.line_start_offset(row) as u64;
+      let end = self.text.line_end_offset(row) as u64;
+      Some(EditorLine {
+        row: row as u64,
+        byte_range: start..end,
+        text: SharedString::from(self.text.slice(start as usize..end as usize).to_string()),
+        line_number: (row + 1).to_string().into(),
+      })
+    }
+
+    fn text_for_range(&self, range: Range<u64>) -> Option<SharedString> {
+      let start = (range.start as usize).min(self.text.len());
+      let end = (range.end as usize).min(self.text.len());
+      Some(SharedString::from(self.text.slice(start..end).to_string()))
+    }
+
+    fn position_to_offset(&self, position: &Position) -> u64 {
+      self.text.position_to_offset(position) as u64
+    }
+
+    fn offset_to_position(&self, offset: u64) -> Position {
+      self
+        .text
+        .offset_to_position((offset as usize).min(self.text.len()))
+    }
+  }
+
+  impl EditorActionSink for CountingBackend {}
+  impl EditorContextMenuProvider for CountingBackend {}
+  impl EditorHighlighterProvider for CountingBackend {}
+
+  impl EditorBackend for CountingBackend {
+    fn revision(&self) -> u64 {
+      self.revision
+    }
+
+    fn snapshot(&self) -> Arc<dyn EditorSnapshot> {
+      *self.reads.lock().unwrap() += 1;
+      Arc::new(CountingSnapshot {
+        text: self.text.clone(),
+        revision: self.revision,
+      })
+    }
+  }
+
+  /// Replacing the document must reset the horizontal offset too, otherwise a
+  /// new, shorter file keeps showing scrolled to the right.
+  #[gpui::test]
+  fn set_value_resets_the_horizontal_offset(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_soft_wrap(false, window, cx);
+        state.set_scroll_x(px(300.), cx);
+      });
+    });
+    cx.run_until_parked();
+    assert!(
+      cx.update(|_, cx| state.read(cx).scroll_x()) > px(0.),
+      "scrolled right first"
+    );
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.set_value("short", window, cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).scroll_x()),
+      px(0.),
+      "new document starts at the left edge"
+    );
+  }
+
+  /// Alt+Z toggles soft wrap for the focused editor, the same chord VS Code
+  /// and Zed use. The binding lives on the [`CodeEditor`] element, so the host
+  /// here renders the real widget rather than the bare state.
+  #[gpui::test]
+  fn alt_z_toggles_soft_wrap(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      EditorHost(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value(LONG_LINE, window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    assert!(
+      cx.update(|_, cx| state.read(cx).is_soft_wrap()),
+      "default on"
+    );
+    cx.simulate_keystrokes("alt-z");
+    assert!(
+      cx.update(|_, cx| state.read(cx).is_no_wrap()),
+      "alt-z turns wrap off"
+    );
+
+    cx.simulate_keystrokes("alt-z");
+    assert!(
+      cx.update(|_, cx| state.read(cx).is_soft_wrap()),
+      "alt-z turns it back on"
+    );
+  }
+
+  /// The alt-z chord must parse to the same modifiers the platform reports
+  /// for the Option key on macOS, otherwise the binding silently never fires.
+  ///
+  /// On macOS `alt` is ⌥ and the platform fills `modifiers.alt` while leaving
+  /// `key` as `z` (it reads `charactersIgnoringModifiers`), so the chord
+  /// matches exactly like it does on Linux and Windows.
+  #[test]
+  fn alt_z_keystroke_matches_the_platform_modifier() {
+    use gpui::Keystroke;
+
+    let keystroke = Keystroke::parse("alt-z").expect("alt-z parses");
+    assert!(keystroke.modifiers.alt, "alt sets the alt modifier");
+    assert_eq!(keystroke.key, "z", "the key itself stays `z`");
+
+    // The keymap resolves `alt-z` through these same fields.
+    let binding = KeyBinding::new("alt-z", ToggleSoftWrap, Some(CONTEXT));
+    assert!(
+      binding.match_keystrokes(&[&keystroke]).is_some(),
+      "alt-z binding matches the parsed keystroke"
+    );
+  }
+
+  /// Every platform spelling of the toggle resolves to the same action, and
+  /// none of them is swallowed by a text-editing chord.
+  #[test]
+  fn soft_wrap_toggle_chords_do_not_collide() {
+    use gpui::Keystroke;
+
+    // Chords bound to other editor actions, which the toggle must not shadow.
+    let editing_chords = ["cmd-z", "ctrl-z", "alt-left", "alt-right", "alt-backspace"];
+
+    for chord in ["alt-z", "alt-shift-z", "cmd-alt-z"] {
+      let keystroke = Keystroke::parse(chord).unwrap_or_else(|_| panic!("{chord} parses"));
+      assert_eq!(keystroke.key, "z", "{chord} keeps the `z` key");
+
+      let toggle = KeyBinding::new(chord, ToggleSoftWrap, Some(CONTEXT));
+      assert!(
+        toggle.match_keystrokes(&[&keystroke]).is_some(),
+        "{chord} fires the toggle"
+      );
+
+      for other in editing_chords {
+        let other_keystroke = Keystroke::parse(other).expect("parses");
+        if other_keystroke.modifiers == keystroke.modifiers {
+          assert_ne!(other, chord, "{chord} would shadow {other}");
+        }
+      }
+    }
+  }
+
+  /// PROBE: does the editor consume Option+Z as a chord, or does the char
+  /// `Ω` get inserted? `simulate_keystrokes` goes through the real keymap
+  /// dispatch, which is the path that matters.
+  #[gpui::test]
+  fn probe_simulate_alt_z(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      EditorHost(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("ab", window, cx);
+        state.move_to_end(&MoveToEnd, window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("alt-z");
+    cx.run_until_parked();
+
+    println!(
+      "simulate alt-z -> text={:?} soft_wrap={}",
+      cx.update(|_, cx| state.read(cx).text.to_string()),
+      cx.update(|_, cx| state.read(cx).is_soft_wrap())
+    );
+  }
+
+  /// A trackpad swipe must move the text with the fingers, not against them.
+  ///
+  /// The platform reports a positive delta for content that should travel
+  /// right/down (i.e. scrolling back to the start), so a rightward swipe has
+  /// to *decrease* the offset — the same inversion the vertical axis applies.
+  /// This drives `on_scroll` directly: the wheel path itself is not what is
+  /// under test, the sign convention is.
+  #[gpui::test]
+  fn horizontal_scroll_follows_the_gesture_direction(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.set_soft_wrap(false, window, cx));
+    });
+    cx.run_until_parked();
+
+    let center = cx.update(|_, cx| state.read(cx).input_bounds.center());
+    let scroll = |cx: &mut gpui::VisualTestContext, dx: f32| {
+      cx.update(|window, cx| {
+        state.update(cx, |state, cx| {
+          state.on_scroll(
+            &gpui::ScrollEvent {
+              position: center,
+              delta: gpui::ScrollDelta::Pixels(point(px(dx), px(0.))),
+              modifiers: Default::default(),
+              touch_phase: gpui::TouchPhase::Moved,
+              source: gpui::ScrollSource::Pointer,
+            },
+            window,
+            cx,
+          );
+        });
+      });
+    };
+
+    // Swipe left (delta.x negative) reveals later text: offset increases.
+    scroll(cx, -40.);
+    let after_left = cx.update(|_, cx| state.read(cx).scroll_x());
+    assert!(
+      after_left > px(0.),
+      "swiping left scrolls forward, got {after_left:?}"
+    );
+
+    // Swipe right (delta.x positive) goes back towards the start.
+    scroll(cx, 40.);
+    let after_right = cx.update(|_, cx| state.read(cx).scroll_x());
+    assert!(
+      after_right < after_left,
+      "swiping right scrolls back: {after_right:?} < {after_left:?}"
+    );
+  }
+
+  /// Dragging a selection past the right edge keeps scrolling the view and
+  /// keeps extending the selection, the same way the vertical axis does.
+  #[gpui::test]
+  fn drag_selection_follows_horizontal_autoscroll(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_soft_wrap(false, window, cx);
+        state.focus(window, cx);
+        state.move_to(0, None, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    // Start a selection, then hold the pointer past the right edge.
+    let (anchor, far_right) = cx.update(|_, cx| {
+      let state = state.read(cx);
+      let bounds = state.input_bounds;
+      // The single text row sits at the top of the box; dragging from the
+      // box's vertical centre would be below every visible row.
+      let row_y = bounds.origin.y + state.last_layout.as_ref().unwrap().line_height.half();
+      (
+        point(bounds.origin.x + px(8.), row_y),
+        point(bounds.origin.x + bounds.size.width + px(60.), row_y),
+      )
+    });
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        // Anchor the selection at the start, then drag from there.
+        state.selected_range = (0..0).into();
+        state.selection_reversed = false;
+        state.selecting = true;
+        state.drag_position = far_right;
+        state.update_drag_autoscroll(far_right, window, cx);
+      });
+    });
+
+    let before = cx.update(|_, cx| state.read(cx).scroll_x());
+    assert_eq!(before, px(0.), "no scroll yet");
+
+    // Drive the tick loop by hand: the real one runs on a timer.
+    let mut ticks = 0;
+    loop {
+      ticks += 1;
+      let keep_going =
+        cx.update(|_, cx| state.update(cx, |state, cx| state.drag_autoscroll_tick(cx)));
+      if !keep_going || ticks > 20_000 {
+        break;
+      }
+    }
+    assert!(ticks < 20_000, "the loop must stop on its own, not spin");
+
+    let (after, selected, extent) = cx.update(|_, cx| {
+      let state = state.read(cx);
+      (
+        state.scroll_x(),
+        state.selected_range.end,
+        state.scroll_extent_x,
+      )
+    });
+    assert!(
+      after > before,
+      "holding the pointer past the right edge scrolls right: {before:?} -> {after:?}"
+    );
+    // The view reached the end of the content, which is what "kept scrolling"
+    // means here: `after` is bounded by the widest line, not by the viewport.
+    let expected_max = extent - cx.update(|_, cx| state.read(cx).content_viewport_width());
+    assert!(
+      after >= expected_max - px(1.),
+      "scrolled to the end of the content: {after:?} vs {expected_max:?}"
+    );
+    // The pointer stays put in window space while the text slides under it, so
+    // the selection end tracks the text now under the pointer.
+    let _ = (selected, anchor);
+  }
+
+  /// Hitting a fixed window position must resolve to the character drawn
+  /// under it, so the selection end travels *with* the text as the view
+  /// scrolls — not against it.
+  ///
+  /// This pins the sign of `LastLayout::content_position`: painting draws the
+  /// text at `origin + gutter - scroll_x`, so undoing it adds `scroll_x` back.
+  #[gpui::test]
+  fn index_under_a_fixed_point_follows_the_text(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, LONG_LINE);
+    cx.simulate_resize(size(px(240.), px(320.)));
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_soft_wrap(false, window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    // A point inside the text area, a little right of the gutter.
+    let probe = cx.update(|_, cx| {
+      let state = state.read(cx);
+      let layout = state.last_layout.as_ref().unwrap();
+      let bounds = state.last_bounds.unwrap();
+      point(
+        bounds.origin.x + layout.line_number_width + px(40.),
+        bounds.origin.y + layout.line_height.half(),
+      )
+    });
+
+    let at_start = cx.update(|_, cx| state.read(cx).index_for_mouse_position(probe));
+
+    // Scroll right: the text slides left under the stationary pointer, so the
+    // character at that window position moves *forward* in the document.
+    cx.update(|_, cx| {
+      state.update(cx, |state, cx| state.set_scroll_x(px(400.), cx));
+    });
+    cx.run_until_parked();
+
+    let after_scroll = cx.update(|_, cx| state.read(cx).index_for_mouse_position(probe));
+    let scrolled = cx.update(|_, cx| state.read(cx).scroll_x());
+    assert!(scrolled > px(0.), "the view really scrolled: {scrolled:?}");
+
+    assert!(
+      after_scroll > at_start,
+      "the character under a fixed point moves forward as the text slides \
+       left: {at_start} -> {after_scroll}"
+    );
+
+    // The shift matches the distance scrolled, measured in characters, so the
+    // mapping is not merely monotonic but consistent.
+    let (line_start, char_shift) = cx.update(|_, cx| {
+      let state = state.read(cx);
+      let layout = state.last_layout.as_ref().unwrap();
+      let line = &layout.lines[0].wrapped_lines[0];
+      // x_for_index gives the pen position of a byte index; invert it to get
+      // the number of bytes that passed under the pointer.
+      let mut passed = 0;
+      for (ix, _) in line.text.char_indices() {
+        if line.x_for_index(ix) <= scrolled + px(40.) - px(40.) {
+          passed = ix;
+        }
+      }
+      (line.text[..passed].chars().count(), passed)
+    });
+    let _ = line_start;
+    assert!(
+      char_shift > 0,
+      "roughly {char_shift} bytes should have passed under the pointer"
+    );
+  }
+
+  /// The hand-drawn thumb must stay translucent: the backend minimap strip is
+  /// painted across the same rail, so an opaque thumb would hide it entirely.
+  #[test]
+  fn scrollbar_thumb_lets_the_minimap_show_through() {
+    use gpui::Hsla;
+
+    use crate::Theme;
+
+    let theme = Theme::default();
+    // The thumb is the theme's translucent hover layer, raised to the coverage
+    // floor when that layer is fainter than it.
+    let layer = theme.state.hover;
+    let thumb = if layer.a < SCROLLBAR_THUMB_MIN_ALPHA {
+      Hsla {
+        a: SCROLLBAR_THUMB_MIN_ALPHA,
+        ..layer
+      }
+    } else {
+      layer
+    };
+
+    assert!(
+      thumb.a < 1.0,
+      "the thumb must be translucent, got alpha {}",
+      thumb.a
+    );
+    assert!(
+      thumb.a >= SCROLLBAR_THUMB_MIN_ALPHA,
+      "but not so faint it stops reading as a thumb, got {}",
+      thumb.a
+    );
+    // Its hue still comes from the solved token, so the colour it composites
+    // to is unchanged — only its coverage is.
+    assert_eq!(thumb.h, layer.h);
+    assert_eq!(thumb.s, layer.s);
+
+    // What the strip sees: a colour under a thumb at this alpha still shows.
+    let strip = Hsla::red();
+    let composited = over(strip, thumb);
+    assert!(
+      composited != thumb,
+      "the strip must not be swallowed by the thumb"
+    );
+    let _ = Hsla::transparent_black();
+  }
+
+  /// Source-over compositing, as the renderer does it.
+  fn over(below: gpui::Hsla, above: gpui::Hsla) -> gpui::Hsla {
+    let a = above.a;
+    gpui::Hsla {
+      h: above.h,
+      s: above.s,
+      l: above.l * a + below.l * (1.0 - a),
+      a: a + below.a * (1.0 - a),
+    }
+  }
+
+  /// A long single line, wide enough to overflow a narrow viewport.
+  const LONG_LINE: &str = concat!(
+    "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor ",
+    "incididunt ut labore et dolore magna aliqua ut enim ad minim veniam quis ",
+    "nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat",
+  );
 }

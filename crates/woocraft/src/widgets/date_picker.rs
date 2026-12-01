@@ -39,8 +39,7 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Calendar, CalendarEvent, CalendarState, Date, Delete,
-  Disableable, Icon, IconName, LocaleCache, Matcher, Popover, Selectable, Sizable, Size,
-  StyledExt as _,
+  Disableable, Icon, IconName, LocaleCache, Matcher, Popover, Sizable, Size, StyledExt as _,
   actions::{Cancel, Confirm},
   h_flex, translate, v_flex,
 };
@@ -424,7 +423,6 @@ impl RenderOnce for DatePicker {
       .format(&state_view.date_format)
       .unwrap_or_else(|| placeholder.clone());
     let open = state_view.open;
-    let is_focused = state_view.focus_handle.is_focused(window) && !self.disabled;
     let number_of_months = state_view.number_of_months;
 
     let trigger_state = self.state.clone();
@@ -437,7 +435,10 @@ impl RenderOnce for DatePicker {
           this.flat()
         }
       })
-      .selected(open || is_focused)
+      // The trigger is marked selected while the popover is open, which
+      // `Popover::trigger` applies from the open state. Adding focus here as well
+      // kept the button lit after the popover closed, because closing hands focus
+      // back to the trigger.
       .disabled(self.disabled)
       .expand(true)
       .child(

@@ -7,6 +7,7 @@ use gpui::{
   StatefulInteractiveElement as _, StyleRefinement, Styled, UniformListScrollHandle, Window, div,
   prelude::FluentBuilder as _, px, rems, uniform_list,
 };
+use woocraft_colors::Contrast;
 
 use crate::{
   ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, Scrollbar,
@@ -15,10 +16,9 @@ use crate::{
   h_flex,
 };
 
-// Motion note: expand/collapse is not animated. Rows render as a flattened,
-// index-keyed list (see `TreeState::row_id`); a height reveal would need the
-// children nested in a measured container, which conflicts with flattening
-// and virtualization.
+// Expand/collapse is not animated: rows render as a flattened, index-keyed list
+// (see `TreeState::row_id`), and a height reveal would need the children nested
+// in a measured container, which conflicts with flattening and virtualization.
 
 const CONTEXT: &str = "Tree";
 
@@ -30,9 +30,9 @@ type TreeBlankContextMenuBuilder =
 
 /// The built-in row renderer shared by `TreeState` and `Tree`.
 ///
-/// Handed out as the same `Rc` allocation (per thread) so the per-frame
-/// write-back in `Tree::render` can skip the assignment via `Rc::ptr_eq`
-/// when neither the state nor the element overrides the default.
+/// Returned as the same `Rc` allocation per thread, so `Tree::render` can skip
+/// the write-back via `Rc::ptr_eq` when neither the state nor the element
+/// overrides the default.
 fn default_render_item() -> TreeRenderItem {
   thread_local! {
     static DEFAULT: TreeRenderItem = Rc::new(|_, entry, _, _, _| {
@@ -202,13 +202,12 @@ impl TreeState {
   /// Update tree items while preserving expand/collapse state, selection,
   /// scroll position and any open context menu.
   ///
-  /// This is the preferred method for hot-reload scenarios (e.g., a lazy-loaded
-  /// file manager tree where expanding a folder loads its children
-  /// asynchronously). Unlike [`set_items`](Self::set_items) which resets all
-  /// state, this method:
+  /// Use this for a tree whose items are replaced lazily (e.g. a file manager
+  /// loading a folder's children asynchronously). Unlike
+  /// [`set_items`](Self::set_items), which resets all state, this method:
   /// 1. Transfers expand/collapse state from old items to new items by ID.
   /// 2. Preserves single and multi selection by item ID.
-  /// 3. Does **not** reset `right_clicked_ix`, so an open context menu stays in
+  /// 3. Leaves `right_clicked_ix` untouched, so an open context menu stays in
   ///    place.
   pub fn update_items(&mut self, items: impl Into<Vec<TreeItem>>, cx: &mut Context<Self>) {
     self.model.update_items(items);
@@ -277,13 +276,11 @@ impl TreeState {
     self.model.selected_items()
   }
 
-  /// Row identity used for element state. Keyed by the flattened index
-  /// instead of the item id: building `format!("tree-row-{id}")` names
-  /// allocated a `String` for every visible row on every frame. Index keys
-  /// are stable while entries are unchanged; when entries shift
-  /// (expand/collapse or `update_items`) row element state is rebuilt — the
-  /// previous id-keyed scheme misaligned the same way, since row positions
-  /// shift under unchanged ids.
+  /// Row identity used for element state, keyed by the flattened index rather
+  /// than the item id: an id-keyed name allocates a `String` per visible row
+  /// per frame. Index keys are stable while entries are unchanged; when entries
+  /// shift (expand/collapse or `update_items`) the row element state is
+  /// rebuilt.
   fn row_id(ix: usize) -> ElementId {
     ("tree-row", ix).into()
   }
@@ -327,11 +324,13 @@ impl TreeState {
     let mut layers = Vec::new();
     let depth = entry.depth();
     let has_children = self.model.subtree_end(ix) > ix + 1;
-    let color = cx.theme().foreground.opacity(0.2);
+    // Guide lines are recessed chrome, drawn from a wash so their weight is
+    // independent of the theme polarity.
+    let color = crate::wash(cx.theme().background, Contrast::TRACK);
     let immediate_parent_ix = self.model.parent_index(ix);
 
     // Ancestor continuation lines (VS Code style), precomputed per entry in
-    // the model's structural cache; here we only map flags to elements.
+    // the model's structural cache; here the flags only map to elements.
     for (ancestor_depth, &has_line) in self.model.ancestor_guides(ix).iter().enumerate() {
       if has_line {
         layers.push(
@@ -706,8 +705,8 @@ impl Tree {
 
   /// Set a context menu builder for right-click menus.
   ///
-  /// The callback receives `(ix, entry, menu, window, cx)` and should return
-  /// a configured `PopupMenu`.
+  /// The callback receives `(ix, entry, menu, window, cx)` and returns the
+  /// configured `PopupMenu`.
   pub fn context_menu<F>(mut self, builder: F) -> Self
   where
     F:
@@ -746,8 +745,8 @@ impl RenderOnce for Tree {
     let bottom_gap = self.bottom_gap;
 
     self.state.update(cx, |state, _| {
-      // `Tree` is rebuilt by parents on every render; skip write-backs when
-      // the element carries the same `Rc` handles the state already holds.
+      // `Tree` is rebuilt by parents on every render; skip write-backs when the
+      // element carries the same `Rc` handles the state already holds.
       if !Rc::ptr_eq(&state.render_item, &render_item) {
         state.render_item = render_item;
       }

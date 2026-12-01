@@ -53,7 +53,7 @@ pub fn init(cx: &mut App) {
   ]);
 }
 
-/// An menu item in a popup menu.
+/// A menu item in a popup menu.
 pub enum PopupMenuItem {
   /// A menu separator item.
   Separator,
@@ -144,8 +144,7 @@ impl PopupMenuItem {
   }
 
   /// Mutable access to the fields shared by all interactive variants (`Item`,
-  /// `ElementItem` and `Submenu`), so the builders below do not have to repeat
-  /// the same per-variant match.
+  /// `ElementItem` and `Submenu`).
   fn interactive_mut(&mut self) -> Option<(&mut Option<Icon>, &mut bool)> {
     match self {
       PopupMenuItem::Item { icon, disabled, .. }
@@ -359,12 +358,10 @@ impl PopupMenu {
     cx.new(|cx| f(Self::new(cx), window, cx))
   }
 
-  /// Set the focus handle of Entity to handle actions.
+  /// Set the focus handle of the entity that handles actions.
   ///
-  /// When the menu is dismissed or before an action is triggered, the focus
-  /// will be returned to this handle.
-  ///
-  /// Then the action will be dispatched to this handle.
+  /// Focus returns to this handle when the menu is dismissed, and actions are
+  /// dispatched to it.
   pub fn action_context(mut self, handle: FocusHandle) -> Self {
     self.action_context = Some(handle);
     self
@@ -384,7 +381,7 @@ impl PopupMenu {
 
   /// Set max height of the popup menu, default is half of the window height.
   ///
-  /// Every menu is height-bounded and scrolls on its own — with a built-in
+  /// A menu is height-bounded and scrolls on its own — with a built-in
   /// scrollbar — once its items outgrow the bound.
   pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
     self.max_height = Some(height.into());
@@ -1011,6 +1008,9 @@ impl PopupMenu {
       None
     };
 
+    // `selected_index` follows the pointer, so a plain item paints the *hover*
+    // layer rather than the selection one. The submenu branch below still uses
+    // this to decide whether its child menu is open.
     let selected = self.selected_index == Some(ix);
     const EDGE_PADDING: Pixels = px(4.);
 
@@ -1038,8 +1038,9 @@ impl PopupMenu {
 
         Button::new(("element-item", ix))
           .flat()
+          // Same card backdrop as the other item kinds above.
           .expand(true)
-          .selected(selected)
+          .selected(false)
           .disabled(disabled)
           .on_hover(cx.listener(move |this, hovered, _, cx| {
             let target = if *hovered { Some(ix) } else { None };
@@ -1086,7 +1087,10 @@ impl PopupMenu {
         Button::new(("item", ix))
           .flat()
           .expand(true)
-          .selected(selected)
+          // Hovering is the button's own hover layer, not `selected`:
+          // `selected_index` follows the pointer here, and the menu has no
+          // separate "chosen" state to draw, so nothing is passed to
+          // `selected`.
           .disabled(disabled)
           .on_hover(cx.listener(move |this, hovered, _, cx| {
             let target = if *hovered { Some(ix) } else { None };

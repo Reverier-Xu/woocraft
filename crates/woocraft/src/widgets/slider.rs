@@ -1093,7 +1093,7 @@ impl RenderOnce for Slider {
     let thumb_main_rest = self.size.em(0.25).to_pixels(rem);
     let thumb_main_hover = self.size.em(0.5).to_pixels(rem);
     let thumb_main = thumb_main_rest + (thumb_main_hover - thumb_main_rest) * hover_t;
-    let thumb_opacity = 0.6 + 0.2 * hover_t;
+
     let travel_inset = thumb_cross / 2.0;
 
     // The pill every thumb is drawn as, built once so a pending thumb differs
@@ -1103,23 +1103,15 @@ impl RenderOnce for Slider {
       main: thumb_main,
       cross: thumb_cross,
       radius: self.size.em(0.125),
-      // The control's own neutral with 20% of the primary colour, so the thumb
-      // belongs to the track it fills without matching it exactly.
-      color: cx
-        .theme()
-        .foreground
-        .blend(cx.theme().primary.opacity(0.2))
-        .opacity(thumb_opacity),
+      // The control's own ink, tinted with the fill it belongs to — the same
+      // thumb a switch draws, so the two controls cannot drift apart.
+      color: crate::thumb_color(&cx.theme().colors, cx.theme().primary, hover_t),
     };
 
     // The same pill tinted with the warning colour, so a pending value reads as
     // a thumb rather than as a different kind of mark.
     let pending_pill = ThumbPill {
-      color: cx
-        .theme()
-        .foreground
-        .blend(cx.theme().warning.opacity(0.2))
-        .opacity(0.8),
+      color: crate::thumb_color(&cx.theme().colors, cx.theme().warning, hover_t),
       ..pill
     };
 

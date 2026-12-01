@@ -1,19 +1,7 @@
 //! Toggle switch component for boolean state selection.
 //!
-//! Switch provides an animated toggle between on/off states. Smoother and more
-//! touch-friendly than checkbox for binary choices. Animated sliding thumb
-//! indicates state change. Supports 4 color variants (Primary, Success,
-//! Warning, Danger) and optional label text. Common in settings panels, feature
-//! toggles, and mobile-style UI.
-//!
-//! # Features
-//! - **Animated Toggle**: Smooth sliding animation when toggled
-//! - **Two-State**: On/off boolean with clear visual indication
-//! - **Variants**: Color variants (Primary, Success, Warning, Danger)
-//! - **Optional Label**: Display text label next to switch
-//! - **Click & Keyboard**: Click to toggle or press Space
-//! - **Disabled State**: Prevent toggling and dim appearance
-//! - **Size Variants**: Small, Medium, Large sizing
+//! Switch toggles between on/off states with an animated sliding thumb, in four
+//! colour variants (Primary, Success, Warning, Danger), with an optional label.
 //!
 //! # Example
 //! ```rust,ignore
@@ -43,11 +31,11 @@ type SwitchClickHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// Color variant for switch control.
 ///
-/// Determines the color of the switch thumb when in the "on" state.
-/// - Primary (default): Uses theme primary color (usually blue)
-/// - Success: Green, for positive/enabled states
-/// - Warning: Yellow/orange, for caution
-/// - Danger: Red, for destructive or critical toggles
+/// Selects the color of the filled track in the "on" state.
+/// - Primary (default): theme primary color
+/// - Success: green, for positive/enabled states
+/// - Warning: yellow/orange, for caution
+/// - Danger: red, for destructive or critical toggles
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SwitchVariant {
   /// Primary color. Default.
@@ -62,14 +50,11 @@ pub enum SwitchVariant {
 }
 
 /// Convenience trait for types that support switch variant styling.
-///
-/// Provides shorthand methods for setting switch color variants without
-/// explicitly constructing `SwitchVariant` enum values.
 pub trait SwitchVariants: Sized {
   /// Set the switch variant directly.
   fn with_variant(self, variant: SwitchVariant) -> Self;
 
-  /// Set switch to Primary variant (default, blue).
+  /// Set switch to Primary variant (default).
   fn primary(self) -> Self {
     self.with_variant(SwitchVariant::Primary)
   }
@@ -91,12 +76,9 @@ pub trait SwitchVariants: Sized {
 }
 
 #[derive(IntoElement)]
-/// Animated toggle switch for boolean on/off selection.
+/// Toggle switch for boolean on/off selection.
 ///
-/// Switch renders as a rounded pill-shaped control with an animated sliding
-/// thumb. Toggled by clicking or pressing Space. Uses smooth animation to
-/// indicate state change. Great for settings, feature toggles, and any binary
-/// on/off configuration.
+/// A rounded pill with an animated sliding thumb, toggled by clicking.
 pub struct Switch {
   id: ElementId,
   style: StyleRefinement,
@@ -111,8 +93,8 @@ pub struct Switch {
 impl Switch {
   /// Creates a new switch in the "off" (false) state.
   ///
-  /// The `id` is required to maintain state and keyboard focus across renders.
-  /// Default size is Medium with Primary color variant.
+  /// The `id` keys the element's retained state across renders. Default size is
+  /// Medium with the Primary variant.
   pub fn new(id: impl Into<ElementId>) -> Self {
     Self {
       id: id.into(),
@@ -128,8 +110,8 @@ impl Switch {
 
   /// Sets the initial checked state (on/off).
   ///
-  /// Pass `true` for the "on" state (thumb slides right, colored active color),
-  /// or `false` for the "off" state (thumb stays left, muted color).
+  /// `true` fills the track and moves the thumb right; `false` leaves the thumb
+  /// left over the muted track.
   pub fn checked(mut self, checked: bool) -> Self {
     self.checked = checked;
     self
@@ -146,8 +128,7 @@ impl Switch {
 
   /// Sets a callback handler invoked when the user clicks the switch.
   ///
-  /// The handler receives the new boolean state after toggle.
-  /// Called with `true` when switched on, `false` when switched off.
+  /// The handler receives the state the switch is toggled into.
   pub fn on_click<F>(mut self, handler: F) -> Self
   where
     F: Fn(&bool, &mut Window, &mut App) + 'static, {
@@ -172,10 +153,9 @@ impl RenderOnce for Switch {
     let checked = self.checked;
     let id = self.id.clone();
 
-    // Motion policy: a keyed target-value transition replaces the previous
-    // settle-timer scheme. Interrupting a toggle mid-flight reverses from the
-    // sampled value instead of snapping back to the animation's start, and
-    // reduced motion resolves the target immediately without frames.
+    // A keyed target-value transition: interrupting a toggle mid-flight
+    // reverses from the sampled value, and reduced motion resolves the target
+    // immediately without frames.
     let policy = Transition::new(if self.disabled {
       Duration::ZERO
     } else {
@@ -189,8 +169,8 @@ impl RenderOnce for Switch {
     let track_thickness = self.size.track_thickness().to_pixels(rem_size);
     let track_radius = self.size.component_radius();
     // Thumb: a borderless text-colored pill, 0.25em × 1em at rest, growing to
-    // 0.5em wide and brightening on hover. Its center always stays 0.5em
-    // away from the track ends.
+    // 0.5em wide on hover. Its center stays `thumb_inset` away from the track
+    // ends.
     let thumb_h = self.size.thumb_size().to_pixels(rem_size);
     let thumb_w_rest = self.size.em(0.25).to_pixels(rem_size);
     let thumb_w_hover = self.size.em(0.5).to_pixels(rem_size);
@@ -208,8 +188,8 @@ impl RenderOnce for Switch {
     let track_bg = crate::fill_track_color(cx.theme(), active_color);
 
     // Hover grows and brightens the thumb through the same interruptible
-    // target-value transition scheme as the toggle; the hover flag itself is
-    // keyed element state fed by the track's hover listener.
+    // transition; the hover flag is keyed element state fed by the track's
+    // hover listener.
     let hover_state = window.use_keyed_state((id.clone(), "thumb-hovered"), cx, |_, _| false);
     let hover_policy = Transition::new(if self.disabled {
       Duration::ZERO
@@ -225,7 +205,7 @@ impl RenderOnce for Switch {
       cx,
     );
     let thumb_w = thumb_w_rest + (thumb_w_hover - thumb_w_rest) * hover_t;
-    let thumb_opacity = 0.6 + 0.2 * hover_t;
+    let thumb_color = crate::thumb_color(&cx.theme().colors, active_color, hover_t);
 
     // One normalized progress drives the thumb slide and the filled track.
     let progress = transition(
@@ -237,11 +217,10 @@ impl RenderOnce for Switch {
     );
 
     let thumb_x = thumb_inset + (track_w - thumb_inset * 2.) * progress - thumb_w / 2.;
-    // The filled span runs between the thumb's travel endpoints, exactly like
-    // the slider's fill: half a thumb of padding at either end, and the rest
-    // split between the filled and unfilled parts. Expressing it as two flex
-    // shares means the layout does the arithmetic instead of an absolute width
-    // being recomputed here.
+    // The filled span runs between the thumb's travel endpoints, half a thumb
+    // of padding at either end, and the rest split between the filled and
+    // unfilled parts. Expressing it as two flex shares lets the layout do the
+    // arithmetic instead of an absolute width recomputed here.
     let filled_share = progress.max(0.0);
     let unfilled_share = (1.0 - progress).max(0.0);
     let fill_color = if self.disabled {
@@ -270,8 +249,7 @@ impl RenderOnce for Switch {
       .w(thumb_w)
       .h(thumb_h)
       .rounded(thumb_radius)
-      .bg(cx.theme().foreground.opacity(thumb_opacity))
-      .when(self.disabled, |this| this.opacity(0.7))
+      .bg(thumb_color)
       .into_any_element();
 
     h_flex()
@@ -303,7 +281,7 @@ impl RenderOnce for Switch {
               // A flex row of three parts — padding, fill, remainder — so the
               // fill's extent follows the toggle's progress without an absolute
               // width being computed for it. The padding at each end is half the
-              // thumb's inset, which leaves the fill a travel of
+              // thumb's inset, leaving the fill a travel of
               // `track_w - thumb_inset` — the distance the thumb's centre moves.
               .flex()
               .flex_row()
@@ -312,7 +290,7 @@ impl RenderOnce for Switch {
                   .h_full()
                   .w(thumb_inset / 2.0)
                   .flex_shrink_0()
-                  // The leading stub continues the fill, so a toggle that is on
+                  // The leading stub continues the fill so a toggle that is on
                   // reads as filled to the edge instead of showing a notch.
                   .when(progress > f32::EPSILON, |this| this.bg(fill_color)),
               )

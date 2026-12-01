@@ -53,29 +53,30 @@ struct VisibleRowLayout {
   byte_range: Range<usize>,
 }
 
-/// Content cache key for the ViewportElement. This captures the inputs that
-/// affect text shaping, syntax highlighting and line-number rendering, but
-/// deliberately excludes `bounds`. During resize the editor bounds change
-/// every frame; by splitting content from geometry we can reuse the expensive
-/// shaping/highlighting work while only rebuilding paths/cursor which depend
-/// on the absolute bounds.
+/// Content cache key for the ViewportElement. Captures the inputs that affect
+/// text shaping, syntax highlighting and line-number rendering, but
+/// deliberately excludes `bounds`: those change on every frame during a resize,
+/// and splitting content from geometry lets the expensive shaping/highlighting
+/// work be reused while only the bounds-dependent paths and cursor are rebuilt.
 #[derive(Clone, PartialEq)]
 struct ContentCacheKey {
   top_row: usize,
   visible_range_offset: Range<usize>,
-  /// Monotonic revision of `InputState::text`. Replaces cloning the whole
-  /// Rope into the key on every frame.
+  /// Monotonic revision of `InputState::text`, so the key does not have to
+  /// clone the whole Rope every frame.
   text_revision: u64,
   selected_range: Selection,
   selection_reversed: bool,
   ime_marked_range: Option<Selection>,
   masked: bool,
   line_number: bool,
+  /// Soft wrap affects how lines are split into shaped rows, so the cached
+  /// content must be rebuilt when the mode changes.
+  soft_wrap: bool,
   text_style: ContentTextStyleKey,
   hover_symbol_range: Range<usize>,
-  /// Monotonic revisions of LSP/search data. Replace the previous raw-pointer
-  /// comparisons, which could mis-hit when a freed allocation was reused for
-  /// the new data (ABA).
+  /// Monotonic revisions of LSP/search data, compared instead of raw pointers
+  /// (a freed allocation reused for the new data would alias).
   hover_locations_revision: u64,
   document_colors_revision: u64,
   search_matched_ranges_revision: u64,
@@ -108,9 +109,9 @@ impl ContentTextStyleKey {
   }
 }
 
-/// Copyable identity of the theme inputs a [`HighlightTheme`] is built from.
-/// Lets the element cache reuse the built theme until the theme tokens really
-/// change (`ThemeTokens` holds plain `f32` fields and has no `PartialEq`).
+/// Copyable identity of the theme inputs a [`HighlightTheme`] is built from,
+/// so the element can reuse the built theme until the tokens really change
+/// (`ThemeTokens` holds plain `f32` fields and has no `PartialEq`).
 #[derive(Clone, Copy)]
 struct HighlightThemeSource {
   mode: ThemeMode,
@@ -141,12 +142,17 @@ impl PartialEq for HighlightThemeSource {
   }
 }
 
-/// Cached content-independent-of-bounds.
+/// Cached content, independent of bounds.
 #[derive(Clone)]
 struct Content {
   lines: Vec<LineLayout>,
   line_numbers: Option<Vec<SmallVec<[ShapedLine; 1]>>>,
   current_row: Option<usize>,
+  /// Widest line among the rows shaped this frame; the horizontal scroll
+  /// extent in no-wrap mode. Only visible rows are measured — scanning the
+  /// whole document would couple the view to a content source it does not
+  /// own (see [`super::EditorBackend`]).
+  visible_content_width: Pixels,
 }
 
 #[derive(Clone)]
@@ -184,8 +190,8 @@ impl ViewportElement {
 
   fn paint_mouse_listeners(&mut self, window: &mut Window, cx: &mut App) {
     // Only install the global window listeners while the user is actively
-    // interacting with this editor. This avoids accumulating 2N always-on
-    // window listeners when N editor panels are present.
+    // interacting with this editor, so N editor panels do not accumulate 2N
+    // always-on window listeners.
     let needs_listeners = {
       let state = self.state.read(cx);
       state.scrollbar_dragging || state.selecting
@@ -237,10 +243,10 @@ impl ViewportElement {
           return;
         }
         state.update(cx, |state, cx| {
-          // Gesture end is a window-level concern (same model as Zed's
-          // editor): a drag that started in this editor can be released
-          // anywhere — over another element or outside the window entirely —
-          // and the element-level `on_mouse_up` never fires in that case.
+          // Gesture end is a window-level concern: a drag that started in this
+          // editor can be released anywhere — over another element or outside
+          // the window entirely — and the element-level `on_mouse_up` never
+          // fires in that case.
           state.on_mouse_up(event, window, cx);
           cx.notify();
         });
@@ -358,7 +364,7 @@ impl ViewportElement {
     let cursor_height = (line_height - px(1.)).max(px(1.));
     let cursor_bounds = Bounds::new(
       point(
-        bounds.left() + pos.x + line_number_width,
+        bounds.left() + pos.x + line_number_width - last_layout.scroll_x,
         bounds.top() + offset_y + pos.y + ((line_height - cursor_height) / 2.),
       ),
       size(CURSOR_WIDTH, cursor_height),
@@ -383,7 +389,7 @@ impl ViewportElement {
     let line_height = last_layout.line_height;
     let lines = &last_layout.lines;
     let line_number_width = last_layout.line_number_width;
-    let path_origin = bounds.origin + point(line_number_width, px(0.));
+    let path_origin = bounds.origin + point(line_number_width - last_layout.scroll_x, px(0.));
 
     let start_ix = range.start;
     let end_ix = range.end;
@@ -560,16 +566,17 @@ impl ViewportElement {
       whitespace_indicators,
     } = params;
     let mut lines = vec![];
-    let wrap_width = last_layout.wrap_width.unwrap_or(last_layout.content_width);
+    // Soft wrap off means there is no wrap width to measure against; the
+    // masked-interval shortcut is only meaningful while wrapping.
+    let wrap_width = last_layout.wrap_width;
     // Masked text is a repetition of the same ASCII `*`, so wrap points fall
-    // at a fixed character interval. Measure the interval once and derive
-    // every row's wrap points arithmetically instead of shaping each row.
-    let masked_wrap_chunk = if state.masked {
-      Some(Self::masked_wrap_chunk(
+    // at a fixed character interval: measure the interval once and derive every
+    // row's wrap points arithmetically instead of shaping each row.
+    let masked_wrap_chunk = match (state.masked, wrap_width) {
+      (true, Some(wrap_width)) => Some(Self::masked_wrap_chunk(
         &font, font_size, wrap_width, window,
-      ))
-    } else {
-      None
+      )),
+      _ => None,
     };
     for visible_line in last_layout.visible_lines.iter() {
       let row = visible_line.row;
@@ -588,21 +595,26 @@ impl ViewportElement {
 
       let (line, wrapped_ranges) = if state.masked {
         let line = display_text.slice_line(row).to_string();
-        let chunk = masked_wrap_chunk.expect("masked wrap chunk measured above");
-        let mut wrapped = Vec::new();
-        let mut start: usize = 0;
-        while let Some(end) = start.checked_add(chunk) {
-          if end >= line.len() {
-            break;
+        let wrapped_ranges = match masked_wrap_chunk {
+          Some(chunk) => {
+            let mut wrapped = Vec::new();
+            let mut start: usize = 0;
+            while let Some(end) = start.checked_add(chunk) {
+              if end >= line.len() {
+                break;
+              }
+              wrapped.push(start..end);
+              start = end;
+            }
+            wrapped.push(start..line.len());
+            wrapped
+              .get(visible_line.wrap_range.clone())
+              .map(ToOwned::to_owned)
+              .unwrap_or_else(|| std::iter::once(0..line.len()).collect())
           }
-          wrapped.push(start..end);
-          start = end;
-        }
-        wrapped.push(start..line.len());
-        let wrapped_ranges = wrapped
-          .get(visible_line.wrap_range.clone())
-          .map(ToOwned::to_owned)
-          .unwrap_or_else(|| std::iter::once(0..line.len()).collect());
+          // No soft wrap: one display row per logical line.
+          None => std::iter::once(0..line.len()).collect(),
+        };
         (line, wrapped_ranges)
       } else {
         let line = display_text
@@ -672,9 +684,9 @@ impl ViewportElement {
 
   /// Measure how many masked characters (`*`) fit into one wrapped row for the
   /// given font and width. All masked characters share the same glyph advance,
-  /// so a single probe line is enough to derive the interval arithmetically.
-  /// Falls back to the probe length itself when even the probe fits, which
-  /// only happens for sub-pixel glyph advances.
+  /// so a single probe line is enough to derive the interval arithmetically;
+  /// the probe length is returned when even the probe fits, which only happens
+  /// for sub-pixel glyph advances.
   fn masked_wrap_chunk(
     font: &Font, font_size: Pixels, wrap_width: Pixels, window: &mut Window,
   ) -> usize {
@@ -774,10 +786,13 @@ impl Element for ViewportElement {
     });
     let state = self.state.read(cx);
     let line_height = window.line_height();
-    let wrap_width = (bounds.size.width - line_number_width).max(px(1.0));
+    // Width available to the text itself: the viewport minus the line-number
+    // gutter. In no-wrap mode this is only the visible window onto wider
+    // content, so it is passed to the wrap sync as the viewport width.
+    let viewport_width = (bounds.size.width - line_number_width).max(px(1.0));
     let _ = state;
     self.state.update(cx, |state, cx| {
-      state.sync_wrap_metrics_for_view(wrap_width, window, cx);
+      state.sync_wrap_metrics_for_view(viewport_width, window, cx);
       state.clamp_top_row(line_height);
       state.maintain_follow_output(line_height, cx);
     });
@@ -814,7 +829,9 @@ impl Element for ViewportElement {
     };
 
     let text_style = window.text_style();
-    let wrap_width = Some(wrap_width);
+    // The wrap width the text wrapper was built with; `None` disables soft
+    // wrap, which makes `layout_lines` keep one display row per logical line.
+    let wrap_width = state.wrap_width_for(viewport_width);
 
     let document_colors = state
       .lsp
@@ -831,6 +848,14 @@ impl Element for ViewportElement {
       .unwrap_or(0);
     let text_align = state.text_align;
     let line_number_enabled = state.mode.line_number();
+    // Horizontal offset: always zero while soft wrap is on. In no-wrap mode
+    // the real bound is the content width, which is only known once the lines
+    // are shaped — so this is clamped again after `compute_content` below.
+    let scroll_x = if wrap_width.is_some() {
+      px(0.)
+    } else {
+      state.scroll_x.max(px(0.))
+    };
     let cursor_row = {
       let cursor = state.cursor();
       state.text.offset_to_point(cursor).row
@@ -847,6 +872,7 @@ impl Element for ViewportElement {
       ime_marked_range,
       masked: state.masked,
       line_number: line_number_enabled,
+      soft_wrap: wrap_width.is_some(),
       text_style: text_style_key,
       hover_symbol_range,
       hover_locations_revision,
@@ -932,12 +958,14 @@ impl Element for ViewportElement {
         visible_range_offset: visible_start_offset..visible_end_offset,
         line_height,
         wrap_width,
+        scroll_x,
+        visible_content_width: viewport_width,
         line_number_width,
         lines: Rc::new(vec![]),
         visible_lines: Rc::clone(&visible_lines),
         cursor_bounds: None,
         text_align,
-        content_width: bounds.size.width - line_number_width,
+        content_width: viewport_width,
       };
       let lines = Self::layout_lines(
         self.state.read(cx),
@@ -953,6 +981,13 @@ impl Element for ViewportElement {
         window,
       );
       content_last_layout.lines = Rc::new(lines);
+      // Widest line among the shaped (visible) rows: with soft wrap on this
+      // never exceeds the viewport, with it off it is the scroll extent.
+      content_last_layout.visible_content_width = content_last_layout
+        .lines
+        .iter()
+        .map(|line| line.longest_width)
+        .fold(viewport_width, Pixels::max);
 
       let current_row = content_last_layout
         .visible_lines
@@ -967,10 +1002,12 @@ impl Element for ViewportElement {
           let line_number_text = self.state.read(cx).line_number_text_for_row(row as u64);
           let line_no: SharedString = line_number_text.into();
           let line_no_len = line_no.len();
+          // The theme solves both line-number steps
+          // (`editor_active_line_number` and `editor_line_number`).
           let color = if current_row == Some(row) {
-            cx.theme().primary
+            cx.theme().editor_active_line_number
           } else {
-            cx.theme().muted_foreground
+            cx.theme().editor_line_number
           };
           let runs = vec![TextRun {
             len: line_no_len,
@@ -1000,12 +1037,13 @@ impl Element for ViewportElement {
         lines: (*content_last_layout.lines).clone(),
         line_numbers,
         current_row,
+        visible_content_width: content_last_layout.visible_content_width,
       }
     };
 
     let content = if let Some(id) = id {
       window.with_element_state(id, |cache: Option<ContentCache>, window| {
-        // Reuse the highlight theme while the theme source is unchanged;
+        // Reuse the highlight theme while the theme source is unchanged, and
         // rebuild it only when the active theme really changed.
         let highlight_theme = match &cache {
           Some(cache) if cache.highlight_theme_source == highlight_theme_source => {
@@ -1040,18 +1078,28 @@ impl Element for ViewportElement {
       compute_content(window, &highlight_theme)
     };
 
+    // Clamp against the width measured by this frame's shaping, so a scroll
+    // requested right after switching wrap modes is not dropped.
+    let scroll_x = if wrap_width.is_some() {
+      px(0.)
+    } else {
+      viewport::clamp_scroll_x(scroll_x, content.visible_content_width, viewport_width)
+    };
+
     let mut last_layout = LastLayout {
       visible_range: visible_range.clone(),
       visible_top: px(0.),
       visible_range_offset: visible_start_offset..visible_end_offset,
       line_height,
       wrap_width,
+      scroll_x,
+      visible_content_width: content.visible_content_width,
       line_number_width,
       lines: Rc::new(content.lines),
       visible_lines: Rc::clone(&visible_lines),
       cursor_bounds: None,
       text_align,
-      content_width: bounds.size.width - line_number_width,
+      content_width: viewport_width,
     };
 
     last_layout.cursor_bounds = self.layout_cursor(&last_layout, bounds, window, cx).0;
@@ -1090,6 +1138,10 @@ impl Element for ViewportElement {
     let focus_handle = state_for_caret.focus_handle.clone();
     let show_cursor = state_for_caret.show_cursor(window, cx);
     let caret_opacity = state_for_caret.caret_opacity(cx);
+    let line_number_width = state_for_caret
+      .last_layout
+      .as_ref()
+      .map_or(px(0.), |layout| layout.line_number_width);
     let _ = state_for_caret;
     let focused = focus_handle.is_focused(window);
     let bounds = prepaint.bounds;
@@ -1098,6 +1150,20 @@ impl Element for ViewportElement {
       &focus_handle,
       ElementInputHandler::new(bounds, self.state.clone()),
       cx,
+    );
+
+    // Text (and everything anchored to it) is clipped to the area right of the
+    // line-number gutter, so in no-wrap mode a line scrolled to the left slides
+    // under the gutter instead of over it.
+    let text_mask = Bounds::new(
+      point(
+        input_bounds.origin.x + line_number_width,
+        input_bounds.origin.y,
+      ),
+      size(
+        (input_bounds.size.width - line_number_width).max(px(0.)),
+        input_bounds.size.height,
+      ),
     );
 
     window.with_content_mask(
@@ -1126,41 +1192,46 @@ impl Element for ViewportElement {
           }
         }
 
-        if let Some(path) = prepaint.selection_path.take() {
-          window.paint_path(path, cx.theme().selection);
-        }
-        if let Some(path) = prepaint.hover_highlight_path.take() {
-          window.paint_path(path, cx.theme().selection.opacity(0.35));
-        }
-        for (path, is_current) in prepaint.search_match_paths.drain(..) {
-          let color = if is_current {
-            cx.theme().warning
-          } else {
-            cx.theme().warning.opacity(0.35)
-          };
-          window.paint_path(path, color);
-        }
-        for (path, color) in prepaint.document_color_paths.drain(..) {
-          window.paint_path(path, color.opacity(0.45));
-        }
-        if let Some(path) = prepaint.indent_guides_path.take() {
-          window.paint_path(path, cx.theme().foreground.opacity(0.2));
-        }
-        if let Some(path) = prepaint.active_indent_guide_path.take() {
-          window.paint_path(path, cx.theme().foreground.opacity(0.3));
-        }
+        let caret_bounds = prepaint.last_layout.cursor_bounds;
+        window.with_content_mask(Some(ContentMask { bounds: text_mask }), |window| {
+          if let Some(path) = prepaint.selection_path.take() {
+            window.paint_path(path, cx.theme().selection);
+          }
+          if let Some(path) = prepaint.hover_highlight_path.take() {
+            window.paint_path(path, cx.theme().selection.opacity(0.35));
+          }
+          for (path, is_current) in prepaint.search_match_paths.drain(..) {
+            let color = if is_current {
+              cx.theme().warning
+            } else {
+              cx.theme().warning.opacity(0.35)
+            };
+            window.paint_path(path, color);
+          }
+          for (path, color) in prepaint.document_color_paths.drain(..) {
+            window.paint_path(path, color.opacity(0.45));
+          }
+          if let Some(path) = prepaint.indent_guides_path.take() {
+            window.paint_path(path, cx.theme().foreground.opacity(0.2));
+          }
+          if let Some(path) = prepaint.active_indent_guide_path.take() {
+            window.paint_path(path, cx.theme().foreground.opacity(0.3));
+          }
 
-        let mut offset_y = prepaint.last_layout.visible_top;
-        for line in prepaint.last_layout.lines.iter() {
-          let p = point(
-            origin.x + prepaint.last_layout.line_number_width,
-            origin.y + offset_y,
-          );
+          let mut offset_y = prepaint.last_layout.visible_top;
+          // The gutter is painted over the text, so the text scrolls beneath
+          // it: in no-wrap mode it slides left by the horizontal offset while
+          // the line numbers stay pinned.
+          let text_origin_x =
+            origin.x + prepaint.last_layout.line_number_width - prepaint.last_layout.scroll_x;
+          for line in prepaint.last_layout.lines.iter() {
+            let p = point(text_origin_x, origin.y + offset_y);
 
-          line.paint(p, line_height, window, cx);
+            line.paint(p, line_height, window, cx);
 
-          offset_y += line.size(line_height).height;
-        }
+            offset_y += line.size(line_height).height;
+          }
+        });
 
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
           let rem_size = window.rem_size();
@@ -1198,9 +1269,9 @@ impl Element for ViewportElement {
 
         if focused
           && show_cursor
-          && let Some(cursor_bounds) = prepaint.last_layout.cursor_bounds
+          && let Some(cursor_bounds) = caret_bounds
         {
-          paint_caret(window, cursor_bounds, cx.theme().primary, caret_opacity);
+          paint_caret(window, cursor_bounds, cx.theme().caret, caret_opacity);
         }
       },
     );
@@ -1214,6 +1285,29 @@ impl Element for ViewportElement {
         state.display_row_count(),
         viewport::viewport_rows(input_bounds.size.height, prepaint.last_layout.line_height),
       );
+      // Only the *upper* bound comes from this frame's measurement: assigning
+      // `last_layout.scroll_x` unconditionally would undo a scroll requested
+      // after prepaint began (a drag-autoscroll tick or a wheel event), because
+      // that value was computed from the offset as it stood when the frame
+      // started.
+      let content_width = prepaint.last_layout.visible_content_width;
+      let viewport_width = prepaint.last_layout.content_width;
+      // The extent only ever grows for a given content: it is measured from
+      // the visible rows, which stop overflowing as the view scrolls right.
+      // Reset when the content itself changed, otherwise a shorter document
+      // would keep the old extent.
+      if state.scroll_extent_revision != state.text_revision {
+        state.scroll_extent_revision = state.text_revision;
+        state.scroll_extent_x = content_width;
+      } else {
+        state.scroll_extent_x = state.scroll_extent_x.max(content_width);
+      }
+      let max = viewport::max_scroll_x(state.scroll_extent_x, viewport_width);
+      let clamped = state.scroll_x.clamp(px(0.), max);
+      if clamped != state.scroll_x {
+        state.scroll_x = clamped;
+        state.h_scrollbar_handle.sync(clamped, content_width);
+      }
     });
 
     if let Some(hitbox) = prepaint.hover_definition_hitbox.as_ref() {

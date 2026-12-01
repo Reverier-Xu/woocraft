@@ -70,49 +70,29 @@ pub enum TableEvent {
   SelectColumn(usize),
   /// A cell has been selected (clicked or navigated to via keyboard).
   ///
-  /// Emitted when a cell is selected in cell selection mode.
-  /// The first `usize` is the row index, and the second `usize` is the column
-  /// index.
-  ///
-  /// This event is also emitted when navigating between cells using keyboard
-  /// shortcuts.
+  /// The first `usize` is the row index, the second is the column index.
   SelectCell(usize, usize),
-  /// A cell has been double-clicked.
+  /// A cell has been double-clicked in cell selection mode.
   ///
-  /// Emitted when a cell is double-clicked in cell selection mode.
-  /// The first `usize` is the row index, and the second `usize` is the column
-  /// index.
-  ///
-  /// Use this event to trigger actions like opening a detail view or editing
-  /// the cell content.
+  /// The first `usize` is the row index, the second is the column index.
   DoubleClickedCell(usize, usize),
   /// The column widths have changed.
   ///
   /// The `Vec<Pixels>` contains the new widths of all columns.
   ColumnWidthsChanged(Vec<Pixels>),
-  /// A column has been moved.
-  ///
-  /// The first `usize` is the original index of the column,
-  /// and the second `usize` is the new index of the column.
+  /// A column has been moved: from the first index to the second.
   MoveColumn(usize, usize),
   /// A row has been right-clicked.
   ///
   /// Contains the row index, or `None` if right-clicked on an empty area.
-  /// Use this event to show context menus for rows.
   RightClickedRow(Option<usize>),
-  /// A cell has been right-clicked.
+  /// A cell has been right-clicked in cell selection mode.
   ///
-  /// Emitted when a cell is right-clicked in cell selection mode.
-  /// The first `usize` is the row index, and the second `usize` is the column
-  /// index.
-  ///
-  /// Use this event to show context menus specific to the cell content.
-  /// The right-clicked cell becomes the current primary selection before the
-  /// context menu opens.
+  /// The first `usize` is the row index, the second is the column index. The
+  /// right-clicked cell becomes the primary selection before the context menu
+  /// opens.
   RightClickedCell(usize, usize),
   /// The selection has been cleared.
-  ///
-  /// This event is emitted when the selection is cleared.
   ClearSelection,
 }
 
@@ -141,29 +121,22 @@ impl TableVisibleRange {
 ///
 /// # Selection Modes
 ///
-/// The table supports three selection modes:
-/// - **Row Selection**: Select entire rows (default mode)
-/// - **Column Selection**: Select entire columns
-/// - **Cell Selection**: Select individual cells
+/// - **Row**: select entire rows (default)
+/// - **Column**: select entire columns
+/// - **Cell**: select individual cells
 ///
 /// ## Cell Selection
 ///
-/// When `cell_selectable` is enabled, users can:
-/// - Click on cells to select them
-/// - Right-click on cells to select them before opening a context menu
-/// - Double-click on cells to trigger actions
-/// - Navigate between cells using keyboard (arrow keys, Home, End, PageUp,
-///   PageDown, Tab)
-///
-/// When in cell selection mode, a row selector column appears on the left side,
-/// allowing users to select entire rows by clicking on it.
+/// When `cell_selectable` is enabled, users can click cells to select them,
+/// right-click them (the cell is selected before the context menu opens),
+/// double-click them, and navigate between them with the keyboard (arrow keys,
+/// Home, End, PageUp, PageDown, Tab). A row selector column appears on the left
+/// for selecting entire rows.
 ///
 /// # Events
 ///
-/// The table emits the following events related to cell selection:
-/// - [`TableEvent::SelectCell`]: Emitted when a cell is selected
-/// - [`TableEvent::DoubleClickedCell`]: Emitted when a cell is double-clicked
-/// - [`TableEvent::RightClickedCell`]: Emitted when a cell is right-clicked
+/// Cell selection emits [`TableEvent::SelectCell`],
+/// [`TableEvent::DoubleClickedCell`] and [`TableEvent::RightClickedCell`].
 ///
 /// # Example
 ///
@@ -174,7 +147,6 @@ impl TableVisibleRange {
 ///         .row_selectable(true)
 /// });
 ///
-/// // Subscribe to cell events
 /// cx.subscribe(&table_state, |this, table, event, cx| {
 ///     match event {
 ///         TableEvent::SelectCell(row_ix, col_ix) => {
@@ -201,7 +173,7 @@ pub struct TableState<D: TableDelegate> {
   /// Whether the table can loop selection, default is true.
   ///
   /// When the prev/next selection is out of the table bounds, the selection
-  /// will loop to the other side.
+  /// loops to the other side.
   pub loop_selection: bool,
   /// Whether the table can select column.
   pub col_selectable: bool,
@@ -209,12 +181,9 @@ pub struct TableState<D: TableDelegate> {
   pub row_selectable: bool,
   /// Whether the table can select cell, default is true.
   ///
-  /// When enabled:
-  /// - Users can click on individual cells to select them
-  /// - A row selector column appears on the left for selecting entire rows
-  /// - Keyboard navigation works at the cell level (arrow keys move between
-  ///   cells)
-  /// - Right-click and double-click events are supported for cells
+  /// When enabled, individual cells are clickable, a row selector column
+  /// appears on the left, keyboard navigation works at the cell level, and
+  /// right-click and double-click events are emitted for cells.
   pub cell_selectable: bool,
   /// Whether the table can sort.
   pub sortable: bool,
@@ -350,22 +319,20 @@ where
     self
   }
 
-  /// Set to enable/disable cell selection, default is true.
+  /// Set to enable/disable cell selection, default is false.
   ///
-  /// When enabled:
-  /// - Individual cells become selectable by clicking
-  /// - A row selector column appears on the left side
-  /// - Keyboard navigation operates at the cell level
-  /// - Cell-specific events (SelectCell, DoubleClickedCell, RightClickedCell)
-  ///   are emitted
+  /// When enabled, individual cells become selectable by clicking, a row
+  /// selector column appears on the left, keyboard navigation operates at the
+  /// cell level, and cell-specific events (`SelectCell`, `DoubleClickedCell`,
+  /// `RightClickedCell`) are emitted.
   ///
   /// # Example
   ///
   /// ```rust,ignore
   /// let table_state = cx.new(|cx| {
   ///     TableState::new(delegate, cx)
-  ///         .cell_selectable(true)  // Enable cell selection
-  ///         .row_selectable(true)   // Also allow row selection via row selector
+  ///         .cell_selectable(true)
+  ///         .row_selectable(true)
   /// });
   /// ```
   pub fn cell_selectable(mut self, cell_selectable: bool) -> Self {
@@ -380,12 +347,11 @@ where
 
   /// Notify the table that delegate data has changed.
   ///
-  /// Unlike [`refresh`](Self::refresh), this method preserves the current
-  /// selection, scroll position, and right-click state. It only refreshes
-  /// column groups when the column count has changed. Use this after modifying
-  /// delegate data (rows added/removed/reordered) to ensure the table
-  /// reflects the changes without disrupting any open context menus or other
-  /// ephemeral UI state.
+  /// Unlike [`refresh`](Self::refresh), this preserves the current selection,
+  /// scroll position and right-click state, and only rebuilds column groups
+  /// when the column count changed. Use it after modifying delegate data (rows
+  /// added/removed/reordered) to keep open context menus and other ephemeral UI
+  /// state intact.
   pub fn invalidate_data(&mut self, cx: &mut Context<Self>) {
     let old_col_count = self.col_groups.len();
     let new_col_count = self.delegate.columns_count(cx);
@@ -430,7 +396,7 @@ where
     cx.notify();
   }
 
-  // Scroll to the column at the given index.
+  /// Scroll to the column at the given index.
   pub fn scroll_to_col(&mut self, col_ix: usize, cx: &mut Context<Self>) {
     let col_ix = col_ix.saturating_sub(self.fixed_left_cols_count());
 
@@ -543,8 +509,8 @@ where
 
   /// Returns the selected cell as `(row_ix, col_ix)`.
   ///
-  /// Returns `None` if no cell is currently selected or if the table is in
-  /// row/column selection mode.
+  /// Returns `None` if no cell is selected or if the table is in row/column
+  /// selection mode.
   ///
   /// # Example
   ///
@@ -563,10 +529,8 @@ where
 
   /// Sets the selected cell to the given row and column indices.
   ///
-  /// This method:
-  /// - Switches the table to cell selection mode
-  /// - Scrolls to make the cell visible (centered vertically)
-  /// - Emits a [`TableEvent::SelectCell`] event
+  /// Switches the table to cell selection mode, scrolls the cell into view
+  /// (centered vertically) and emits a [`TableEvent::SelectCell`] event.
   ///
   /// # Example
   ///
@@ -613,9 +577,9 @@ where
     cx.notify();
   }
 
-  /// Whether `target` is the current selection highlight: the stored
-  /// selection matches the target index and the active selection mode
-  /// selects that kind of target.
+  /// Whether `target` is the current selection highlight: the stored selection
+  /// matches the target index and the active selection mode selects that kind
+  /// of target.
   fn is_active_selection(&self, target: SelectionTarget) -> bool {
     match target {
       SelectionTarget::Row(row_ix) => {
@@ -666,10 +630,8 @@ where
 
   /// Dump table data.
   ///
-  /// Returns a tuple of (headers, rows) where each row is a vector of cell
-  /// values.
+  /// Returns `(headers, rows)`, each row a vector of cell values.
   pub fn dump(&self, cx: &App) -> (Vec<String>, Vec<Vec<String>>) {
-    // Get header row
     let columns_count = self.delegate.columns_count(cx);
     let mut headers = Vec::with_capacity(columns_count);
     for col_ix in 0..columns_count {
@@ -677,7 +639,6 @@ where
       headers.push(column.name.to_string());
     }
 
-    // Get data rows
     let rows_count = self.delegate.rows_count(cx);
     let mut rows = Vec::with_capacity(rows_count);
     for row_ix in 0..rows_count {
@@ -1158,8 +1119,8 @@ where
   /// Rows apply the horizontal offset themselves (each one is translated by
   /// `horizontal_scroll_handle.offset().x`), so the rows area is not a GPUI
   /// overflow container and GPUI cannot drive it the way it drives the header.
-  /// The vertical wheel stays with the row list underneath, which is why only
-  /// the horizontal component is taken here.
+  /// Only the horizontal component is taken here; the vertical wheel stays with
+  /// the row list underneath.
   fn on_body_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
     let delta = event.delta.pixel_delta(window.line_height());
     if delta.x.is_zero() {
@@ -1179,8 +1140,7 @@ where
 
   /// Scroll table when mouse position is near the edge of the table bounds.
   fn scroll_table_by_col_resizing(&mut self, mouse_position: Point<Pixels>, col_group: &ColGroup) {
-    // Do nothing if pos out of the table bounds right for avoid scroll to the
-    // right.
+    // Past the right edge there is nothing to scroll towards.
     if mouse_position.x > self.bounds.right() {
       return;
     }
@@ -1199,8 +1159,7 @@ where
     self.horizontal_scroll_handle.set_offset(offset);
   }
 
-  /// The `ix`` is the index of the col to resize,
-  /// and the `size` is the new size for the col.
+  /// Resizes column `ix` to `size`, clamped to the column's min/max width.
   fn resize_cols(&mut self, ix: usize, size: Pixels, _: &mut Window, cx: &mut Context<Self>) {
     if !self.col_resizable {
       return;
@@ -1216,7 +1175,6 @@ where
 
     let new_width = size.clamp(col_group.column.min_width, col_group.column.max_width);
 
-    // Only update if it actually changed
     if col_group.current_width() != new_width {
       col_group.preview_width = Some(new_width);
       cx.notify();
@@ -1300,8 +1258,6 @@ where
     &mut self, rows_count: usize, visible_end: usize, window: &mut Window, cx: &mut Context<Self>,
   ) {
     let threshold = self.delegate.load_more_threshold();
-    // Securely handle subtract logic to prevent attempt to subtract with
-    // overflow
     if visible_end >= rows_count.saturating_sub(threshold) {
       // Skip while a previous `load_more` task is still in flight, so fast
       // scrolling near the bottom does not spawn concurrent delegate calls.
@@ -1313,7 +1269,6 @@ where
       self._load_more_task = cx.spawn_in(window, async move |view, window| {
         _ = view.update_in(window, |view, window, cx| {
           view.delegate.load_more(window, cx);
-          // Allow the next load_more once this task finished.
           view.loading_more = false;
         });
       });
@@ -1323,8 +1278,8 @@ where
   fn update_visible_range_if_need(
     &mut self, visible_range: Range<usize>, axis: Axis, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    // Skip when visible range is only 1 item.
-    // The visual_list will use first item to measure.
+    // Skip when the visible range is only 1 item: the virtual list uses the
+    // first item to measure.
     if visible_range.len() <= 1 {
       return;
     }
@@ -1352,8 +1307,7 @@ where
   /// horizontal virtual list.
   ///
   /// The `Rc` is cached on the state and rebuilt only when some scrolled
-  /// column's bounds size changed since the previous frame, instead of
-  /// collecting a fresh `Vec` on every render pass.
+  /// column's bounds size changed since the previous frame.
   fn scrolled_col_sizes(&mut self, left_columns_count: usize) -> Rc<Vec<gpui::Size<Pixels>>> {
     let cached = self.col_sizes.as_ref().filter(|cached| {
       cached.len() == self.col_groups.len().saturating_sub(left_columns_count)
@@ -1412,9 +1366,8 @@ where
       })
   }
 
-  /// Show Column selection style, when the column is selected and the selection
-  /// state is Column. Note: When a cell is selected, column selection style
-  /// is not shown.
+  /// Paints the column selection style when the column is selected and the
+  /// selection mode is Column. A cell selection suppresses it.
   fn render_col_wrap(
     &self, _row_ix: Option<usize>, col_ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) -> Div {
@@ -1426,7 +1379,6 @@ where
         .map(|col_group| col_group.column.selectable)
         .unwrap_or(false);
 
-    // Don't show column selection if a cell is selected
     if self.selection_mode.is_cell() {
       return el;
     }
@@ -1582,9 +1534,9 @@ where
   }
 
   /// Render the column header.
-  /// The children must be one by one items.
-  /// Because the horizontal scroll handle will use the child_item_bounds to
-  /// calculate the item position for itself's `scroll_to_item` method.
+  ///
+  /// The children must be added one by one: the horizontal scroll handle uses
+  /// the child item bounds to compute positions for its `scroll_to_item`.
   fn render_th(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
     let entity_id = cx.entity_id();
     let col_group = self.col_groups.get(col_ix).expect("BUG: invalid col index");
@@ -1644,8 +1596,6 @@ where
                   .border_color(cx.theme().drag_border)
               })
               .on_drop(cx.listener(move |table, drag: &DragColumn, window, cx| {
-                // If the drag col is not the same as the drop col, then swap
-                // the cols.
                 if drag.entity_id != cx.entity_id() {
                   return;
                 }
@@ -1656,7 +1606,8 @@ where
       )
       // resize handle
       .child(self.render_resize_handle(col_ix, window, cx))
-      // to save the bounds of this col.
+      // Save the bounds of this column for the resize drag and the submenu
+      // anchoring.
       .on_prepaint({
         let view = cx.entity().clone();
         move |bounds, _, cx| view.update(cx, |r, _| r.col_groups[col_ix].bounds = bounds)
@@ -1669,7 +1620,7 @@ where
     let view = cx.entity().clone();
     let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
 
-    // Reset fixed head columns bounds, if no fixed columns are present
+    // Reset fixed head columns bounds when there are no fixed columns.
     if left_columns_count == 0 {
       self.fixed_head_cols_bounds = Bounds::default();
     }
@@ -1681,8 +1632,6 @@ where
       .w_full()
       .h(self.options.size.table_row_height())
       .flex_shrink_0()
-      .border_b_1()
-      .border_color(cx.theme().border)
       .text_color(cx.theme().table_head_foreground())
       .refine_style(&style)
       .when(self.cell_selectable, |this| {
@@ -1697,22 +1646,22 @@ where
             .h_full()
             .bg(cx.theme().table_head())
             .children(
-              // The filtered groups above were only used for their count:
-              // render the first `left_columns_count` columns directly to
-              // avoid cloning `col_groups` every frame.
+              // Only the count of fixed groups is used: render the first
+              // `left_columns_count` columns directly.
               (0..left_columns_count).map(|col_ix| self.render_th(col_ix, window, cx)),
             )
             .child(
-              // Fixed columns border
+              // The pinned-column seam is a real 1px div, not a border on the
+              // cell: a control never draws a single-side border, and a divider
+              // that is its own box cannot shift the columns beside it.
               div()
                 .absolute()
                 .top_0()
                 .right_0()
                 .bottom_0()
-                .w_0()
+                .w(px(1.0))
                 .flex_shrink_0()
-                .border_r_1()
-                .border_color(cx.theme().border),
+                .bg(cx.theme().border),
             )
             .on_prepaint(move |bounds, _, cx| {
               view.update(cx, |r, _| r.fixed_head_cols_bounds = bounds)
@@ -1797,11 +1746,17 @@ where
         .h(row_height)
         .when(is_stripe_row, |this| this.bg(cx.theme().table_even()))
         .refine_style(&style)
-        .hover(|this| {
-          if is_selected {
-            this
-          } else {
-            this.bg(cx.theme().table_hover())
+        // Hover builds on the current state instead of replacing it: a
+        // selected row brightens past its selection rather than dropping back
+        // to the plain hover wash.
+        .hover({
+          let states = cx.theme().state;
+          move |this| {
+            if is_selected {
+              this.bg(states.selected_hover)
+            } else {
+              this.bg(states.hover)
+            }
           }
         })
         .when(self.cell_selectable, |this| {
@@ -1818,16 +1773,16 @@ where
                   .map(|col_ix| self.render_table_cell(row_ix, col_ix, window, cx)),
               )
               .child(
-                // Fixed columns border
+                // The pinned-column seam, as its own 1px box — see the header
+                // seam above.
                 div()
                   .absolute()
                   .top_0()
                   .right_0()
                   .bottom_0()
-                  .w_0()
+                  .w(px(1.0))
                   .flex_shrink_0()
-                  .border_r_1()
-                  .border_color(cx.theme().border),
+                  .bg(cx.theme().border),
               ),
           )
         })
@@ -1861,8 +1816,7 @@ where
             )
             .child(self.delegate.render_last_empty_col(window, cx)),
         )
-        // Row selected style
-        // Note: Don't show row selection if a cell is selected
+        // Row selected style. A cell selection suppresses the row highlight.
         .when(
           self.is_active_selection(SelectionTarget::Row(row_ix)),
           |this| this.child(div().absolute().inset_0().bg(cx.theme().table_active())),
@@ -1877,7 +1831,7 @@ where
           this.on_row_left_click(e, row_ix, window, cx);
         }))
     } else {
-      // Render fake rows to fill the rest table space
+      // Fake rows fill the rest of the table space.
       self
         .delegate
         .render_tr(row_ix, window, cx)
@@ -1885,7 +1839,7 @@ where
         .h(row_height)
         .when(is_stripe_row, |this| this.bg(cx.theme().table_even()))
         .when(self.cell_selectable, |this| {
-          // Render empty row selector cell for fake rows
+          // Empty row selector cell for fake rows.
           this.child(
             div()
               .w(rems(2.5))
@@ -2056,6 +2010,16 @@ where
         }),
       )
       .child(self.render_table_header(left_columns_count, window, cx))
+      // The header rule is its own 1px box: a border on the header row would
+      // make it `table_row_height + 1` tall and push every row below it out of
+      // step with the body's own row grid.
+      .child(
+        div()
+          .flex_shrink_0()
+          .w_full()
+          .h(px(1.0))
+          .bg(cx.theme().border),
+      )
       .map(|this| {
         if rows_count == 0 {
           this.children(empty_view)
@@ -2100,7 +2064,7 @@ where
                       Vec::with_capacity(visible_range.end.saturating_sub(visible_range.start));
 
                     visible_range.for_each(|row_ix| {
-                      // Render bottom gap placeholder
+                      // Bottom gap placeholder.
                       if row_ix >= rows_count + extra_rows_count {
                         if let Some(gap) = bottom_gap {
                           items.push(div().h(gap).into_any_element());

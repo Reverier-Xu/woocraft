@@ -7,7 +7,7 @@ use std::{
 use gpui::{
   Action, App, AppContext as _, Bounds, ClipboardItem, Context, Corners, DispatchPhase, Element,
   ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-  GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding,
+  GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding,
   KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
   ParentElement as _, Pixels, Render, RenderOnce, SharedString, StyleRefinement, Styled, TextStyle,
   UTF16Selection, Window, actions, div, point, prelude::FluentBuilder as _, px, relative, rems,
@@ -119,8 +119,8 @@ pub fn init(cx: &mut App) {
 
 #[derive(Clone)]
 pub enum InputEvent {
-  /// Emitted when the input text changes (via user input or programmatic
-  /// update).
+  /// Emitted when the input text changes, via user input or programmatic
+  /// update.
   Change,
   /// Emitted when the user presses Enter. `secondary` is true for Shift+Enter.
   PressEnter { secondary: bool },
@@ -137,8 +137,8 @@ struct Snapshot {
 }
 
 /// Fingerprint of the inputs that determine the shaped display line: text
-/// content, masking, and the effective text style. The cached shaping is
-/// reused only while this fingerprint still matches the state.
+/// content, masking, and the effective text style. The cached shaping is reused
+/// only while this fingerprint still matches the state.
 struct DisplayFingerprint {
   text_hash: u64,
   masked: bool,
@@ -146,8 +146,8 @@ struct DisplayFingerprint {
 }
 
 impl DisplayFingerprint {
-  /// Checks the fingerprint against the current state without cloning; only
-  /// the text hash is recomputed (O(n) over the text, no allocation).
+  /// Checks the fingerprint against the current state without cloning; only the
+  /// text hash is recomputed (O(n) over the text, no allocation).
   fn matches(&self, state: &InputState) -> bool {
     if self.masked != state.masked {
       return false;
@@ -166,8 +166,8 @@ impl DisplayFingerprint {
 }
 
 /// Cached display text and its shaped line, shared by rendering, caret
-/// scrolling, mouse hit testing, and IME bounds so the line is shaped at most
-/// once per text/style change instead of on every call.
+/// scrolling, mouse hit testing, and IME bounds, so the line is shaped at most
+/// once per text/style change.
 struct DisplayCache {
   fingerprint: DisplayFingerprint,
   display: String,
@@ -176,22 +176,21 @@ struct DisplayCache {
 
 /// Internal state management for text input field.
 ///
-/// Manages rendering and user interaction for a single-line text input. Handles
-/// text editing operations (insert, delete, replace), selection management,
-/// clipboard operations, undo/redo, and validation. This is the component that
-/// implements the `Render` trait for display.
+/// Manages rendering and user interaction for a single-line text input: text
+/// editing (insert, delete, replace), selection, clipboard, undo/redo, and
+/// validation. This is the component that implements `Render`.
 ///
 /// Construction uses the builder pattern from `InputState::new()`, followed by
 /// chainable configuration methods. State changes are communicated via the
 /// `InputEvent` enum.
 ///
 /// # Builder Configuration
-/// - `placeholder()`: Hint text shown when empty
-/// - `default_value()`: Initial text value
-/// - `masked()`: Mask display for sensitive input (passwords)
-/// - `pattern()`: Regex for format validation
-/// - `validate()`: Custom validation callback
-/// - `clean_on_escape()`: Auto-clear on Escape key
+/// - `placeholder()`: hint text shown when empty
+/// - `default_value()`: initial text value
+/// - `masked()`: mask display for sensitive input (passwords)
+/// - `pattern()`: regex for format validation
+/// - `validate()`: custom validation callback
+/// - `clean_on_escape()`: auto-clear on Escape key
 pub struct InputState {
   focus_handle: FocusHandle,
   pub(crate) text: String,
@@ -202,7 +201,7 @@ pub struct InputState {
   /// starts. The whole composition commits as one undo step.
   composition_snapshot: Option<Snapshot>,
   /// Caret blink controller, shared with the code editor so both blink on the
-  /// same clock instead of restarting an element animation per frame.
+  /// same clock.
   blink_cursor: Entity<BlinkCursor>,
   selecting: bool,
   input_bounds: Bounds<Pixels>,
@@ -272,10 +271,10 @@ impl InputState {
     self.blink_cursor.read(cx).opacity()
   }
 
-  /// Set the placeholder text shown when input is empty.
+  /// Set the placeholder text shown when the input is empty.
   ///
-  /// Placeholder is grayed out and disappears as soon as the user begins
-  /// typing. Does not affect the actual input value.
+  /// It is grayed out, disappears as soon as the user types, and does not
+  /// affect the actual value.
   pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
     self.placeholder = placeholder.into();
     self
@@ -289,10 +288,9 @@ impl InputState {
     cx.notify();
   }
 
-  /// Set the initial value of the input and place cursor at the end.
+  /// Set the initial value of the input and place the cursor at the end.
   ///
-  /// Used in builder pattern. For updating an existing input, use
-  /// `set_value()`.
+  /// Builder method. For updating an existing input, use `set_value()`.
   pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
     self.text = value.into().to_string();
     self.selected_range = Selection::new(self.text.len(), self.text.len());
@@ -320,7 +318,7 @@ impl InputState {
   /// Get the unmasked input value.
   ///
   /// Masking only affects display; the stored value is always plaintext, so
-  /// this is equivalent to [`Self::value()`] and kept for API clarity.
+  /// this is equivalent to [`Self::value()`].
   pub fn unmask_value(&self) -> SharedString {
     self.value()
   }
@@ -330,10 +328,9 @@ impl InputState {
     &self.text
   }
 
-  /// Set whether input text should be masked (shown as bullet points).
+  /// Set whether input text is masked (shown as bullet points).
   ///
-  /// Useful for password fields. The actual value is preserved; only display is
-  /// masked.
+  /// The actual value is preserved; only the display is masked.
   pub fn set_masked(&mut self, masked: bool, _: &mut Window, cx: &mut Context<Self>) {
     self.masked = masked;
     cx.notify();
@@ -341,7 +338,7 @@ impl InputState {
 
   /// Configure the input to render text as masked (for passwords).
   ///
-  /// Builder method version. Use `set_masked()` to update an existing instance.
+  /// Builder method. Use `set_masked()` to update an existing instance.
   pub fn masked(mut self, masked: bool) -> Self {
     self.masked = masked;
     self
@@ -355,8 +352,8 @@ impl InputState {
 
   /// Set a regex pattern for text validation.
   ///
-  /// Text will only be accepted if it matches the pattern. Use `validate()` for
-  /// more complex validation logic.
+  /// Text is only accepted if it matches the pattern. Use `validate()` for more
+  /// complex logic.
   pub fn pattern(mut self, pattern: Regex) -> Self {
     self.pattern = Some(pattern);
     self
@@ -370,9 +367,8 @@ impl InputState {
 
   /// Set a custom validation callback.
   ///
-  /// Callback returns `true` if text is valid. Called on every text change.
-  /// For performance-heavy validations, implement debouncing inside the
-  /// callback.
+  /// The callback returns `true` if the text is valid and is called on every
+  /// text change; implement debouncing inside it for expensive checks.
   pub fn validate(mut self, f: impl Fn(&str, &mut Context<Self>) -> bool + 'static) -> Self {
     self.validate = Some(Box::new(f));
     self
@@ -469,8 +465,8 @@ impl InputState {
   }
 
   /// Refreshes the shaped display cache if the fingerprint no longer matches
-  /// the current state. Rendering, caret scrolling, mouse hit testing, and IME
-  /// bounds all go through this entry point so the line is shaped at most once
+  /// the current state. Rendering, caret scrolling, mouse hit testing and IME
+  /// bounds all go through this entry point, so the line is shaped at most once
   /// per text/style change.
   fn refresh_display_cache(&mut self, window: &Window) {
     let cache_is_current = self
@@ -589,9 +585,8 @@ impl InputState {
   /// Byte range of the word containing `offset`, for double-click selection.
   ///
   /// A word is a run of word characters (letters, digits and underscores). A
-  /// whitespace run selects as a whole, so double-clicking between two words
-  /// grabs the gap rather than a single space; any other punctuation selects
-  /// just the clicked character. Returns `None` past the end of the text.
+  /// whitespace run selects as a whole; any other punctuation selects just the
+  /// clicked character. Returns `None` past the end of the text.
   fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
     let offset = offset.min(text.len());
     let ch = text[offset..].chars().next()?;
@@ -644,9 +639,8 @@ impl InputState {
     let offset = self.byte_offset_for_mouse_position(event.position, window);
 
     if event.button == MouseButton::Left {
-      // Double click selects the word under the pointer, triple click the
-      // whole value: the input is single-line, so a line is the field.
-      // `click_count` comes from the platform, no timing is needed here.
+      // Double click selects the word under the pointer, triple click the whole
+      // value: the input is single-line, so a line is the field.
       match event.click_count {
         count if count >= 3 => {
           self.selected_range = Selection::new(0, self.text.len());
@@ -1128,10 +1122,9 @@ impl EntityInputHandler for InputState {
       return;
     }
 
-    // Record an undo snapshot only when a composition starts, and keep the
-    // pre-edit text: the following preedit updates and the final commit then
-    // replace it in place, so one undo drops the whole composed word instead
-    // of walking back through the pinyin fragments.
+    // Record an undo snapshot only when a composition starts, keeping the
+    // pre-edit text: the following preedit updates and the final commit replace
+    // it in place, so one undo drops the whole composed word.
     let starting_composition = self.ime_marked_range.is_none() && !new_text.is_empty();
     if starting_composition {
       self.composition_snapshot = Some(Snapshot {
@@ -1221,9 +1214,8 @@ impl Render for InputState {
       self.shared_context_menu_open = false;
     }
 
-    // Start the blink on focus and stop it on blur. The editor registers focus
-    // listeners because `InputState::new` there takes a `Window`; this state is
-    // built without one, and render already knows both.
+    // Start the blink on focus and stop it on blur. Render already knows both,
+    // and this state is built without a `Window`.
     let blink_active = self.blink_cursor.read(cx).is_active();
     if is_focused && !blink_active {
       self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
@@ -1240,17 +1232,16 @@ impl Render for InputState {
       self.caret_opacity(cx)
     };
 
-    let caret_color = cx.theme().primary;
+    let caret_color = cx.theme().caret;
     // The theme's own selection wash, the same token the code editor and the
-    // terminal paint with. It used to be `primary` at 25% alpha here, which on
-    // a light page washed out to almost nothing; the token is solved to a fixed
-    // contrast against the page, so it reads as a highlight in both modes.
+    // terminal paint with. It is solved to a fixed contrast against the page,
+    // so it reads as a highlight in both modes.
     let selection_color = cx.theme().selection;
 
     // Refresh before anything reads the cache: `ensure_cursor_visible` may
-    // early-return when the first frame has not assigned input bounds yet,
-    // which used to leave `cached_display` below staring at an empty cache.
-    // Refreshing is fingerprint-guarded, so this is a no-op afterwards.
+    // early-return when the first frame has not assigned input bounds yet, and
+    // `cached_display` below needs a populated cache. Refreshing is
+    // fingerprint-guarded, so this is a no-op afterwards.
     self.refresh_display_cache(window);
     self.ensure_cursor_visible(window);
     let (display, shaped) = self.cached_display();
@@ -1278,9 +1269,8 @@ impl Render for InputState {
 
     // The text is laid out as one run, never split around the caret or the
     // selection: independently shaped runs do not add up to the width of a
-    // single run, so splitting shifted every character after the split as soon
-    // as the caret or the selection edge moved. Both the wash and the caret are
-    // overlays instead — they never enter the text flow.
+    // single run. Both the wash and the caret are overlays, so they never
+    // enter the text flow.
     h_flex()
       .id("input-state")
       .relative()
@@ -1316,8 +1306,8 @@ impl Render for InputState {
             .bottom_0()
             .flex()
             .items_center()
-            // The caret matches the font size (1em); the input's own height
-            // is content-driven, so it cannot be stretched into place via
+            // The caret matches the font size (1em); the input's own height is
+            // content-driven, so it cannot be stretched into place via
             // top/bottom insets. Opacity comes from the shared blink clock, so
             // the blink keeps its phase across cursor moves.
             .child(
@@ -1577,7 +1567,7 @@ impl RenderOnce for Input {
     let gap_x = self.size.component_gap();
 
     let bg = if state_view.disabled {
-      cx.theme().background.opacity(0.6)
+      crate::disabled_surface(cx.theme())
     } else {
       cx.theme().background
     };
@@ -1588,10 +1578,9 @@ impl RenderOnce for Input {
     let has_suffix = loading || self.mask_toggle || show_clear_button;
     // Trailing items (spinner, mask toggle, clear button) are painted in an
     // absolute overlay pinned to the right edge, so they never stretch the
-    // input's layout height. The input instead reserves right padding sized
-    // to the overlay: one gap per item (the first keeps the text clear of the
-    // overlay, the rest separate the overlay's own items) plus each item's
-    // width (buttons are `component_height` squares, the spinner is `1em`).
+    // input's layout height. The input reserves right padding for them: one gap
+    // per item plus each item's width (buttons are `component_height` squares,
+    // the spinner is `1em`).
     let suffix_reserve = {
       let mut width = 0.;
       let mut items = 0.;
@@ -1701,13 +1690,17 @@ impl RenderOnce for Input {
               rems(0.)
             },
           })
-          .when(self.bordered, |this| {
-            this
-              .border_color(cx.theme().input)
-              .border_1()
-              .when(focused && self.focus_bordered, |this| {
-                this.border_color(cx.theme().info)
-              })
+          // The border is always there, only transparent when the input is
+          // unbordered: `component_py` reserves that pixel, so dropping it would
+          // make an unbordered input 2px shorter than a bordered one.
+          .border_1()
+          .border_color(if self.bordered {
+            cx.theme().input
+          } else {
+            Hsla::transparent_black()
+          })
+          .when(self.bordered && focused && self.focus_bordered, |this| {
+            this.border_color(cx.theme().info)
           })
       })
       .refine_style(&self.style)
@@ -1760,9 +1753,8 @@ impl RenderOnce for Input {
             .items_center()
             .gap(gap_x)
             // Buttons are sized to the input's own tier (a `component_height`
-            // square, i.e. the full field height at that size); clipping
-            // keeps their hover background flush with the border box instead
-            // of painting over the border.
+            // square); clipping keeps their hover background flush with the
+            // border box instead of painting over the border.
             .overflow_hidden()
             .when(self.appearance, |this| this.bg(bg))
             .when(loading, |this| {
@@ -2005,9 +1997,7 @@ mod tests {
   }
 
   /// Moving the caret must not change the laid-out text: the caret is an
-  /// overlay, never a run of the text flow. The old render split the text into
-  /// two runs around the caret, whose advances did not add up to one run's
-  /// width, so everything after the caret shifted by a fraction of a pixel.
+  /// overlay, never a run of the text flow.
   #[gpui::test]
   fn moving_the_caret_keeps_the_text_layout_stable(cx: &mut TestAppContext) {
     let (state, cx) = open(cx, "abcdefghij");

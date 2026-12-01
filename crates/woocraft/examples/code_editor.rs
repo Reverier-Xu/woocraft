@@ -13,9 +13,7 @@ use woocraft::{
 #[cfg(debug_assertions)]
 use woocraft::{Scroll, StyledExt};
 
-// ---------------------------------------------------------------------------
-// Actions
-// ---------------------------------------------------------------------------
+// ----- Actions -------------------------------------------------------------
 
 actions!(
   code_editor_actions,
@@ -42,9 +40,7 @@ actions!(
   ]
 );
 
-// ---------------------------------------------------------------------------
-// Virtual file system – simple in-memory files for demo
-// ---------------------------------------------------------------------------
+// ----- Virtual file system (in-memory demo files) --------------------------
 
 fn demo_files() -> HashMap<SharedString, (&'static str, &'static str)> {
   // id -> (language, content)
@@ -282,9 +278,7 @@ fn setup_inspector_renderer(cx: &mut App) {
   }));
 }
 
-// ---------------------------------------------------------------------------
-// FileExplorerPanel – non-closable tree panel on the left dock
-// ---------------------------------------------------------------------------
+// ----- FileExplorerPanel (tree panel in the left dock) ---------------------
 
 struct FileExplorerPanel {
   tree_state: Entity<TreeState>,
@@ -412,9 +406,7 @@ impl Render for FileExplorerPanel {
   }
 }
 
-// ---------------------------------------------------------------------------
-// EditorPanel – a panel wrapping CodeEditor for a single file
-// ---------------------------------------------------------------------------
+// ----- EditorPanel (wraps CodeEditor for one file) -------------------------
 
 struct EditorPanel {
   file_id: SharedString,
@@ -435,24 +427,21 @@ impl EditorPanel {
   ) -> Self {
     let file_id: SharedString = file_id.into();
 
-    let subscriptions =
-      vec![
-        cx.subscribe(&editor_state, move |this, _, event: &EditorEvent, cx| {
-          match event {
-            EditorEvent::Change => {
-              this.modified = true;
-              cx.notify();
-            }
-            EditorEvent::Focus => {
-              // Sync file explorer focus when editor gets focus
-              this.app_state.update(cx, |state, cx| {
-                state.sync_tree_to_file(&this.file_id, cx);
-              });
-            }
-            _ => {}
-          }
-        }),
-      ];
+    let subscriptions = vec![cx.subscribe(
+      &editor_state,
+      move |this, _, event: &EditorEvent, cx| match event {
+        EditorEvent::Change => {
+          this.modified = true;
+          cx.notify();
+        }
+        EditorEvent::Focus => {
+          this.app_state.update(cx, |state, cx| {
+            state.sync_tree_to_file(&this.file_id, cx);
+          });
+        }
+        _ => {}
+      },
+    )];
 
     Self {
       file_id,
@@ -468,7 +457,7 @@ impl EditorPanel {
 
   fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
     let content = self.editor_state.read(cx).value();
-    // In a real app, write to disk here
+    // The demo keeps files in memory; nothing is written to disk.
     println!("💾 Saved {} ({} bytes)", self.file_id, content.len());
     self.modified = false;
     cx.notify();
@@ -549,9 +538,7 @@ impl Render for EditorPanel {
   }
 }
 
-// ---------------------------------------------------------------------------
-// CodeEditorApp – main application state
-// ---------------------------------------------------------------------------
+// ----- CodeEditorApp -------------------------------------------------------
 
 struct CodeEditorApp {
   dock_area: Entity<DockArea>,
@@ -559,7 +546,7 @@ struct CodeEditorApp {
   tree_state: Entity<TreeState>,
   /// Maps file_id -> (language, content) for the virtual FS
   files: HashMap<SharedString, (&'static str, &'static str)>,
-  /// Currently opened editor panels, keyed by file_id
+  /// Open editor panels, keyed by file_id
   open_editors: HashMap<SharedString, Entity<EditorPanel>>,
 }
 
@@ -580,14 +567,12 @@ impl CodeEditorApp {
       open_editors: HashMap::new(),
     });
 
-    // Create the file explorer panel
     let explorer = {
       let tree_state = tree_state.clone();
       let app_state = app_entity.clone();
       cx.new(|cx| FileExplorerPanel::new(tree_state, app_state, window, cx))
     };
 
-    // Create a welcome editor for main.rs
     let main_rs_panel = Self::create_editor_panel(
       "src/main.rs",
       "main.rs",
@@ -614,7 +599,6 @@ impl CodeEditorApp {
       cx,
     );
 
-    // Configure dock
     dock_area.update(cx, |dock, cx| {
       dock.add_to_left_dock(Arc::new(explorer.clone()), window, cx);
       dock.add_to_center(Arc::new(main_rs_panel.clone()), window, cx);
@@ -623,7 +607,6 @@ impl CodeEditorApp {
       dock.set_dock_size(Placement::Left, px(240.), window, cx);
     });
 
-    // Register open editors
     app_entity.update(cx, |state, _cx| {
       state
         .open_editors
@@ -683,7 +666,7 @@ impl CodeEditorApp {
 
     let (file_id, _label) = entry;
 
-    // If already open, activate it
+    // Already open: no second panel is created, the demo only logs it.
     if self.open_editors.contains_key(&file_id) {
       self.dock_area.update(cx, |_dock, _cx| {
         println!("Activated open file: {}", file_id);
@@ -691,7 +674,6 @@ impl CodeEditorApp {
       return;
     }
 
-    // Look up content
     let (language, _content) = if let Some((lang, content)) = self.files.get(&file_id) {
       (*lang, *content)
     } else {
@@ -701,9 +683,9 @@ impl CodeEditorApp {
     println!("📂 Opened {} ({})", file_id, language);
   }
 
-  /// Select a tree item (single click - just track selection)
+  /// Select a tree item (single click).
   fn select_tree_item(&mut self, _ix: usize, _cx: &mut App) {
-    // Selection is already handled by TreeState, nothing extra needed
+    // `TreeState` already tracks the selection, so nothing is needed here.
   }
 
   /// Sync tree selection to match the currently focused editor file
@@ -720,11 +702,10 @@ impl CodeEditorApp {
     }
   }
 
-  // --- Action handlers ---
+  // ----- Action handlers ---------------------------------------------------
 
   fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-    // Save the currently focused editor, if any
-    // We iterate open editors and save the modified ones
+    // Save every editor that has unsaved changes.
     for panel in self.open_editors.values() {
       panel.update(cx, |p, cx| {
         if p.modified {
@@ -766,6 +747,32 @@ impl CodeEditorApp {
     cx.quit();
   }
 
+  /// Toggle soft wrap on every open editor. With wrap off, long lines keep a
+  /// single row and scroll horizontally (alt-z inside an editor does the same
+  /// for the focused one).
+  fn on_word_wrap(&mut self, _: &WordWrap, window: &mut Window, cx: &mut Context<Self>) {
+    let states = self.editor_states(cx);
+    let wrap = states
+      .first()
+      .map(|state| !state.read(cx).is_soft_wrap())
+      .unwrap_or(true);
+    for state in states {
+      state.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+    }
+
+    // Reinstall the menus so the View > Word Wrap checkmark follows the mode.
+    cx.set_menus(app_menus(wrap));
+  }
+
+  /// Every editor state open in the dock.
+  fn editor_states(&self, cx: &App) -> Vec<Entity<EditorState>> {
+    self
+      .open_editors
+      .values()
+      .map(|panel| panel.read(cx).editor_state.clone())
+      .collect()
+  }
+
   fn on_about(&mut self, _: &ShowAbout, _window: &mut Window, _cx: &mut Context<Self>) {
     println!("Woocraft Code Editor Example v0.1.0");
   }
@@ -781,6 +788,7 @@ impl Render for CodeEditorApp {
         .on_action(cx.listener(Self::on_toggle_left_dock))
         .on_action(cx.listener(Self::on_toggle_inspector))
         .on_action(cx.listener(Self::on_new_file))
+        .on_action(cx.listener(Self::on_word_wrap))
         .on_action(cx.listener(Self::on_quit))
         .on_action(cx.listener(Self::on_about))
         .child(
@@ -796,9 +804,68 @@ impl Render for CodeEditorApp {
   }
 }
 
-// ---------------------------------------------------------------------------
-// main
-// ---------------------------------------------------------------------------
+/// The application menus; View > Word Wrap is checked according to `soft_wrap`.
+///
+/// A native menu item's checkmark is fixed when the menu is installed, so the
+/// menus are rebuilt after the wrap mode changes.
+fn app_menus(soft_wrap: bool) -> Vec<Menu> {
+  vec![
+    Menu {
+      name: "menu.file".into(),
+      disabled: false,
+      items: vec![
+        MenuItem::action("menu.new_file", NewFile),
+        MenuItem::action("menu.open_folder", OpenFolder),
+        MenuItem::separator(),
+        MenuItem::action("menu.save", Save),
+        MenuItem::action("menu.save_as", SaveAs),
+        MenuItem::separator(),
+        MenuItem::action("menu.close_file", CloseFile),
+        MenuItem::separator(),
+        MenuItem::action("menu.quit", Quit),
+      ],
+    },
+    Menu {
+      name: "menu.edit".into(),
+      disabled: false,
+      items: vec![
+        MenuItem::action("menu.undo", Undo),
+        MenuItem::action("menu.redo", Redo),
+        MenuItem::separator(),
+        MenuItem::action("menu.cut", Cut),
+        MenuItem::action("menu.copy", Copy),
+        MenuItem::action("menu.paste", Paste),
+        MenuItem::separator(),
+        MenuItem::action("menu.select_all", SelectAll),
+        MenuItem::action("menu.find", Find),
+      ],
+    },
+    Menu {
+      name: "menu.view".into(),
+      disabled: false,
+      items: vec![
+        MenuItem::action("menu.toggle_sidebar", ToggleLeftDock),
+        MenuItem::separator(),
+        MenuItem::action("menu.toggle_inspector", ToggleInspector),
+        MenuItem::separator(),
+        MenuItem::Action {
+          name: "menu.word_wrap".into(),
+          action: Box::new(WordWrap),
+          os_action: None,
+          checked: soft_wrap,
+          disabled: false,
+        },
+      ],
+    },
+    Menu {
+      name: "menu.help".into(),
+      disabled: false,
+      items: vec![MenuItem::action("menu.about", ShowAbout)],
+    },
+  ]
+}
+
+// ----- main ----------------------------------------------------------------
 
 fn main() {
   gpui_platform::application()
@@ -812,57 +879,15 @@ fn main() {
       cx.bind_keys([
         KeyBinding::new("cmd-shift-i", ToggleInspector, None),
         KeyBinding::new("ctrl-shift-i", ToggleInspector, None),
+        // The editor binds alt-z itself for the focused editor; this
+        // window-level binding covers the rest of the window, e.g. while a dock
+        // tab has focus.
+        KeyBinding::new("cmd-shift-w", WordWrap, None),
+        KeyBinding::new("ctrl-shift-w", WordWrap, None),
       ]);
 
-      // Set up application menus (use i18n keys for AppMenuBar translation)
-      cx.set_menus(vec![
-        Menu {
-          name: "menu.file".into(),
-          disabled: false,
-          items: vec![
-            MenuItem::action("menu.new_file", NewFile),
-            MenuItem::action("menu.open_folder", OpenFolder),
-            MenuItem::separator(),
-            MenuItem::action("menu.save", Save),
-            MenuItem::action("menu.save_as", SaveAs),
-            MenuItem::separator(),
-            MenuItem::action("menu.close_file", CloseFile),
-            MenuItem::separator(),
-            MenuItem::action("menu.quit", Quit),
-          ],
-        },
-        Menu {
-          name: "menu.edit".into(),
-          disabled: false,
-          items: vec![
-            MenuItem::action("menu.undo", Undo),
-            MenuItem::action("menu.redo", Redo),
-            MenuItem::separator(),
-            MenuItem::action("menu.cut", Cut),
-            MenuItem::action("menu.copy", Copy),
-            MenuItem::action("menu.paste", Paste),
-            MenuItem::separator(),
-            MenuItem::action("menu.select_all", SelectAll),
-            MenuItem::action("menu.find", Find),
-          ],
-        },
-        Menu {
-          name: "menu.view".into(),
-          disabled: false,
-          items: vec![
-            MenuItem::action("menu.toggle_sidebar", ToggleLeftDock),
-            MenuItem::separator(),
-            MenuItem::action("menu.toggle_inspector", ToggleInspector),
-            MenuItem::separator(),
-            MenuItem::action("menu.word_wrap", WordWrap),
-          ],
-        },
-        Menu {
-          name: "menu.help".into(),
-          disabled: false,
-          items: vec![MenuItem::action("menu.about", ShowAbout)],
-        },
-      ]);
+      // Menu names are i18n keys, which AppMenuBar translates.
+      cx.set_menus(app_menus(true));
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1400.), px(900.)), cx);
       let window = cx

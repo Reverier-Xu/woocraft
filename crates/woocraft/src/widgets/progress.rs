@@ -1,34 +1,31 @@
 //! Linear progress indicator showing completion status as a percentage.
 //!
-//! Progress displays a filled bar representing progress from 0% to 100%,
-//! typically used during file uploads, downloads, or long-running operations.
-//! Includes an optional label and percentage text, with customizable colors.
+//! Progress displays a filled bar from 0% to 100%, with an optional label and
+//! percentage text.
 //!
 //! Progress has no states of its own — nothing here is hovered, selected or
 //! disabled — so its label and percentage are ordinary content and render in
-//! the theme foreground. Muted text belongs to interactive components, where it
-//! marks a control that is secondary or unavailable.
+//! the theme foreground.
 //!
-//! Motion note: value changes are not animated. `Progress` is `RenderOnce`
-//! without a stable `ElementId`, and the motion system
-//! (`crate::base::motion`) keys its retained state by element id, so a smooth
-//! value transition would first need an id-bearing API.
+//! Value changes are not animated: `Progress` is `RenderOnce` without a stable
+//! `ElementId`, and the motion system (`crate::base::motion`) keys its retained
+//! state by element id.
 
 use std::f32::consts::TAU;
 
 use gpui::{
   AnyElement, App, Hsla, IntoElement, ParentElement, PathBuilder, RenderOnce, SharedString,
-  StyleRefinement, Styled, Window, canvas, div, point, relative, rems,
+  StyleRefinement, Styled, Window, canvas, div, point, relative,
 };
 
-use crate::{ActiveTheme, RemsExt, Size, StyleSized, StyledExt, h_flex, translate, v_flex};
+use crate::{ActiveTheme, Size, StyleSized, StyledExt, h_flex, translate, v_flex};
 
 #[derive(IntoElement)]
 /// Linear progress bar showing completion percentage.
 ///
-/// Renders a horizontal bar where the filled portion represents progress
-/// (0-100%). Displays an optional label and percentage text above the bar. The
-/// track color defaults to a semi-transparent version of the fill color.
+/// A horizontal bar whose filled portion is the progress (0-100%), with an
+/// optional label and the percentage text above it. The track color defaults to
+/// the fill color stepped back toward the theme surface.
 pub struct Progress {
   style: StyleRefinement,
   color: Option<Hsla>,
@@ -66,7 +63,8 @@ impl Progress {
     self
   }
 
-  /// Sets the current progress as a percentage (0-100, clamped automatically).
+  /// Sets the current progress as a percentage (0-100; values outside the range
+  /// are clamped).
   pub fn value(mut self, value: f32) -> Self {
     self.value = value.clamp(0.0, 100.0);
     self
@@ -78,7 +76,8 @@ impl Progress {
     self
   }
 
-  /// Sets the background/track color (defaults to fill color with 20% opacity).
+  /// Sets the background/track color (defaults to the fill color stepped back
+  /// toward the theme surface).
   pub fn track_color(mut self, color: impl Into<Hsla>) -> Self {
     self.track_color = Some(color.into());
     self
@@ -275,7 +274,9 @@ impl RenderOnce for ProgressCircle {
           .size_full()
           .items_center()
           .justify_center()
-          .text_size(self.size.text_size().min(rems(0.875)))
+          // One type size: the percentage label is de-emphasised with colour,
+          // not with a second font size.
+          .text_size(self.size.text_size())
           .text_color(text_color)
           .child(percentage_text),
       )

@@ -110,7 +110,9 @@ impl RenderOnce for CompletionMenuItem {
       .line_height(relative(1.))
       .rounded(cx.theme().radius.half())
       .when(item.deprecated.unwrap_or(false), |this| this.line_through())
-      .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
+      // A popover is painted on the card, and the theme solves the hover state
+      // against the card.
+      .hover(|this| this.bg(cx.theme().state.hover))
       .when(self.selected, |this| {
         this
           .bg(cx.theme().accent)
@@ -177,7 +179,7 @@ pub struct CompletionMenu {
 }
 
 impl CompletionMenu {
-  /// Creates a new `CompletionMenu` with the given offset and completion items.
+  /// Creates a new `CompletionMenu`.
   ///
   /// NOTE: This element should not call from InputState::new, unless that will
   /// stack overflow.
@@ -251,7 +253,6 @@ impl CompletionMenu {
           cx,
         );
         editor.completion_inserting = false;
-        // FIXME: Input not get the focus
         editor.focus(window, cx);
       })
     })

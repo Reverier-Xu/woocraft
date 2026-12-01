@@ -1,40 +1,20 @@
-//! High-performance data table with virtual scrolling, column customization,
-//! and cell selection.
+//! Data table with virtual scrolling, column customization, and cell
+//! selection.
 //!
-//! The table module provides a flexible, feature-rich table component designed
-//! to handle large datasets efficiently through virtual rendering. Rows are
-//! only rendered when visible, making performance independent of data size.
-//! Supports multiple selection modes (row, column, cell), keyboard navigation,
-//! context menus, and dynamic column configuration.
+//! Rows are only rendered when visible, so performance does not depend on the
+//! data size. The module supports row, column and cell selection, keyboard
+//! navigation, context menus, and dynamic column configuration.
 //!
 //! # Architecture
-//! The table system is split into several components:
-//! - [`Table`]: The main rendering element (thin wrapper around TableState)
-//! - [`TableState`]: Manages table state and keyboard handling
-//! - [`TableDelegate`]: Trait for custom column definitions and cell rendering
-//! - [`TableColumn`]: Column metadata (width, sortability, custom renderers)
-//!
-//! # Features
-//! - **Virtual Scrolling**: Only visible rows are rendered, linear O(1) memory
-//!   cost
-//! - **Selection Modes**: Row, column, or cell selection with multi-select
-//!   support
-//! - **Keyboard Navigation**: Arrow keys, Tab, Home/End, PageUp/Down with
-//!   intelligent selection
-//! - **Column Customization**: Resizable, reorderable, fixed (pinned), and
-//!   sortable columns
-//! - **Custom Renderers**: Per-column cell rendering via
-//!   `TableColumn::builder_for_cell()`
-//! - **Striping & Borders**: Optional alternate row colors and grid borders
-//! - **Context Menus**: Right-click support on rows and cells
-//! - **Scrollbar Control**: Independent control of vertical/horizontal
-//!   scrollbar visibility
+//! - [`Table`]: the rendering element (thin wrapper around `TableState`)
+//! - [`TableState`]: table state and keyboard handling
+//! - [`TableDelegate`]: trait for column definitions and cell rendering
+//! - [`Column`]: column metadata (width, sortability, custom renderers)
 //!
 //! # Example
 //! ```rust,ignore
 //! use woocraft::{Table, TableState, TableDelegate};
 //!
-//! // Simple table with standard delegate
 //! let table_state = cx.new(|cx| {
 //!   let delegate = MyTableDelegate { rows: vec![...] };
 //!   TableState::new(delegate, cx)
@@ -46,16 +26,15 @@
 //! ```
 //!
 //! # Performance Notes
-//! - Table uses virtual rendering via GPUI's layout system; O(1) memory for
-//!   10k+ rows
-//! - Column rendering is memoized; changing one column doesn't re-render
-//!   unchanged columns
-//! - For very large tables (100k+ rows), ensure `TableDelegate::row_count()` is
+//! - Row rendering is virtualised, so memory stays O(1) in the row count
+//! - Column rendering is memoized; changing one column does not re-render the
+//!   others
+//! - For very large tables (100k+ rows), keep `TableDelegate::rows_count()`
 //!   O(1)
-//! - Custom cell renderers should avoid blocking operations; consider async
-//!   cells via `Entity<View>`
+//! - Custom cell renderers should avoid blocking operations
 
 use gpui::{Edges, Pixels};
+use woocraft_colors::Contrast;
 
 use crate::Size;
 
@@ -125,14 +104,19 @@ impl TableThemeExt for crate::Theme {
   }
 
   fn table_even(&self) -> gpui::Hsla {
-    self.foreground.opacity(0.015)
+    // A solved wash, like the hover/active steps below it.
+    crate::wash(self.background, Contrast::HINT)
   }
 
+  /// The shared hover state, so a table row matches a flat button, a list row
+  /// and a menu item.
   fn table_hover(&self) -> gpui::Hsla {
-    self.foreground.opacity(0.04)
+    self.state.hover
   }
 
+  /// The shared selection wash: one step heavier than hover, with the accent
+  /// reserved for the foreground.
   fn table_active(&self) -> gpui::Hsla {
-    self.primary.opacity(0.12)
+    self.state.selected
   }
 }

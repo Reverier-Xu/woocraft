@@ -7,8 +7,8 @@ use gpui::{Hsla, Pixels, px};
 /// The preview is a dense strip rendered in the scrollbar track: each entry
 /// occupies exactly one track pixel, top-down. Unlike [`ScrollbarMarker`],
 /// which is a sparse annotation positioned by document row, the preview is a
-/// continuous miniature rendering of the document content near the current
-/// scroll position.
+/// continuous miniature rendering of the content near the current scroll
+/// position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollbarPreviewLine {
   /// Fill color of this preview row; the alpha channel is respected.
@@ -24,11 +24,9 @@ impl ScrollbarPreviewLine {
 /// A preview strip for the scrollbar track: a vertical run of 1-pixel rows
 /// plus the strip's geometry within the track.
 ///
-/// The backend decides how its status marker is drawn — its width and its
-/// horizontal position — so several independent strips (log levels, git
-/// status, LSP diagnostics…) can share the track side by side instead of one
-/// status occupying the full width. The default geometry is the full track
-/// width at the left edge.
+/// The backend chooses the strip's width and horizontal position, so several
+/// independent strips (log levels, git status, LSP diagnostics…) can share the
+/// track side by side.
 #[derive(Debug, Clone, Default)]
 pub struct ScrollbarPreview {
   /// Horizontal offset of the strip from the track's left edge.
@@ -40,11 +38,14 @@ pub struct ScrollbarPreview {
 }
 
 impl ScrollbarPreview {
-  /// The default full-track geometry for a strip that wants the whole width.
-  pub fn full_track() -> Self {
+  /// The full-track geometry for a strip that wants the whole width.
+  ///
+  /// `track_width` is the rail's content width, which the editor computes from
+  /// the size ladder.
+  pub fn full_track(track_width: Pixels) -> Self {
     Self {
       left: px(0.0),
-      width: super::viewport::VERTICAL_SCROLLBAR_WIDTH,
+      width: track_width,
       lines: Vec::new(),
     }
   }
@@ -52,8 +53,7 @@ impl ScrollbarPreview {
 
 /// The visual shape of a [`ScrollbarMarker`].
 ///
-/// This enum is `#[non_exhaustive]`: new shapes may be added in future
-/// releases without a breaking change.
+/// `#[non_exhaustive]`: new shapes may be added without a breaking change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollbarMarkerKind {
@@ -73,16 +73,14 @@ pub enum ScrollbarMarkerKind {
 ///
 /// Markers are anchored to **logical document rows** (the same row indexing
 /// used by [`super::EditorBackend`] line APIs); the editor translates them
-/// through soft-wrap before laying them out on the track, so positions stay
-/// accurate even when lines wrap.
+/// through soft-wrap before laying them out on the track.
 ///
 /// # Overlap
 ///
 /// When markers occupy the same track pixels, the one with the highest
-/// [`ScrollbarMarker::priority`] wins. Ties are resolved in favor of the
-/// marker that appears later in the vector returned by
-/// [`super::EditorBackend::scrollbar_markers`]. The marker's alpha is
-/// respected during blending, but it never affects which marker wins a pixel.
+/// [`ScrollbarMarker::priority`] wins; ties go to the marker later in the
+/// vector returned by [`super::EditorBackend::scrollbar_markers`]. The alpha
+/// is respected during blending, but never affects which marker wins.
 ///
 /// # Examples
 ///
@@ -171,8 +169,7 @@ impl ScrollbarMarker {
   }
 }
 
-// Marker geometry in pixels. These are implementation details and may change
-// between releases.
+// Marker geometry in pixels, an implementation detail.
 const DOT_SIZE: f32 = 5.0;
 const TICK_WIDTH: f32 = 4.0;
 const TICK_HEIGHT: f32 = 12.0;
@@ -207,16 +204,13 @@ pub(crate) struct ResolvedScrollbarMarker {
 
 /// Lays out `markers` onto the scrollbar track.
 ///
-/// Rows are mapped **proportionally over the full track** (`row / total_rows`
-/// × track height), the standard minimap semantics: the entire document is
-/// scaled to fit the track and the thumb overlays the visible window. This
-/// keeps markers evenly distributed no matter how the document size compares
-/// to the viewport. `total_rows` must be the editor's display-row metric (the
-/// caller is responsible for translating marker rows through soft-wrap).
-/// Overlapping markers are resolved per pixel by
-/// [`ScrollbarMarker::priority`] (ties go to the later marker), and
-/// consecutive track pixels won by the same `(kind, color)` are merged into a
-/// single segment so dense markers stay cheap to render.
+/// Rows are mapped proportionally over the full track (`row / total_rows` ×
+/// track height), the standard minimap semantics: the whole document is scaled
+/// to fit and the thumb overlays the visible window. `total_rows` must be the
+/// editor's display-row metric; the caller translates marker rows through
+/// soft-wrap first. Overlapping markers are resolved per pixel by
+/// [`ScrollbarMarker::priority`] (ties go to the later marker), and consecutive
+/// pixels won by the same `(kind, color)` merge into one segment.
 pub(crate) fn resolve_scrollbar_markers(
   markers: &[ScrollbarMarker], total_rows: usize, track_width: Pixels, track_height: Pixels,
 ) -> Vec<ResolvedScrollbarMarker> {
@@ -350,9 +344,8 @@ mod tests {
 
   #[test]
   fn markers_do_not_collapse_when_document_is_slightly_larger_than_viewport() {
-    // Regression: with a travel-based mapping, rows beyond `max_top` all
-    // clamped to a single pixel — 13 lines rendered only 5 dots. The
-    // proportional mapping must keep every row distinct.
+    // The proportional mapping keeps every row distinct, even when the
+    // document is only slightly larger than the viewport.
     let track_height = px(260.0);
     let markers: Vec<ScrollbarMarker> = (0..13)
       .map(|row| ScrollbarMarker::dot(row, rgb(0xFF0000).into()))

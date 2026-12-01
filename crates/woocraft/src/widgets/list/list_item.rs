@@ -5,10 +5,7 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{
-  ActiveTheme, Icon, Selectable, Sizable, Size, Spinner, StyleSized, StyledExt, TableThemeExt,
-  h_flex,
-};
+use crate::{ActiveTheme, Icon, Selectable, Sizable, Size, Spinner, StyleSized, StyledExt, h_flex};
 
 type ListItemClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type ListItemMouseEnterHandler = Box<dyn Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static>;
@@ -143,9 +140,11 @@ impl RenderOnce for ListItem {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let is_active = self.confirmed || self.selected;
     let is_selectable = !(self.disabled || self.mode.is_separator());
+    let states = cx.theme().state;
     let base_fg = cx.theme().foreground;
-    let hover_bg = cx.theme().table_hover();
-    let active_bg = cx.theme().table_active();
+    // A selected row keeps the selection's own foreground, so the label reads
+    // as selected rather than merely hovered.
+    let selected_fg = states.selected_foreground;
     let is_loading = self.loading;
 
     self
@@ -164,7 +163,9 @@ impl RenderOnce for ListItem {
       .when(is_loading, |this| {
         this
           .cursor(CursorStyle::OperationNotAllowed)
-          .bg(cx.theme().foreground.opacity(0.1))
+          // A loading row is a state row on the page, so it takes the solved
+          // state fill.
+          .bg(cx.theme().state.active)
       })
       .when(is_selectable && !is_loading, |this| {
         this
@@ -172,10 +173,16 @@ impl RenderOnce for ListItem {
           .when_some(self.on_mouse_enter, |this, on_mouse_enter| {
             this.on_mouse_move(move |ev, window, cx| (on_mouse_enter)(ev, window, cx))
           })
+          // Hover builds on whatever state the row is already in: an
+          // unselected row goes to `hover`, a selected one to
+          // `selected_hover`.
+          .when(is_active, |this| {
+            this.hover(move |this| this.bg(states.selected_hover))
+          })
           .when(!is_active, |this| {
             this
-              .hover(move |this| this.bg(hover_bg))
-              .active(move |this| this.bg(active_bg))
+              .hover(move |this| this.bg(states.hover))
+              .active(move |this| this.bg(states.active))
           })
       })
       .when(!is_selectable && !is_loading, |this| {
@@ -194,7 +201,7 @@ impl RenderOnce for ListItem {
                 .flex_none()
                 // Reserved slot so the layout does not shift when the check
                 // appears; its width tracks the item size (1.25em of the
-                // tier) instead of a fixed rem width.
+                // tier).
                 .w(self.size.em(1.25))
                 .items_center()
                 .justify_center()
@@ -212,9 +219,9 @@ impl RenderOnce for ListItem {
       .when(is_loading, |this| this.child(Spinner::new()))
       .map(|this| {
         if !is_loading && is_selectable && self.selected {
-          this.bg(active_bg)
+          this.bg(states.selected).text_color(selected_fg)
         } else if !is_loading && is_selectable && self.secondary_selected {
-          this.bg(hover_bg)
+          this.bg(states.hover)
         } else {
           this
         }

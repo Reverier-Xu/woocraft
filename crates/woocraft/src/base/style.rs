@@ -1,24 +1,16 @@
-//! Style utilities and trait extensions for layout, typography, and styling.
-//!
-//! Provides PixelsExt for Pixels conversions, helper functions for flex layouts
-//! (h_flex, v_flex), and style-related traits. Font configuration lives in
-//! [`super::fonts`].
+//! Style utilities and trait extensions for layout, typography, and styling:
+//! [`PixelsExt`] for `Pixels` conversions, [`h_flex`]/[`v_flex`] for flex
+//! layouts, and the style traits. Font configuration lives in [`super::fonts`].
 //!
 //! # Rem-based sizing
 //!
-//! All non-border sizes (spacing, gaps, dimensions, radii, font sizes, icon
-//! sizes) are expressed in `rem`, so changing the window root font size scales
-//! the whole UI — including text metrics — together. Values were normalized
-//! from the previous pixel-based design at the default `1 rem = 16 px`
-//! baseline, so the appearance is unchanged at that root size.
-//!
-//! Deliberate exceptions that stay in pixels:
-//! - border widths, because hairlines must remain device-crisp;
-//! - box shadows, because GPUI's [`BoxShadow`] stores pixels;
-//! - runtime geometry measured from text shaping, canvas paths, drag positions
-//!   and device-pixel snapping (editor viewports, terminal cells, plot/chart
-//!   coordinates). Those already scale indirectly when the font size derived
-//!   from `rem` changes.
+//! Every size other than a border width is in `rem` — spacing, gaps,
+//! dimensions, radii, font sizes, icon sizes — so changing the window root font
+//! size scales the whole UI, text metrics included. Three kinds of value stay
+//! in pixels: border widths, which must remain device-crisp; box shadows,
+//! because GPUI's [`BoxShadow`] stores pixels; and runtime geometry measured
+//! from text shaping, canvas paths, drag positions and device-pixel snapping,
+//! which scales indirectly through the `rem`-derived font size.
 
 use gpui::{
   AbsoluteLength, Corners, DefiniteLength, Div, Edges, Pixels, Refineable, Rems, StyleRefinement,
@@ -28,10 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::fonts::default_font;
 
-/// Trait for converting [`Pixels`] to primitive float values.
-///
-/// Provides convenience methods to convert GPUI Pixels to f32 or f64 for
-/// mathematical operations.
+/// Converts [`Pixels`] to primitive float values.
 pub trait PixelsExt {
   /// Converts Pixels to f32.
   fn as_f32(&self) -> f32;
@@ -50,12 +39,9 @@ impl PixelsExt for Pixels {
   }
 }
 
-/// Arithmetic helpers for [`Rems`] that GPUI does not provide.
-///
-/// GPUI only implements `Rems * Pixels`. Design code frequently needs to scale
-/// a rem length by a scalar factor, so this trait exposes an explicit
-/// [`RemsExt::scale`] method (operator overloads for foreign types are not
-/// possible due to the orphan rule).
+/// Arithmetic helpers for [`Rems`] that GPUI does not provide. GPUI implements
+/// only `Rems * Pixels`, so scaling a rem length by a scalar factor is an
+/// explicit [`RemsExt::scale`] method.
 pub trait RemsExt {
   /// Multiplies this rem length by a scalar `factor`.
   fn scale(self, factor: f32) -> Rems;
@@ -84,21 +70,15 @@ impl RemsExt for Rems {
   }
 }
 
-/// Returns a default-styled `Div` in horizontal flex layout mode.
-///
-/// Shortcut for `div().h_flex()`. Children are laid out left-to-right.
-/// Font is set to the default locale-appropriate font (with CJK fallbacks as
-/// needed).
+/// Returns a default-styled `Div` in horizontal flex layout mode: children are
+/// laid out left-to-right, in the default locale-appropriate font.
 #[inline(always)]
 pub fn h_flex() -> Div {
   div().h_flex().font(default_font())
 }
 
-/// Returns a default-styled `Div` in vertical flex layout mode.
-///
-/// Shortcut for `div().v_flex()`. Children are laid out top-to-bottom.
-/// Font is set to the default locale-appropriate font (with CJK fallbacks as
-/// needed).
+/// Returns a default-styled `Div` in vertical flex layout mode: children are
+/// laid out top-to-bottom, in the default locale-appropriate font.
 #[inline(always)]
 pub fn v_flex() -> Div {
   div().v_flex().font(default_font())
@@ -190,9 +170,8 @@ pub trait StyledExt: Styled + Sized {
 
 impl<E: Styled> StyledExt for E {}
 
-/// Component sizing scale ordered `Small < Medium < Large`; the derived
-/// [`Ord`] matches the variant order, which [`Size::max`]/[`Size::min`] rely
-/// on.
+/// Component sizing scale ordered `Small < Medium < Large`; the derived [`Ord`]
+/// matches the variant order, which [`Size::max`]/[`Size::min`] rely on.
 #[derive(Clone, Default, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 pub enum Size {
   Small,
@@ -219,25 +198,20 @@ impl Size {
     }
   }
 
-  /// Font size for this size step.
-  ///
-  /// Returns a length in ems relative to this tier's font size.
+  /// `factor` ems: a length that is `factor ×` this tier's font size.
   ///
   /// GPUI has no native `em` unit, so component-internal metrics are computed
-  /// as multiples of [`Size::text_size`] in Rust. With the normalized scale
-  /// (`text_size` = 0.75 / 1 / 1.25 rem) `1em` is exactly the tier font size
-  /// and `2em` is the target single-line component height, so an em reference
-  /// frame keeps every internal gap/padding proportional to the component's
-  /// own text.
+  /// as multiples of [`Size::text_size`] in Rust. `1em` is the tier font size
+  /// and `2em` the single-line component height, which keeps every internal gap
+  /// and padding proportional to the component's own text.
   #[inline]
   pub fn em(&self, factor: f32) -> Rems {
     rems(self.text_size().0 * factor)
   }
 
-  /// Font size for this size step (the em base).
-  ///
-  /// Small: 0.75rem (12px), Medium: 1rem (16px), Large: 1.25rem (20px) at
-  /// the default `1rem = 16px` baseline.
+  /// Font size for this size step, and the base of [`Size::em`]: 0.75rem /
+  /// 1rem / 1.25rem for Small / Medium / Large (12/16/20px at the default
+  /// `1rem = 16px` root size).
   #[inline]
   pub fn text_size(&self) -> Rems {
     match self {
@@ -287,20 +261,17 @@ impl Size {
     }
   }
 
-  /// Horizontal (left/right) container padding.
-  ///
-  /// Containers are aligned on the absolute rem grid (independent of the inner
-  /// font), so both axes use a flat 0.25rem.
+  /// Horizontal (left/right) container padding: a flat 0.25rem, so containers
+  /// align on the absolute rem grid independent of the inner font.
   #[inline]
   pub fn container_px(&self) -> Rems {
     rems(0.25)
   }
 
-  /// Vertical (top/bottom) container padding.
-  ///
-  /// Flat 0.25rem like the horizontal axis: a container closes on
-  /// `container_height` because its inner content is a full-size component
-  /// (`2em` = `component_height`), so `2em + 2 × 0.25rem = 2.5rem` at Medium.
+  /// Vertical (top/bottom) container padding: a flat 0.25rem. A container
+  /// closes on `container_height` because its inner content is a full-size
+  /// component (`2em` = `component_height`), so `2em + 2 × 0.25rem = 2.5rem` at
+  /// Medium.
   #[inline]
   pub fn container_py(&self) -> Rems {
     rems(0.25)
@@ -337,17 +308,19 @@ impl Size {
     if other < *self { other } else { *self }
   }
 
-  /// Horizontal component padding: `0.5em`.
+  /// Horizontal component padding: `0.5em - 1px`, the same reservation as
+  /// [`Self::component_py`]. The 1px border `component_size` declares is part
+  /// of the box, so the padding gives it back and content sits the same
+  /// distance from every edge.
   #[inline]
   pub fn component_px(&self) -> Rems {
-    self.em(0.5)
+    rems(self.em(0.5).0 - 0.0625)
   }
 
-  /// Vertical component padding: `0.5em - 1px`.
-  ///
-  /// Chosen so a single-line component with a 1px border closes on
-  /// `component_height` (`2em`): `1em + 2*(0.5em - 1px) + 2*1px = 2em`. Height
-  /// is never fixed, so multi-line content simply grows.
+  /// Vertical component padding: `0.5em - 1px`, so a single-line component with
+  /// a 1px border closes on `component_height` (`2em`):
+  /// `1em + 2*(0.5em - 1px) + 2*1px = 2em`. Height is never fixed, so
+  /// multi-line content simply grows.
   #[inline]
   pub fn component_py(&self) -> Rems {
     rems(self.em(0.5).0 - 0.0625)
@@ -375,9 +348,8 @@ impl Size {
     }
   }
 
-  /// Spacing between inner components in a Container (container-level).
-  ///
-  /// Flat 0.25rem so containers align on the absolute grid.
+  /// Spacing between inner components in a Container (container-level): a flat
+  /// 0.25rem so containers align on the absolute grid.
   #[inline]
   pub fn container_gap(&self) -> Rems {
     rems(0.25)
@@ -481,13 +453,17 @@ pub trait StyleSized<T: Styled> {
 impl<T: Styled> StyleSized<T> for T {
   #[inline]
   fn component_size(self, size: Size) -> Self {
-    // No fixed height: the computed `component_py` plus the content determine
-    // the height, so multi-line content can grow. `line_height` is pinned to
-    // `1em` so a single line closes exactly on `component_height`.
+    // A component is a **border box**: `component_height` is the outer height,
+    // border included. gpui lays out content-box, so a 1px border eats into the
+    // content unless the padding pays for it — `component_py` is `0.5em - 1px`
+    // for that reason, and only closes on `2em` while the border is really
+    // there. Declaring it here keeps every component's box identical and leaves
+    // variants a quad to colour; the colour is transparent by default.
     self
       .component_px(size)
       .component_py(size)
       .component_rounded(size)
+      .border_1()
       .line_height(size.text_size())
   }
 
@@ -513,6 +489,9 @@ impl<T: Styled> StyleSized<T> for T {
 
   #[inline]
   fn component_h(self, size: Size) -> Self {
+    // `component_height` is the *outer* height, and `h()` already means the
+    // outer height: gpui takes the border out of the content box itself. So
+    // this is the whole value, not `component_height` minus the border.
     self.h(size.component_height())
   }
 
@@ -735,9 +714,11 @@ mod tests {
     assert_eq!(Size::Medium.container_radius(), rems(0.375));
     assert_eq!(Size::Large.container_radius(), rems(0.5));
 
-    assert_eq!(Size::Small.component_px(), rems(0.375));
-    assert_eq!(Size::Medium.component_px(), rems(0.5));
-    assert_eq!(Size::Large.component_px(), rems(0.625));
+    // The horizontal inset matches the vertical one: both give the 1px border
+    // back, so content sits the same distance from every edge.
+    assert_eq!(Size::Small.component_px(), rems(0.3125));
+    assert_eq!(Size::Medium.component_px(), rems(0.4375));
+    assert_eq!(Size::Large.component_px(), rems(0.5625));
 
     assert_eq!(Size::Small.component_py(), rems(0.3125));
     assert_eq!(Size::Medium.component_py(), rems(0.4375));
@@ -746,7 +727,11 @@ mod tests {
     let padding = Size::Medium.component_padding();
     assert_eq!(padding.top, rems(0.4375));
     assert_eq!(padding.bottom, rems(0.4375));
-    assert_eq!(padding.left, rems(0.5));
-    assert_eq!(padding.right, rems(0.5));
+    assert_eq!(padding.left, rems(0.4375));
+    assert_eq!(padding.right, rems(0.4375));
+    assert_eq!(
+      padding.left, padding.top,
+      "a component's inset is the same on every side"
+    );
   }
 }
