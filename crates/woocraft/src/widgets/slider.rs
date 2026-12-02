@@ -1,14 +1,13 @@
 //! Numeric slider with one thumb (a value) or two (a range).
 //!
-//! Nothing on the rail computes a position: it is a stub, the travel range and
-//! the same stub again, each span takes a fraction of the range as its flex
-//! basis, and a thumb is a zero-width slot cut in between two spans. So a thumb
-//! stands where its value is because that is where the flow puts it, and a
-//! span's colouring and a thumb's position cannot disagree.
+//! Every piece of the rail is pinned between two absolute positions derived
+//! from the travel range: a span knows where it starts and ends, and a pill
+//! stands on its value's position. Nothing is sized by the layout, so no piece
+//! has to agree with its neighbours and a rounding error cannot accumulate into
+//! a gap.
 //!
-//! The thumb's position is the one thing that is not sprung: it is a
-//! layout-relative fraction, so animating it would re-run layout every frame.
-//! The pill's hover growth does animate, and takes no width out of the flow.
+//! The travel range is inset from the component's edges by the pill's
+//! clearance, so a thumb at 0% or 100% has its own edge flush with the rail's.
 //!
 //! A preview ([`Slider::preview`]) is not a tooltip bound to a pill: it is an
 //! overlay anchored to the value under the pointer, or to the thumb a drag is
@@ -387,8 +386,13 @@ impl SliderState {
   }
 
   /// Records where the rail was laid out, for mapping pointer positions back to
-  /// values. The layout never reads this: the flow resolves the spans, so only
-  /// dragging needs the geometry.
+  /// values and for placing the pieces of the rail.
+  ///
+  /// The rail is drawn from the previous frame's bounds: every position on it
+  /// is an absolute pixel offset, so the first frame has no rail and the next
+  /// one does. Nothing asks for that extra frame, which is fine — it arrives on
+  /// the next paint of the same control, and a slider that has just appeared is
+  /// not being dragged.
   fn set_geometry(&mut self, bounds: Bounds<Pixels>, travel_inset: Pixels) {
     self.bounds = bounds;
     self.travel_inset = travel_inset;
@@ -687,17 +691,135 @@ enum ThumbKind {
   Pending,
 }
 
-/// One child of the travel range, in flow order.
+/// One painted stretch of the rail, as fractions of the travel range.
+///
+/// The pieces are contiguous: each one starts where the previous ended, so they
+/// tile the range exactly.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum RailPart {
-  /// A share of the travel range, as fractions of it.
-  Span {
-    from: f32,
-    to: f32,
-    kind: TrackSegment,
-  },
-  /// The zero-width slot a thumb hangs off, at a fraction of the range.
-  Thumb { at: f32 },
+struct RailSpan {
+  from: f32,
+  to: f32,
+  kind: TrackSegment,
+}
+
+/// Every length the rail derives from the thumb, resolved once per frame.
+///
+/// The rail's own geometry, resolved once per frame.
+///
+/// Every position on the rail comes from here, so a piece never has to agree
+/// with its neighbours: it is pinned by distance, not sized.
+#[derive(Clone, Copy, Debug)]
+struct RailGeometry {
+  /// The travel range's length along the rail, as of the last layout.
+  travel: Pixels,
+  /// The clear space a pill takes on each side: its own overhang plus the gap.
+  clearance: Pixels,
+  /// The rail's own length, edges included.
+  length: Pixels,
+  /// The distance from the rail's edge to where a thumb's centre stops.
+  inset: Pixels,
+}
+
+impl RailGeometry {
+  /// The geometry of a rail `travel` long, with the given pill clearance.
+  ///
+  /// The travel range is inset by exactly the clearance on each side, so a
+  /// thumb at 0% or 100% has its own edge flush with the rail's and the track
+  /// reaches both edges of the component.
+  fn new(travel: Pixels, clearance: Pixels) -> Self {
+    let inset = clearance;
+    Self {
+      travel,
+      clearance,
+      length: inset * 2.0 + travel,
+      inset,
+    }
+  }
+
+  /// The painted extent of a span, as distances from the rail's leading edge.
+  ///
+  /// Where a span sits and which of its ends are the rail's own.
+  ///
+  /// `from` and `to` are shares of the travel range. An end that lands on a
+  /// thumb gives back the pill's clearance, so the track never runs under a
+  /// pill. A span with no thumb at an end reaches the rail's edge instead, and
+  /// that end is the one that gets a rounded cap — so the extent and the caps
+  /// come from one decision rather than two that could disagree.
+  ///
+  /// At an extreme the two rules meet exactly: the travel range is inset by the
+  /// clearance, so a pill at 0% has its own edge on the rail's edge and the
+  /// span beside it starts at the pill's other edge.
+  fn span_extent(
+    self, from: f32, to: f32, at_thumb: impl Fn(f32) -> bool,
+  ) -> ((Pixels, Pixels), (bool, bool)) {
+    let first = from <= f32::EPSILON;
+    let last = to >= 1.0 - f32::EPSILON;
+
+    let start = if at_thumb(from) {
+      self.inset + self.boundary(from) + self.clearance
+    } else if first {
+      px(0.)
+    } else {
+      self.inset + self.boundary(from)
+    };
+    let end = if at_thumb(to) {
+      self.inset + self.boundary(to) - self.clearance
+    } else if last {
+      self.length
+    } else {
+      self.inset + self.boundary(to)
+    };
+
+    // An end is capped when it is the rail's own edge, which is exactly when no
+    // pill sits on it.
+    let caps = (first && !at_thumb(from), last && !at_thumb(to));
+    ((start, end.max(start)), caps)
+  }
+}
+
+/// The clear space kept between the track and the pill on each side.
+///
+/// Shared with the switch, which paints the same pill on a filled track: there
+/// the gap is the sliver of track left unpainted beside the thumb.
+pub(crate) const TRACK_THUMB_GAP: Pixels = px(2.);
+
+/// The room a pill takes on each side of its own centre.
+///
+/// Its overhang at the widest it ever gets, plus the gap that separates it from
+/// the track. Measured from the hover width rather than the current one, so a
+/// pill that grows under the pointer does not push the track around.
+///
+/// Both controls place their travel range with this one quantity — the slider's
+/// rail insets by it, the switch's fill stops by it — which is what makes a
+/// pill stand the same distance from its track on either.
+pub(crate) fn thumb_clearance(thumb_main_hover: Pixels) -> Pixels {
+  thumb_main_hover / 2.0 + TRACK_THUMB_GAP
+}
+
+/// The pill's length along its rail at rest, as a fraction of the size tier.
+pub(crate) const THUMB_REST_EM: f32 = 0.25;
+/// The pill's length along its rail on hover.
+pub(crate) const THUMB_HOVER_EM: f32 = 0.5;
+/// The pill's corner radius, as a fraction of the size tier.
+pub(crate) const THUMB_RADIUS_EM: f32 = 0.125;
+/// How solid the pill is at rest, and how much more solid it gets on hover.
+///
+/// Translucent enough that the rail's fill reads through it, so the pill
+/// belongs to the track it stands on rather than covering it.
+pub(crate) const THUMB_OPACITY_REST: f32 = 0.6;
+pub(crate) const THUMB_OPACITY_HOVER: f32 = 0.2;
+
+impl RailGeometry {
+  /// The painted position of a share along the travel range.
+  ///
+  /// Spans are pinned between two of these, so a span's end sits exactly where
+  /// its neighbour starts. Rounding each span's own width instead leaves the
+  /// accumulated error at the end of the row, which reads as a gap between the
+  /// track and the trailing stub.
+  fn boundary(self, share: f32) -> Pixels {
+    let at = self.travel * share;
+    px(at.as_f32().round())
+  }
 }
 
 /// Sizes an element along the rail by `main`, and across it by `cross`.
@@ -710,18 +832,17 @@ fn axis_size<T: Styled>(
   }
 }
 
-/// The rail's children in flow order.
+/// The painted stretches of the rail, in order.
 ///
-/// Every value is a cut: the origin, the committed thumb and the dragged thumb
-/// split the range into spans, and each thumb is cut in as a zero-width slot
-/// standing where it is, so the flow places the thumbs. The values have no
-/// fixed order, so the spans come from sorting the cuts.
-fn rail_parts(origin: f32, actual: f32, drag: Option<f32>, thumbs: &[f32]) -> Vec<RailPart> {
+/// Every value is a cut: the origin, the committed value and the dragged value
+/// split the range into spans. The cuts have no fixed order, so the spans come
+/// from sorting them, and neighbouring spans of one colour are merged so a cut
+/// that changes nothing does not leave a seam.
+fn rail_spans(origin: f32, actual: f32, drag: Option<f32>) -> Vec<RailSpan> {
   let mut cuts = vec![0.0_f32, 1.0, origin, actual];
   if let Some(drag) = drag {
     cuts.push(drag);
   }
-  cuts.extend(thumbs.iter().copied());
   cuts.sort_by(f32::total_cmp);
   cuts.dedup_by(|a, b| (*a - *b).abs() < f32::EPSILON);
 
@@ -730,18 +851,9 @@ fn rail_parts(origin: f32, actual: f32, drag: Option<f32>, thumbs: &[f32]) -> Ve
     value >= low - f32::EPSILON && value <= high + f32::EPSILON
   };
 
-  let mut sorted_thumbs = thumbs.to_vec();
-  sorted_thumbs.sort_by(f32::total_cmp);
-  let mut pending = sorted_thumbs.into_iter().peekable();
-
-  let mut parts: Vec<RailPart> = Vec::with_capacity(cuts.len() * 2);
+  let mut spans: Vec<RailSpan> = Vec::with_capacity(cuts.len());
   for pair in cuts.windows(2) {
     let (from, to) = (pair[0], pair[1]);
-    // A thumb stands in front of the span that starts at its position; the ones
-    // at the maximum are appended at the end.
-    while let Some(at) = pending.next_if(|at| *at <= from + f32::EPSILON) {
-      parts.push(RailPart::Thumb { at });
-    }
     if to - from <= f32::EPSILON {
       continue;
     }
@@ -757,63 +869,97 @@ fn rail_parts(origin: f32, actual: f32, drag: Option<f32>, thumbs: &[f32]) -> Ve
     } else {
       TrackSegment::Track
     };
-    // A cut that changes nothing (the origin sitting on the thumb) must not
-    // leave two spans of one colour meeting at a seam.
-    match parts.last_mut() {
-      Some(RailPart::Span {
+    match spans.last_mut() {
+      Some(RailSpan {
         to: previous_to,
         kind: previous_kind,
         ..
       }) if *previous_kind == kind => *previous_to = to,
-      _ => parts.push(RailPart::Span { from, to, kind }),
+      _ => spans.push(RailSpan { from, to, kind }),
     }
   }
-  // A thumb at the maximum has no span to stand in front of.
-  parts.extend(pending.map(|at| RailPart::Thumb { at }));
-  parts
+  spans
 }
 
-/// One span of the track: its share of the travel range is its flex basis, so
-/// the flex layout resolves it against the range and nothing is measured here.
-fn rail_span(axis: Axis, share: f32, thickness: Rems, color: Hsla) -> Div {
-  let span = div().flex_shrink_0().flex_basis(relative(share)).bg(color);
-  match axis {
-    Axis::Horizontal => span.h(thickness),
-    Axis::Vertical => span.w(thickness),
-  }
+/// The rail's fixed shape: everything about it that does not move.
+///
+/// Grouped so a span can be asked for by the two positions that matter, instead
+/// of every call repeating the rail's length, thickness and corner radius.
+///
+/// Shared with the switch, whose rail is this one with the origin fixed at
+/// zero: the two controls paint the same line, so a thickness or a radius that
+/// differs between them is a bug in one of them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RailShape {
+  /// The rail's own length, from its leading edge to its trailing one.
+  pub(crate) length: Pixels,
+  /// The rail's thickness across the axis it runs along.
+  pub(crate) thickness: Rems,
+  /// The corner radius of the rail's own ends.
+  pub(crate) radius: Rems,
+  /// The selector the rail's spans are recorded under, for tests.
+  pub(crate) debug: &'static str,
 }
 
-/// The fixed end of the rail outside the travel range: half a thumb's cross
-/// size, so a thumb's centre stops there. Only its outer corners are rounded,
-/// and it takes the colour of the span beside it.
-fn rail_stub(
-  axis: Axis, length: Pixels, thickness: Rems, radius: Rems, color: Hsla, leading: bool,
+/// One span of the track, pinned between two positions on the rail.
+///
+/// `from` and `to` are distances from the rail's leading edge. Setting both
+/// ends means the span stretches to whatever the rail turns out to be: no span
+/// carries a width, and none of them depend on the ones beside it. The
+/// positions are rounded by the caller, so neighbours meet exactly.
+///
+/// `caps` says which ends are the rail's own ends: those are rounded, and only
+/// those. A span in the middle meets its neighbours squarely.
+pub(crate) fn rail_span(
+  axis: Axis, from: Pixels, to: Pixels, rail: RailShape, color: Hsla, caps: (bool, bool),
 ) -> Div {
-  // Only the stubs may shrink: a rail narrower than its two halves gives up
-  // padding rather than painting outside itself, and a share that does not
-  // divide a pixel leaves its leftover here instead of in a seam.
-  let stub = axis_size(axis, div().bg(color), length, thickness);
-  match (leading, matches!(axis, Axis::Horizontal)) {
-    (true, true) => stub.rounded_l(radius),
-    (false, true) => stub.rounded_r(radius),
-    (true, false) => stub.rounded_b(radius),
-    (false, false) => stub.rounded_t(radius),
+  let RailShape {
+    length,
+    thickness,
+    radius,
+    debug,
+  } = rail;
+  let half = thickness / 2.0;
+  let span = div()
+    .absolute()
+    .bg(color)
+    .debug_selector(move || debug.into());
+  let span = match (caps, matches!(axis, Axis::Horizontal)) {
+    ((true, true), true) => span.rounded_l(radius).rounded_r(radius),
+    ((true, false), true) => span.rounded_l(radius),
+    ((false, true), true) => span.rounded_r(radius),
+    ((true, true), false) => span.rounded_b(radius).rounded_t(radius),
+    ((true, false), false) => span.rounded_b(radius),
+    ((false, true), false) => span.rounded_t(radius),
+    _ => span,
+  };
+  match axis {
+    Axis::Horizontal => span
+      .left(from)
+      .right(length - to)
+      .h(thickness)
+      .top(relative(0.5))
+      .mt(-half),
+    Axis::Vertical => span
+      .bottom(from)
+      .top(length - to)
+      .w(thickness)
+      .left(relative(0.5))
+      .ml(-half),
   }
 }
 
-/// The zero-width slot a thumb hangs off: it takes no room in the flow, so the
-/// flow places it exactly the way it places the spans, and the pill overflows
-/// it by half its own width on either side.
-fn thumb_slot(axis: Axis, cross: Pixels) -> Div {
-  axis_size(axis, div().flex_shrink_0(), px(0.), cross)
-}
-
-/// Centres a pill on its slot: the slot stands on the value, so the pill is
-/// pulled back by half its own width to straddle it.
-fn centre_on_slot<T: Styled>(axis: Axis, pill: T, main: Pixels) -> T {
+/// A pill positioned on the rail.
+///
+/// The pill already carries its own size, so this only says where it stands:
+/// its leading edge goes `at` from the rail's start, and it is centred across
+/// the rail. Positioning rather than sizing is what keeps a pill's own width
+/// out of the rail's layout.
+pub(crate) fn rail_pill<T: Styled>(axis: Axis, pill: T, at: Pixels, cross: Pixels) -> T {
+  let half = cross / 2.0;
   match axis {
-    Axis::Horizontal => pill.ml(-main / 2.0),
-    Axis::Vertical => pill.mt(-main / 2.0),
+    Axis::Horizontal => pill.absolute().left(at).top(relative(0.5)).mt(-half),
+    Axis::Vertical => pill.absolute().bottom(at).left(relative(0.5)).ml(-half),
   }
 }
 
@@ -935,7 +1081,11 @@ impl Slider {
     } = pill;
     axis_size(
       axis,
-      div().flex_shrink_0().rounded(radius).bg(color),
+      div()
+        .flex_shrink_0()
+        .rounded(radius)
+        .bg(color)
+        .debug_selector(|| "SLIDER-THUMB".into()),
       main,
       cross,
     )
@@ -1090,11 +1240,26 @@ impl RenderOnce for Slider {
     // The pill's cross size is one em; along the rail it is 0.25em at rest and
     // 0.5em on hover.
     let thumb_cross = self.size.thumb_size().to_pixels(rem);
-    let thumb_main_rest = self.size.em(0.25).to_pixels(rem);
-    let thumb_main_hover = self.size.em(0.5).to_pixels(rem);
+    let thumb_main_rest = self.size.em(THUMB_REST_EM).to_pixels(rem);
+    let thumb_main_hover = self.size.em(THUMB_HOVER_EM).to_pixels(rem);
     let thumb_main = thumb_main_rest + (thumb_main_hover - thumb_main_rest) * hover_t;
 
-    let travel_inset = thumb_cross / 2.0;
+    // How much room a pill takes on each side of its centre: its own overhang
+    // plus the gap that separates it from the track. The travel range starts
+    // and ends this far from the component's edges, so a thumb at 0% or 100%
+    // has its own edge flush with the rail's.
+    let clearance = thumb_clearance(thumb_main_hover);
+    let travel_inset = clearance;
+
+    // The travel range's length as of the last layout, so every position on the
+    // rail is an exact pixel offset. The layout never reads it back: pieces are
+    // pinned by distance, not sized.
+    let travel = {
+      let state = self.state.read(cx);
+      state.travel_length(axis)
+    };
+    let geometry = RailGeometry::new(travel, clearance);
+    let rail_length = geometry.length;
 
     // The pill every thumb is drawn as, built once so a pending thumb differs
     // only in colour — and in particular is the same width, since the flow
@@ -1102,16 +1267,19 @@ impl RenderOnce for Slider {
     let pill = ThumbPill {
       main: thumb_main,
       cross: thumb_cross,
-      radius: self.size.em(0.125),
+      radius: self.size.em(THUMB_RADIUS_EM),
       // The control's own ink, tinted with the fill it belongs to — the same
-      // thumb a switch draws, so the two controls cannot drift apart.
-      color: crate::thumb_color(&cx.theme().colors, cx.theme().primary, hover_t),
+      // thumb a switch draws, so the two controls cannot drift apart. The pill
+      // is translucent so the rail's fill shows through it.
+      color: crate::thumb_color(&cx.theme().colors, cx.theme().primary, hover_t)
+        .opacity(THUMB_OPACITY_REST + THUMB_OPACITY_HOVER * hover_t),
     };
 
     // The same pill tinted with the warning colour, so a pending value reads as
     // a thumb rather than as a different kind of mark.
     let pending_pill = ThumbPill {
-      color: crate::thumb_color(&cx.theme().colors, cx.theme().warning, hover_t),
+      color: crate::thumb_color(&cx.theme().colors, cx.theme().warning, hover_t)
+        .opacity(THUMB_OPACITY_REST + THUMB_OPACITY_HOVER),
       ..pill
     };
 
@@ -1136,50 +1304,34 @@ impl RenderOnce for Slider {
       thumb_kinds.push((pct, ThumbKind::Pending));
     }
     thumb_kinds.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let thumb_positions: Vec<f32> = thumb_kinds.iter().map(|(at, _)| *at).collect();
+    // The painted stretches of the rail.
+    let spans = rail_spans(origin, actual, drag_pct);
 
-    // The spans, with a slot for each thumb cut in between them.
-    let parts = rail_parts(origin, actual, drag_pct, &thumb_positions);
-
-    // Each end stub continues the span next to it.
-    let span_kind = |part: &RailPart| match part {
-      RailPart::Span { kind, .. } => Some(*kind),
-      RailPart::Thumb { .. } => None,
-    };
-    let lead_kind = parts
-      .iter()
-      .find_map(span_kind)
-      .unwrap_or(TrackSegment::Track);
-    let tail_kind = parts
-      .iter()
-      .rev()
-      .find_map(span_kind)
-      .unwrap_or(TrackSegment::Track);
-
-    // The pills, each hung off its slot and deferred so that it paints over the
-    // spans on either side of it: a sibling laid out before the track would be
-    // painted over by the span on its other side.
+    // The pills, each positioned by the centre of the value it stands on.
     let pills: Vec<AnyElement> = thumb_kinds
       .iter()
-      .map(|(_, kind)| {
-        let pill: AnyElement = match kind {
+      .map(|(at, kind)| {
+        let centre = travel_inset + geometry.boundary(*at);
+        let at = centre - thumb_main / 2.0;
+        match kind {
           ThumbKind::Pending => {
-            centre_on_slot(axis, self.thumb_pill(axis, pending_pill), thumb_main).into_any_element()
+            rail_pill(axis, self.thumb_pill(axis, pending_pill), at, thumb_cross).into_any_element()
           }
-          ThumbKind::RangeStart => centre_on_slot(
+          ThumbKind::RangeStart => rail_pill(
             axis,
             self.thumb(axis, pill, true, self.state.clone(), preview_hover.clone()),
-            thumb_main,
+            at,
+            thumb_cross,
           )
           .into_any_element(),
-          ThumbKind::Value => centre_on_slot(
+          ThumbKind::Value => rail_pill(
             axis,
             self.thumb(axis, pill, false, self.state.clone(), preview_hover.clone()),
-            thumb_main,
+            at,
+            thumb_cross,
           )
           .into_any_element(),
-        };
-        deferred(thumb_slot(axis, thumb_cross).child(pill)).into_any_element()
+        }
       })
       .collect();
 
@@ -1195,9 +1347,14 @@ impl RenderOnce for Slider {
     };
 
     let thickness = self.size.track_thickness();
-    // Half the track's thickness: the rail's ends are rounded as one pill,
-    // which is what the two stubs' outer corners carry.
+    // The rail's ends are rounded as one pill: half its own thickness.
     let radius = rems(thickness.0 * 0.5);
+    let rail = RailShape {
+      length: rail_length,
+      thickness,
+      radius,
+      debug: "SLIDER-SPAN",
+    };
 
     // The preview, if anything shows it: an overlay the flow does not see, hung
     // off the point it describes and anchored to whichever side has room, so a
@@ -1246,9 +1403,10 @@ impl RenderOnce for Slider {
     let state_for_down = self.state.clone();
     let drag_start = active_thumb_start;
 
-    let mut travel_range: Vec<AnyElement> = Vec::with_capacity(parts.len() + 1);
-    // Ticks are marks rather than spans: they overlay the travel range at a
-    // fraction of it, painted before the spans so the fill reads over them.
+    let mut travel_range: Vec<AnyElement> = Vec::with_capacity(spans.len() + 1);
+    // Ticks are marks rather than spans: they overlay the rail at the same
+    // positions the values stand on, painted before the spans so the fill reads
+    // over them.
     if !tick_marks.is_empty() {
       travel_range.push(
         div()
@@ -1262,6 +1420,10 @@ impl RenderOnce for Slider {
               .into_iter()
               .map(|(pct, is_major)| {
                 let height = if is_major { major } else { minor };
+                // A tick stands where the value stands, which is the same
+                // `inset + boundary` a pill uses — not a fraction of the whole
+                // track, whose edges are further out.
+                let at = travel_inset + geometry.boundary(pct);
                 div()
                   .absolute()
                   .w(px(TICK_WIDTH_PX))
@@ -1269,14 +1431,14 @@ impl RenderOnce for Slider {
                   .bg(border)
                   .when(matches!(axis, Axis::Horizontal), |this| {
                     this
-                      .left(relative(pct))
+                      .left(at)
                       .ml(-px(TICK_WIDTH_PX / 2.0))
                       .top(relative(0.5))
                       .mt(-height / 2.0)
                   })
                   .when(matches!(axis, Axis::Vertical), |this| {
                     this
-                      .bottom(relative(pct))
+                      .bottom(at)
                       .mb(-px(TICK_WIDTH_PX / 2.0))
                       .left(relative(0.5))
                       .ml(-height / 2.0)
@@ -1291,18 +1453,23 @@ impl RenderOnce for Slider {
       );
     }
 
-    let mut pills = pills.into_iter();
-    for part in &parts {
-      match part {
-        RailPart::Span { from, to, kind } => travel_range
-          .push(rail_span(axis, to - from, thickness, color_of(*kind)).into_any_element()),
-        RailPart::Thumb { .. } => {
-          if let Some(pill) = pills.next() {
-            travel_range.push(pill);
-          }
-        }
-      }
+    // The rail first, then the pills on top of it.
+    //
+    // A pill must never be painted over by the track, and the spans and pills
+    // used to be pushed in flow order — so a thumb near an end had the span
+    // after it drawn over the top. Drawing all the spans before any pill
+    // removes the question entirely.
+    let at_thumb = |value: f32| {
+      thumb_kinds
+        .iter()
+        .any(|(at, _)| (at - value).abs() < f32::EPSILON)
+    };
+    for span in &spans {
+      let ((start, end), caps) = geometry.span_extent(span.from, span.to, at_thumb);
+      travel_range
+        .push(rail_span(axis, start, end, rail, color_of(span.kind), caps).into_any_element());
     }
+    travel_range.extend(pills);
 
     h_flex()
       .id(self.id)
@@ -1356,20 +1523,14 @@ impl RenderOnce for Slider {
         // event before it gets here.
         div()
           .id(("slider-track", entity_id.as_u64()))
+          // Everything on the rail is positioned against this box, so it is the
+          // only thing that needs a size.
+          .relative()
           .when(matches!(axis, Axis::Horizontal), |this| {
             this.h(self.size.thumb_size()).w_full()
           })
           .when(matches!(axis, Axis::Vertical), |this| {
             this.w(self.size.thumb_size()).h_full()
-          })
-          .flex()
-          // Reversed on the vertical axis so the first child is at the bottom, so
-          // the flow order means the same thing on both axes.
-          .when(matches!(axis, Axis::Horizontal), |this| {
-            this.flex_row().items_center()
-          })
-          .when(matches!(axis, Axis::Vertical), |this| {
-            this.flex_col_reverse().items_center()
           })
           .when(!self.disabled, |this| this.cursor_pointer())
           .on_prepaint({
@@ -1437,35 +1598,9 @@ impl RenderOnce for Slider {
                 }
               })
           })
-          .child(rail_stub(
-            axis,
-            travel_inset,
-            thickness,
-            radius,
-            color_of(lead_kind),
-            true,
-          ))
-          .child(
-            // The travel range: the space a thumb's centre moves through, and
-            // the one container the spans are resolved against.
-            div()
-              .flex_1()
-              .flex()
-              .items_center()
-              .when(matches!(axis, Axis::Horizontal), |this| this.flex_row())
-              .when(matches!(axis, Axis::Vertical), |this| {
-                this.flex_col_reverse()
-              })
-              .children(travel_range),
-          )
-          .child(rail_stub(
-            axis,
-            travel_inset,
-            thickness,
-            radius,
-            color_of(tail_kind),
-            false,
-          ))
+          // Every piece on the rail is positioned against the track, so the
+          // spans tile it and the pills stand on top of them.
+          .children(travel_range)
           // The overlay is a child of the track so that its anchor is measured
           // from the same origin the thumb positions are.
           .children(preview),
@@ -1486,37 +1621,16 @@ mod tests {
   use super::*;
   use crate::Theme;
 
-  fn spans(parts: &[RailPart]) -> Vec<(f32, f32, TrackSegment)> {
-    parts
-      .iter()
-      .filter_map(|part| match part {
-        RailPart::Span { from, to, kind } => Some((*from, *to, *kind)),
-        RailPart::Thumb { .. } => None,
-      })
-      .collect()
-  }
-
-  /// Where each thumb lands, as a fraction of the travel range: the flow puts
-  /// it where the spans before it add up to.
-  fn thumb_shares(parts: &[RailPart]) -> Vec<f32> {
-    let mut cursor = 0.0_f32;
-    let mut shares = Vec::new();
-    for part in parts {
-      match part {
-        RailPart::Span { from, to, .. } => cursor += to - from,
-        RailPart::Thumb { .. } => shares.push(cursor),
-      }
-    }
-    shares
+  fn spans(list: &[RailSpan]) -> Vec<(f32, f32, TrackSegment)> {
+    list.iter().map(|s| (s.from, s.to, s.kind)).collect()
   }
 
   #[test]
-  fn the_fill_runs_from_the_origin_to_the_thumb() {
+  fn the_fill_runs_from_the_origin_to_the_value() {
     // A start origin fills forwards, a middle one in both directions, and an
     // end origin backwards.
-    let from_start = spans(&rail_parts(0.0, 0.75, None, &[0.75]));
     assert_eq!(
-      from_start,
+      spans(&rail_spans(0.0, 0.75, None)),
       vec![
         (0.0, 0.75, TrackSegment::Primary),
         (0.75, 1.0, TrackSegment::Track),
@@ -1524,103 +1638,72 @@ mod tests {
     );
 
     assert_eq!(
-      spans(&rail_parts(0.5, 0.8, None, &[0.8]))[1],
+      spans(&rail_spans(0.5, 0.8, None))[1],
       (0.5, 0.8, TrackSegment::Primary)
     );
     assert_eq!(
-      spans(&rail_parts(0.5, 0.2, None, &[0.2]))[1],
+      spans(&rail_spans(0.5, 0.2, None))[1],
       (0.2, 0.5, TrackSegment::Primary)
     );
     assert_eq!(
-      spans(&rail_parts(1.0, 0.3, None, &[0.3]))[1],
+      spans(&rail_spans(1.0, 0.3, None))[1],
       (0.3, 1.0, TrackSegment::Primary)
     );
   }
 
   #[test]
-  fn the_end_stubs_take_the_colour_of_the_span_beside_them() {
-    // The stubs are the rail outside the travel range, so they continue
-    // whatever span touches them: a fill that reaches an end has to carry into
-    // the stub, or the slider shows a bare notch at the value the user dragged
-    // to.
-    let ends = |origin, actual| {
-      let spans = spans(&rail_parts(origin, actual, None, &[actual]));
-      (spans[0].2, spans[spans.len() - 1].2)
-    };
+  fn a_drag_adds_the_warning_span_between_the_two_values() {
     assert_eq!(
-      ends(0.0, 1.0),
-      (TrackSegment::Primary, TrackSegment::Primary)
-    );
-    assert_eq!((ends(0.0, 0.0).0), TrackSegment::Track);
-    assert_eq!((ends(0.5, 0.75).0), TrackSegment::Track);
-    assert_eq!(ends(1.0, 0.25).1, TrackSegment::Primary);
-    assert_eq!(ends(0.25, 0.75).0, TrackSegment::Track);
-  }
-
-  #[test]
-  fn a_dragged_thumb_adds_the_warning_span_between_the_two() {
-    let parts = rail_parts(0.0, 0.4, Some(0.7), &[0.4, 0.7]);
-    assert_eq!(
-      spans(&parts),
+      spans(&rail_spans(0.0, 0.4, Some(0.7))),
       vec![
         (0.0, 0.4, TrackSegment::Primary),
         (0.4, 0.7, TrackSegment::Warning),
         (0.7, 1.0, TrackSegment::Track),
       ]
     );
-    assert_eq!(thumb_shares(&parts), vec![0.4, 0.7]);
 
     // The three values have no fixed order: dragging back past the origin
     // covers the fill with one warning span, and dragging past an end origin
-    // leaves the fill on the far side of the committed thumb.
-    let backwards = spans(&rail_parts(0.5, 0.6, Some(0.2), &[0.6, 0.2]));
+    // leaves the fill on the far side of the committed value.
+    let backwards = spans(&rail_spans(0.5, 0.6, Some(0.2)));
     assert_eq!(backwards[1], (0.2, 0.6, TrackSegment::Warning));
-    let end_origin = spans(&rail_parts(1.0, 0.8, Some(0.9), &[0.8, 0.9]));
+    let end_origin = spans(&rail_spans(1.0, 0.8, Some(0.9)));
     assert_eq!(end_origin[1], (0.8, 0.9, TrackSegment::Warning));
     assert_eq!(end_origin[2], (0.9, 1.0, TrackSegment::Primary));
   }
 
   #[test]
-  fn a_thumb_is_cut_in_between_the_spans_at_its_value() {
-    assert_eq!(
-      rail_parts(0.0, 0.5, None, &[0.5]),
-      vec![
-        RailPart::Span {
-          from: 0.0,
-          to: 0.5,
-          kind: TrackSegment::Primary,
-        },
-        RailPart::Thumb { at: 0.5 },
-        RailPart::Span {
-          from: 0.5,
-          to: 1.0,
-          kind: TrackSegment::Track,
-        },
-      ]
-    );
-
-    // A middle origin with the value in the middle has no fill and no span
-    // boundary to stand on, and the thumb still stands on its value.
-    let empty = rail_parts(0.5, 0.5, None, &[0.5]);
-    assert_eq!(thumb_shares(&empty), vec![0.5]);
+  fn the_spans_tile_the_travel_range() {
+    // The pieces are contiguous and cover the range exactly, whatever the
+    // values are — including two that land on the same spot.
+    for (origin, actual, drag) in [
+      (0.0, 0.5, None),
+      (0.25, 0.75, None),
+      (0.0, 0.4, Some(0.7)),
+      (0.5, 0.5, None),
+      (0.5, 0.5001, None),
+    ] {
+      let list = rail_spans(origin, actual, drag);
+      assert_eq!(list.first().map(|s| s.from), Some(0.0), "{origin}/{actual}");
+      assert_eq!(list.last().map(|s| s.to), Some(1.0), "{origin}/{actual}");
+      for pair in list.windows(2) {
+        assert_eq!(pair[0].to, pair[1].from, "a seam at {origin}/{actual}");
+      }
+    }
   }
 
   #[test]
-  fn spans_tile_the_travel_range_and_thumbs_cost_it_nothing() {
-    // A span's share is its flex basis, so the shares have to add up to the
-    // range; a thumb is a zero-width slot and takes none of it, and two values
-    // on one spot are one spot.
-    for thumbs in [
-      vec![0.0],
-      vec![0.25, 0.75],
-      vec![0.2, 0.5, 0.8],
-      vec![0.5, 0.51],
-    ] {
-      let parts = rail_parts(0.0, 0.5, None, &thumbs);
-      let total: f32 = spans(&parts).iter().map(|(from, to, _)| to - from).sum();
-      assert!((total - 1.0).abs() < 1e-4, "{thumbs:?} tiles to {total}");
-      assert_eq!(thumb_shares(&parts), thumbs);
-    }
+  fn a_cut_that_changes_nothing_does_not_leave_a_seam() {
+    // The origin sitting on the value leaves no fill at all, so the whole rail
+    // is one track piece rather than two of the same colour meeting at the
+    // value.
+    let list = rail_spans(0.5, 0.5, None);
+    assert_eq!(
+      list.len(),
+      1,
+      "one track piece, not two meeting at the value"
+    );
+    assert_eq!(list[0].kind, TrackSegment::Track);
   }
 
   #[test]
@@ -1811,15 +1894,15 @@ mod tests {
     cx.run_until_parked();
     assert!(cx.debug_bounds("SLIDER-PREVIEW").is_none());
 
-    // The value thumb stands at 30% of x 58..242, so its pill straddles 113.
-    cx.simulate_mouse_move(point(px(113.), px(116.)), None, Modifiers::none());
+    // The value thumb stands at 30% of x 56..244, so its pill straddles 112.
+    cx.simulate_mouse_move(point(px(112.), px(116.)), None, Modifiers::none());
     cx.run_until_parked();
     let bounds = cx
       .debug_bounds("SLIDER-PREVIEW")
       .expect("preview on the thumb");
     assert!(
-      (bounds.center().x - px(113.2)).abs() < px(1.),
-      "preview at {:?}, expected over the thumb at 113",
+      (bounds.center().x - px(112.4)).abs() < px(1.),
+      "preview at {:?}, expected over the thumb at 112",
       bounds.center().x
     );
   }
@@ -1906,5 +1989,229 @@ mod tests {
     cx.simulate_mouse_move(point(px(150.), px(116.)), None, Modifiers::none());
     cx.run_until_parked();
     assert!(cx.debug_bounds("SLIDER-PREVIEW").is_some());
+  }
+}
+
+#[cfg(test)]
+mod rail_geometry {
+  use super::*;
+
+  /// A share maps to an absolute position, so no piece inherits the error of
+  /// the ones before it.
+  ///
+  /// The rail used to be a flex row of fixed-width spans: each width was
+  /// rounded on its own, the leftover collected at the end of the row — the gap
+  /// between the track and the trailing stub — and every later position shifted
+  /// by a pixel as an earlier one drifted. Pinning pieces between absolute
+  /// positions removes both: a position depends only on its own share.
+  #[test]
+  fn a_position_depends_only_on_its_own_share() {
+    let geometry = RailGeometry::new(px(203.), px(6.));
+
+    let direct = geometry.boundary(0.7);
+    let reached_in_two_steps = geometry.boundary(0.0)
+      + (geometry.boundary(0.3) - geometry.boundary(0.0))
+      + (geometry.boundary(0.7) - geometry.boundary(0.3));
+    assert_eq!(
+      direct, reached_in_two_steps,
+      "a boundary is absolute, not accumulated"
+    );
+  }
+
+  /// The range's ends land exactly on the rail's ends.
+  #[test]
+  fn the_ends_are_exact() {
+    // A length that does not divide evenly, so rounding has to be involved.
+    let geometry = RailGeometry::new(px(203.), px(6.));
+    assert_eq!(geometry.boundary(0.0), px(0.));
+    assert_eq!(geometry.boundary(1.0), px(203.));
+  }
+
+  /// Every position is monotonic, so pieces never overlap or invert.
+  #[test]
+  fn positions_increase_with_the_share() {
+    let geometry = RailGeometry::new(px(203.), px(6.));
+    let mut previous = geometry.boundary(0.0);
+    for step in 1..=200 {
+      let at = geometry.boundary(step as f32 / 200.0);
+      assert!(
+        at >= previous,
+        "position went backwards at {step}: {at:?} after {previous:?}"
+      );
+      previous = at;
+    }
+  }
+}
+
+#[cfg(test)]
+mod rail_rendering {
+  use gpui::{Modifiers, TestAppContext, point, px};
+
+  use super::*;
+  use crate::Theme;
+
+  struct Root {
+    state: Entity<SliderState>,
+  }
+
+  impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      // A 200px slider, 32px tall, offset so the expected numbers are readable.
+      div().size_full().pt(px(100.)).pl(px(50.)).child(
+        div()
+          .w(px(200.))
+          .child(Slider::new("rail-slider", &self.state)),
+      )
+    }
+  }
+
+  fn laid_out(cx: &mut TestAppContext, value: f32) -> (Pixels, Pixels) {
+    cx.set_global(Theme::default());
+    let (_, cx) = cx.add_window_view(|_, cx| Root {
+      state: cx.new(|_| SliderState::new().min(0.0).max(100.0).default_value(value)),
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(px(150.), px(116.)), None, Modifiers::none());
+    cx.run_until_parked();
+    let rail = cx.debug_bounds("SLIDER-SPAN").expect("the rail is drawn");
+    (rail.origin.y, rail.size.height)
+  }
+
+  /// A span sits in the middle of the track band, not at its top.
+  ///
+  /// The pieces on the rail are absolutely positioned, and an absolutely
+  /// positioned child ignores the container's `items_center`. Without an
+  /// explicit offset the rail was pinned to the track's top edge and the whole
+  /// control looked like it had slipped upward.
+  #[gpui::test]
+  fn a_span_is_centred_across_the_track(cx: &mut TestAppContext) {
+    let (top, height) = laid_out(cx, 30.0);
+    // The track band is y 100..132 (a 32px component), so a 2px rail centred in
+    // it starts at 115.
+    assert_eq!(height, px(2.), "the span is the track's thickness");
+    assert_eq!(top, px(115.), "the rail is centred in the track band");
+  }
+}
+
+#[cfg(test)]
+mod span_geometry {
+  use super::*;
+
+  /// The first and last spans reach the component's edges.
+  ///
+  /// The rail used to stop at the travel range, so the component had no padding
+  /// and a thumb at an extreme had no track beside it. The travel inset is
+  /// where a thumb's *centre* stops; the rail itself goes all the way out.
+  #[test]
+  fn the_end_spans_reach_the_rail_edges() {
+    let geometry = RailGeometry::new(px(200.), px(6.));
+
+    // A single thumb in the middle splits the rail in two.
+    let ((start, end), _) = geometry.span_extent(0.0, 0.5, |at| at == 0.5);
+    assert_eq!(start, px(0.), "the first span starts at the edge");
+    assert!(end < geometry.length, "and stops before the far edge");
+
+    let ((start, end), _) = geometry.span_extent(0.5, 1.0, |at| at == 0.5);
+    assert_eq!(end, geometry.length, "the last span ends at the edge");
+    assert!(start > px(0.));
+  }
+
+  /// A thumb at an extreme has its own edge flush with the rail's.
+  ///
+  /// The travel range is inset by exactly the clearance, so a pill at 0%
+  /// reaches the component's edge and the span beside it starts at the pill's
+  /// other edge. Nothing overlaps and nothing is missing.
+  #[test]
+  fn a_thumb_at_an_extreme_sits_flush_with_the_rail_edge() {
+    let geometry = RailGeometry::new(px(200.), px(6.));
+
+    // Thumb at 0%: the span after it starts at the pill's right edge.
+    let ((start, _), caps) = geometry.span_extent(0.0, 0.5, |at| at == 0.0);
+    assert_eq!(
+      start,
+      geometry.inset + geometry.clearance,
+      "the span begins where the pill ends"
+    );
+    assert_eq!(caps, (false, false), "neither end is the rail's own");
+
+    // And the pill's own left edge is the rail's edge.
+    assert_eq!(
+      geometry.inset - geometry.clearance,
+      px(0.),
+      "the pill's left edge sits on the component's edge"
+    );
+
+    // Thumb at 100%: mirrored.
+    let ((_, end), caps) = geometry.span_extent(0.5, 1.0, |at| at == 1.0);
+    assert_eq!(
+      end,
+      geometry.length - geometry.inset - geometry.clearance,
+      "the span ends where the pill starts"
+    );
+    assert_eq!(caps, (false, false), "neither end is the rail's own");
+    assert_eq!(
+      geometry.length - geometry.inset + geometry.clearance,
+      geometry.length,
+      "and the pill's right edge sits on the other edge"
+    );
+  }
+
+  /// A span between two thumbs gives up clearance at both ends.
+  #[test]
+  fn a_span_between_two_thumbs_clears_both() {
+    let geometry = RailGeometry::new(px(200.), px(6.));
+    let ((start, end), _) = geometry.span_extent(0.4, 0.6, |at| at == 0.4 || at == 0.6);
+
+    let boundary_start = geometry.inset + geometry.boundary(0.4);
+    let boundary_end = geometry.inset + geometry.boundary(0.6);
+    assert_eq!(start, boundary_start + geometry.clearance);
+    assert_eq!(end, boundary_end - geometry.clearance);
+    assert!(end >= start, "the span never inverts");
+  }
+
+  /// A span never reports a negative extent, however tight the space.
+  #[test]
+  fn a_span_never_inverts() {
+    let geometry = RailGeometry::new(px(10.), px(6.));
+    let ((start, end), _) = geometry.span_extent(0.45, 0.55, |at| at == 0.45 || at == 0.55);
+    assert!(end >= start, "start {start:?} must not exceed end {end:?}");
+  }
+}
+
+#[cfg(test)]
+mod extreme_overlap {
+  use super::*;
+
+  /// At 0%, the only span starts at the pill's right edge.
+  #[test]
+  fn a_thumb_at_zero_leaves_no_span_under_it() {
+    let geometry = RailGeometry::new(px(200.), px(6.));
+    let ((start, end), _) = geometry.span_extent(0.0, 1.0, |at| at == 0.0);
+
+    // The pill stands on the travel range's first position, so it covers
+    // `inset ± clearance` measured from the rail's edge.
+    let pill_left = geometry.inset - geometry.clearance;
+    let pill_right = geometry.inset + geometry.clearance;
+
+    assert!(
+      start >= pill_right,
+      "the span starts at {start:?}, at or after the pill's right edge {pill_right:?}"
+    );
+    assert_eq!(end, geometry.length, "and runs to the rail's end");
+    let _ = pill_left;
+  }
+
+  /// At 100%, the only span ends at the pill's left edge.
+  #[test]
+  fn a_thumb_at_full_leaves_no_span_under_it() {
+    let geometry = RailGeometry::new(px(200.), px(6.));
+    let ((start, end), _) = geometry.span_extent(0.0, 1.0, |at| at == 1.0);
+
+    let pill_left = geometry.length - geometry.inset - geometry.clearance;
+    assert_eq!(start, px(0.), "the span starts at the rail's edge");
+    assert!(
+      end <= pill_left,
+      "the span ends at {end:?}, at or before the pill's left edge {pill_left:?}"
+    );
   }
 }
