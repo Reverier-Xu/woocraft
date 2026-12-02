@@ -1055,13 +1055,12 @@ impl PopupMenu {
             this.on_click(cx.listener(move |this, _, window, cx| this.on_click(ix, window, cx)))
           })
           .children(left_icon)
-          .child(
-            div()
-              .flex_1()
-              .min_w_0()
-              .truncate()
-              .child((render)(window, cx)),
-          )
+          // An element item renders a caller's own widget, not a label: it must
+          // not be wrapped in `truncate`, whose `overflow: hidden` clips anything
+          // the widget draws outside its own box — a slider thumb hangs half its
+          // width past the value it sits on, and a dropdown's zoom slider lost
+          // its thumb to exactly that.
+          .child(div().flex_1().min_w_0().child((render)(window, cx)))
           .children(right_check_icon)
           .into_any_element()
       }

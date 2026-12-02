@@ -356,6 +356,7 @@ struct ControlsWindow {
   radio_tree_selected: Option<SharedString>,
   switched: bool,
   slider_state: Entity<SliderState>,
+  popover_slider_state: Entity<SliderState>,
   notification_state: Entity<NotificationState>,
   link_clicks: usize,
   breadcrumb_last: &'static str,
@@ -408,6 +409,13 @@ impl ControlsWindow {
         .max(100.0)
         .step(5.0)
         .default_value(20.0)
+    });
+    let popover_slider_state = cx.new(|_| {
+      SliderState::new()
+        .min(50.0)
+        .max(200.0)
+        .step(5.0)
+        .default_value(100.0)
     });
     let notification_state = cx.new(|_| NotificationState::new().max_items(6));
     let input_state1 = cx.new(|cx| InputState::new(cx).placeholder("Search package..."));
@@ -521,6 +529,7 @@ impl ControlsWindow {
         radio_tree_selected: Some("react".into()),
         switched: true,
         slider_state,
+        popover_slider_state,
         notification_state,
         link_clicks: 0,
         breadcrumb_last: "Home",
@@ -677,18 +686,67 @@ impl ControlsWindow {
                   .label("Open Popover")
                   .default(),
               )
-              .content(|_, _, _| {
-                v_flex()
-                  .gap_2()
-                  .child(div().font_semibold().child("Popover Content"))
-                  .child(
-                    div()
-                      .text_sm()
-                      .child("Migrated from deprecated/ui and styled by new theme tokens."),
-                  )
+              .content({
+                let popover_slider_state = self.popover_slider_state.clone();
+                move |_, _, cx| {
+                  v_flex()
+                    .gap_2()
+                    .child(div().font_semibold().child("Popover Content"))
+                    .child(
+                      div()
+                        .text_sm()
+                        .child("Migrated from deprecated/ui and styled by new theme tokens."),
+                    )
+                    // A slider inside a popover: the thumb hangs half its width
+                    // past the value it sits on, so this is where a clipping
+                    // container shows up.
+                    .child(
+                      h_flex()
+                        .items_center()
+                        .gap_2()
+                        .w(px(240.))
+                        .child(Slider::new("popover-slider", &popover_slider_state))
+                        .child(
+                          div()
+                            .flex_shrink_0()
+                            .w_10()
+                            .child(format!("{:.0}", popover_slider_state.read(cx).value().end())),
+                        ),
+                    )
+                }
               }),
           )
           .child(Label::new(format!("popover_open = {}", self.popover_open))),
+        )
+        // The same slider reached through a `Button::menu` dropdown, which is how
+        // the title bar's zoom control opens. A menu item is a `Button`, so this
+        // covers the nesting the popover above does not.
+        .child(
+          h_flex().items_center().gap_3().child({
+            let state = self.popover_slider_state.clone();
+            Button::new("menu-slider-trigger")
+              .label("Open Menu")
+              .default()
+              .menu(move |menu, _, _| {
+                let state = state.clone();
+                menu.item(PopupMenuItem::element({
+                  let state = state.clone();
+                  move |_, cx| {
+                    h_flex()
+                      .items_center()
+                      .gap_2()
+                      .w(px(240.))
+                      .child(Slider::new("menu-slider", &state))
+                      .child(
+                        div()
+                          .flex_shrink_0()
+                          .w_10()
+                          .child(format!("{:.0}", state.read(cx).value().end())),
+                      )
+                  }
+                }))
+              })
+          }),
         ),
     )
     .child(
