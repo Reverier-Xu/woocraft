@@ -71,8 +71,17 @@ impl InteractionColors {
 
 /// Extension trait for color manipulation on Hsla colors at the Hsla boundary.
 pub trait ColorExt: Sized {
-  /// Sets the alpha value (0.0 = transparent, 1.0 = opaque).
-  fn opacity(self, alpha: f32) -> Self;
+  /// Fades the colour to `factor` of its current opacity.
+  ///
+  /// A factor, not an alpha: every caller reaches for this to make a colour
+  /// *quieter* than it already is — a disabled control, a de-emphasised mark, a
+  /// fading thumb — and a colour that is already transparent has to stay so.
+  /// Setting the alpha outright turned `transparent_black()` (whose channels
+  /// are a black, only the alpha says it is invisible) into 60% black, which is
+  /// how a disabled flat button grew a black border: the border it never
+  /// painted came back as a dark one. Multiplying keeps zero at zero, so a
+  /// colour that paints nothing keeps painting nothing.
+  fn opacity(self, factor: f32) -> Self;
 
   /// Blends `overlay` onto `self` with standard source-over alpha
   /// compositing.
@@ -80,8 +89,8 @@ pub trait ColorExt: Sized {
 }
 
 impl ColorExt for Hsla {
-  fn opacity(mut self, alpha: f32) -> Self {
-    self.a = alpha.clamp(0.0, 1.0);
+  fn opacity(mut self, factor: f32) -> Self {
+    self.a = (self.a * factor).clamp(0.0, 1.0);
     self
   }
 

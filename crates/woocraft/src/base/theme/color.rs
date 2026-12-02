@@ -43,26 +43,33 @@ fn state_ink(is_dark: bool) -> Hsla {
   }
 }
 
-/// The alpha that makes `ink` hit `ratio` against a `surface_tone` page, solved
-/// in sRGB — the space the compositor blends in. One alpha then serves every
-/// surface of that polarity: the page-to-card spread is under 0.06.
+/// The alpha that makes `ink` move the surface's tone by `delta` steps.
+///
+/// Anchored to a *tone* distance rather than to a contrast ratio, and that is
+/// the point of the function. Compositing is linear in relative luminance while
+/// tone is a perceptual (CIE L\*) scale, so one ratio means a different visible
+/// change on a light page than on a dark one: `1.35:1` asked for a tone step of
+/// 11.2 on the light page and 10.2 on the dark one, and the alphas it produced
+/// were 0.128 and 0.097 — the light wash read as markedly heavier. A tone step
+/// is the same perceived change in both modes, so its alpha lands within a
+/// fifth of itself (0.137 vs 0.115 at twelve steps).
 ///
 /// The search runs when a theme is built, which happens only on a mode change
 /// or a token load — not per frame. That is why it can afford to solve rather
 /// than carry a table: the surface tone is a configurable token, so a baked-in
 /// table would be wrong for any theme that moves the page.
-fn state_alpha(is_dark: bool, surface_tone: Tone, ratio: f64) -> f32 {
+fn state_alpha(is_dark: bool, surface_tone: Tone, delta: f32) -> f32 {
   let ink = state_ink(is_dark);
-  // A binary search over alpha: composite in sRGB, measure the resulting
-  // relative luminance against the surface.
+  // A binary search over alpha: composite in sRGB, measure how far the result
+  // moved along the tone axis.
   let surface = hct_to_hsla(Hct::new(0.0, 0.0, surface_tone), 1.0);
   let (mut lo, mut hi) = (0.0f32, 1.0f32);
   let target = hct_of_hsla(surface).tone();
   for _ in 0..24 {
     let mid = (lo + hi) / 2.0;
     let blended = surface.blend(Hsla { a: mid, ..ink });
-    let reached = Contrast::ratio_of_tones(target, hct_of_hsla(blended).tone());
-    if reached < ratio {
+    let reached = (hct_of_hsla(blended).tone().value() - target.value()).abs();
+    if reached < f64::from(delta) {
       lo = mid;
     } else {
       hi = mid;
@@ -71,25 +78,44 @@ fn state_alpha(is_dark: bool, surface_tone: Tone, ratio: f64) -> f32 {
   (lo + hi) / 2.0
 }
 
+/// How far a hovered surface moves away from the page, in tone.
+///
+/// A distance on the tone axis rather than a contrast ratio: tone is the
+/// perceptual scale, so this is the same visible step in both modes. Solved as
+/// a ratio instead, `1.2:1` came out as a 6.8-tone step on the light page and
+/// 6.4 on the dark one, and the gap widens as the step grows.
+const HOVER_STEP: f32 = 9.0;
+
+/// How much further a pressed surface goes than a hovered one.
+///
+/// A press has to be distinguishable from a hover at a glance, so this is a
+/// clear step and not a nudge.
+const PRESS_STEP: f32 = 3.0;
+
+/// How far a selected surface moves away from the page, in tone.
+///
+/// Just under one hover step past a press: a selection reads as the state you
+/// chose without the row turning into a block of colour, which is what happens
+/// once it passes roughly twenty tones on a light page.
+const SELECTION_STEP: f32 = 14.0;
+
 impl InteractionStates {
   /// Build the layers for one polarity from the page tone.
   fn solve(is_dark: bool, page_tone: Tone, foreground: Hsla) -> Self {
-    let layer = |ratio: f64| Hsla {
-      a: state_alpha(is_dark, page_tone, ratio),
+    let layer = |delta: f32| Hsla {
+      a: state_alpha(is_dark, page_tone, delta),
       ..state_ink(is_dark)
     };
 
     Self {
-      // `TRACK` (1.2:1) is the weight Material 3 gives its hover state layer.
-      hover: layer(Contrast::TRACK),
+      // The four steps, as distances on the tone axis: a tone step is the same
+      // perceived change on a light page and a dark one, so the wash does not
+      // come out heavier in one mode (see [`state_alpha`]).
+      hover: layer(HOVER_STEP),
       hover_foreground: foreground,
-      active: layer(Contrast::HAIRLINE),
-      // `SELECTION` (1.45:1) reads as a highlight at a glance while body text
-      // on top of it stays far above its 4.5:1 floor.
-      selected: layer(Contrast::SELECTION),
-      // Half a step past the selection: enough to feel pointed-at, not enough
-      // to compete with the selection itself.
-      selected_hover: layer(Contrast::SELECTION + 0.15),
+      active: layer(HOVER_STEP + PRESS_STEP),
+      selected: layer(SELECTION_STEP),
+      selected_hover: layer(SELECTION_STEP + PRESS_STEP),
       selected_foreground: foreground,
     }
   }
@@ -138,8 +164,6 @@ pub struct ThemeColors {
   pub orange: Hsla,
   pub orange_foreground: Hsla,
   pub scrollbar: Hsla,
-  pub scrollbar_thumb: Hsla,
-  pub scrollbar_thumb_hover: Hsla,
   pub transparent: Hsla,
   pub selection: Hsla,
   /// The text-insertion caret, in an input, an OTP cell, the code editor and
@@ -884,14 +908,9 @@ impl ThemeColors {
     let input = border;
     let track = hct_to_hsla(background.foreground(Contrast::TRACK), 1.0);
 
-    // Scroll chrome is a recess and a thumb, both solved from the page.
+    // Scroll chrome is the recess the bar runs in. The thumb itself paints a
+    // state layer, so it needs no token of its own.
     let scrollbar = hct_to_hsla(background.foreground(Contrast::SURFACE), 1.0);
-    let scrollbar_thumb = hct_to_hsla(
-      neutral_surface(&tokens, against(bg_tone, Contrast::FILL), hue),
-      1.0,
-    );
-    let scrollbar_thumb_hover =
-      away_from_surface(hct_to_hsla(background, 1.0), scrollbar_thumb, step::AWAY);
     let transparent = gpui::transparent_white();
     // A wash keeps the brand hue at a fraction of its chroma and sits on the
     // selection contract, so it covers the page by the same amount either way.
@@ -971,8 +990,6 @@ impl ThemeColors {
       orange: hct_to_hsla(orange, 1.0),
       orange_foreground,
       scrollbar,
-      scrollbar_thumb,
-      scrollbar_thumb_hover,
       transparent,
       selection,
       caret,
@@ -1036,8 +1053,6 @@ impl ThemeColors {
       orange: scale_alpha(self.orange, alpha),
       orange_foreground: scale_alpha(self.orange_foreground, alpha),
       scrollbar: scale_alpha(self.scrollbar, alpha),
-      scrollbar_thumb: scale_alpha(self.scrollbar_thumb, alpha),
-      scrollbar_thumb_hover: scale_alpha(self.scrollbar_thumb_hover, alpha),
       transparent: scale_alpha(self.transparent, alpha),
       selection: scale_alpha(self.selection, alpha),
       caret: scale_alpha(self.caret, alpha),
@@ -1078,8 +1093,8 @@ mod tests {
   use woocraft_colors::{Contrast, Hct};
 
   use super::{
-    ThemeColors, ThemeTokens, away_from_surface, hct_of_hsla, thumb_color, tone_of_hsla,
-    toward_surface, wash,
+    HOVER_STEP, PRESS_STEP, SELECTION_STEP, ThemeColors, ThemeTokens, away_from_surface,
+    hct_of_hsla, thumb_color, tone_of_hsla, toward_surface, wash,
   };
 
   /// Contrast ratio between two theme colors, measured on the tone axis.
@@ -1087,11 +1102,47 @@ mod tests {
     Contrast::ratio_of_tones(tone_of_hsla(a), tone_of_hsla(b))
   }
 
-  /// A state layer is translucent, and composites to its target on the page.
+  /// A state layer is anchored to a tone distance, so the same step reads the
+  /// same in both modes.
+  ///
+  /// This is the property the tone anchor exists for: solved as a ratio
+  /// instead, one target landed as a visibly heavier wash on the light page.
+  #[test]
+  fn a_state_step_is_the_same_visible_change_in_both_modes() {
+    let light = ThemeColors::light();
+    let dark = ThemeColors::dark();
+    let tone_step = |surface: gpui::Hsla, layer: gpui::Hsla| {
+      let base = hct_of_hsla(surface).tone();
+      (hct_of_hsla(surface.blend(layer)).tone().value() - base.value()).abs()
+    };
+
+    for (name, pick) in [
+      (
+        "hover",
+        (|s: &crate::base::theme::InteractionStates| s.hover) as fn(&_) -> _,
+      ),
+      ("active", |s: &crate::base::theme::InteractionStates| {
+        s.active
+      }),
+      ("selected", |s: &crate::base::theme::InteractionStates| {
+        s.selected
+      }),
+    ] {
+      let on_light = tone_step(light.background, pick(&light.state));
+      let on_dark = tone_step(dark.background, pick(&dark.state));
+      assert!(
+        (on_light - on_dark).abs() < 0.5,
+        "{name}: the same step moved {on_light:.2} tones in light mode but \
+         {on_dark:.2} in dark mode"
+      );
+    }
+  }
+
+  /// A state layer is translucent, and composites to its step on the page.
   ///
   /// One translucent set serves every surface, so there is exactly one set.
   #[test]
-  fn state_layers_are_translucent_and_hit_their_ratio() {
+  fn state_layers_are_translucent_and_step_by_their_own_amount() {
     for (mode, colors) in [
       ("light", ThemeColors::light()),
       ("dark", ThemeColors::dark()),
@@ -1122,28 +1173,33 @@ mod tests {
         "{mode}: the state ink follows the polarity"
       );
 
-      // On the page it was solved for, each layer reaches its ratio.
-      let on_page = |layer: gpui::Hsla| ratio(colors.background.blend(layer), colors.background);
+      // On the page it was solved for, each layer moves the tone by its step.
+      // A tone distance, not a contrast ratio: the ratio a step produces
+      // differs between modes by design (see `state_alpha`).
+      let tone_step = |layer: gpui::Hsla| {
+        let page = hct_of_hsla(colors.background).tone();
+        (hct_of_hsla(colors.background.blend(layer)).tone().value() - page.value()).abs()
+      };
       for (state_name, layer, target) in [
-        ("hover", states.hover, Contrast::TRACK),
-        ("active", states.active, Contrast::HAIRLINE),
-        ("selected", states.selected, Contrast::SELECTION),
+        ("hover", states.hover, f64::from(HOVER_STEP)),
+        ("active", states.active, f64::from(HOVER_STEP + PRESS_STEP)),
+        ("selected", states.selected, f64::from(SELECTION_STEP)),
       ] {
-        let reached = on_page(layer);
+        let reached = tone_step(layer);
         assert!(
-          (reached - target).abs() < 0.03,
-          "{mode}: {state_name} sits at {target:.2}, got {reached:.3}"
+          (reached - target).abs() < 0.6,
+          "{mode}: {state_name} steps {target:.1} tones, got {reached:.2}"
         );
       }
 
       // Ordered, so a press differs from a hover and a selection out-reads
       // both.
-      let hover = on_page(states.hover);
-      let active = on_page(states.active);
-      let selected = on_page(states.selected);
+      let hover = tone_step(states.hover);
+      let active = tone_step(states.active);
+      let selected = tone_step(states.selected);
       assert!(
         hover < active && active < selected,
-        "{mode}: ordered states ({hover:.3} < {active:.3} < {selected:.3})"
+        "{mode}: ordered states ({hover:.1} < {active:.1} < {selected:.1} tones)"
       );
 
       // No state re-tints a label.
@@ -1151,28 +1207,38 @@ mod tests {
       assert_eq!(states.selected_foreground, colors.foreground);
 
       // Hovering an already-selected row brightens it.
-      let selected_hover = on_page(states.selected_hover);
+      let selected_hover = tone_step(states.selected_hover);
       assert!(
         selected_hover > selected,
-        "{mode}: selected_hover is brighter than selected \
-         ({selected_hover:.3} vs {selected:.3})"
+        "{mode}: selected_hover steps further than selected \
+         ({selected_hover:.1} vs {selected:.1} tones)"
       );
     }
   }
 
   /// One translucent layer serves both the page and a card: it composites onto
-  /// whatever is under it, so it lands near its target on either surface.
+  /// whatever is under it, so it lands near its step on either surface.
+  ///
+  /// The spread is what the layer solved against the page has to survive: the
+  /// card sits one [`Contrast::SURFACE`] step away from the page, so the same
+  /// alpha steps slightly further on it. Stated as a tone distance because that
+  /// is what the layer is anchored to (see `state_alpha`).
   #[test]
   fn one_state_layer_works_on_the_page_and_on_a_card() {
+    let tone_step = |surface: gpui::Hsla, layer: gpui::Hsla| {
+      let base = hct_of_hsla(surface).tone();
+      (hct_of_hsla(surface.blend(layer)).tone().value() - base.value()).abs()
+    };
+
     for (mode, colors) in [
       ("light", ThemeColors::light()),
       ("dark", ThemeColors::dark()),
     ] {
       for (surface_name, surface) in [("page", colors.background), ("card", colors.card)] {
-        let reached = ratio(surface.blend(colors.state.hover), surface);
+        let reached = tone_step(surface, colors.state.hover);
         assert!(
-          (reached - Contrast::TRACK).abs() < 0.08,
-          "{mode}/{surface_name}: the same layer lands near TRACK, got {reached:.3}"
+          (reached - f64::from(HOVER_STEP)).abs() < 1.0,
+          "{mode}/{surface_name}: the same layer steps near {HOVER_STEP:.0} tones, got {reached:.2}"
         );
       }
     }
@@ -1308,7 +1374,6 @@ mod tests {
           ("card", colors.card),
           ("border", colors.border),
           ("muted_foreground", colors.muted_foreground),
-          ("scrollbar_thumb", colors.scrollbar_thumb),
           ("editor_line_number", colors.editor_line_number),
           ("editor_active_line", colors.editor_active_line),
           ("foreground", colors.foreground),
@@ -1833,15 +1898,6 @@ mod tests {
           page,
           Contrast::HINT,
         ),
-        (
-          "scrollbar_thumb",
-          colors.scrollbar_thumb,
-          page,
-          // The thumb is solved against the page rather than against the ink:
-          // it is a bar in a track, not a surface with glyphs on it, so it has
-          // no ink to be held away from.
-          Contrast::FILL * Contrast::FILL / Contrast::FILL,
-        ),
       ] {
         let achieved = ratio(color, surface);
         // The solve nudges past the target so 8-bit output cannot round back
@@ -1852,9 +1908,6 @@ mod tests {
           "{name} sits at {achieved:.2}:1, not the declared contract {contract}:1 (dark: {is_dark})"
         );
       }
-
-      // And a thumb reads stronger than the track it runs in.
-      assert!(ratio(colors.scrollbar_thumb, page) > ratio(colors.scrollbar, page));
     }
   }
 
@@ -1909,8 +1962,6 @@ mod tests {
         orange,
         orange_foreground,
         scrollbar,
-        scrollbar_thumb,
-        scrollbar_thumb_hover,
         selection,
         caret,
         editor_background,

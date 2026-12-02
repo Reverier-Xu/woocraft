@@ -3,17 +3,18 @@ use std::rc::Rc;
 #[cfg(target_os = "linux")]
 use gpui::WindowBackgroundAppearance;
 use gpui::{
-  AnyElement, App, AppContext as _, ClickEvent, Context, Decorations, Global,
+  Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Decorations, Global,
   InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
-  RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
-  TitlebarOptions, Window, WindowControlArea, WindowDecorations, WindowOptions, div, point,
-  prelude::FluentBuilder as _, px,
+  RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription,
+  TextAlign, TitlebarOptions, Window, WindowControlArea, WindowDecorations, WindowOptions, div,
+  point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-  ActiveTheme, Button, ButtonVariants, Icon, IconLabel, IconName, PopupMenu, PopupMenuItem,
-  Sizable as _, Size, Slider, SliderEvent, SliderState, StyleSized, StyledExt, Theme, ThemeMode,
-  available_locales, h_flex, locale, locale_display_name, normalize_locale, set_locale, translate,
+  ActiveTheme, Button, ButtonVariants, Icon, IconLabel, IconName, Popover, PopupMenu,
+  PopupMenuItem, Sizable as _, Size, Slider, SliderEvent, SliderState, StyleSized, StyledExt,
+  Theme, ThemeMode, available_locales, h_flex, locale, locale_display_name, normalize_locale,
+  set_locale, translate,
 };
 
 type CloseWindowHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -26,7 +27,7 @@ const TITLE_BAR_SIZE: Size = Size::Medium;
 /// Interface zoom bounds, as multipliers of the base rem size (50%–200%).
 const ZOOM_FACTOR_MIN: f32 = 0.5;
 const ZOOM_FACTOR_MAX: f32 = 2.0;
-/// Step of the zoom slider inside the title-bar zoom menu, in percent.
+/// Step of the zoom slider inside the title-bar zoom popover, in percent.
 const ZOOM_SLIDER_STEP: f32 = 5.0;
 /// Step of [`TitleBar::zoom_in`] and [`TitleBar::zoom_out`], in percent.
 const ZOOM_STEP: f32 = 10.0;
@@ -44,8 +45,8 @@ const DEFAULT_ZOOM_FACTOR: f32 = 1.0;
 /// refresh.
 struct TitleBarGlobals {
   /// Interface zoom multiplier applied on top of the base rem size: `1.0`
-  /// keeps the UI at its base scale, the title-bar zoom menu slider moves it
-  /// between `ZOOM_FACTOR_MIN` and `ZOOM_FACTOR_MAX`.
+  /// keeps the UI at its base scale, the title-bar zoom popover's slider moves
+  /// it between `ZOOM_FACTOR_MIN` and `ZOOM_FACTOR_MAX`.
   zoom_factor: f32,
   /// Rem-size override for apps that configure the interface scale
   /// programmatically (e.g. restored from persisted settings). `None` lets
@@ -220,10 +221,12 @@ impl TitleBar {
   /// Enables the interface-zoom button in the title bar (disabled by
   /// default).
   ///
-  /// The button opens a dropdown menu with a zoom slider (50%–200%, live
-  /// preview while dragging) and a reset action, implemented on top of the
-  /// window rem size (see the [`TitleBar`] type-level docs on interface
-  /// scaling).
+  /// The button opens a popover with a zoom slider (50%–200%). The slider is
+  /// not immediate: dragging only previews the level, and the interface is
+  /// rescaled once, when the pointer is released. Rescaling mid-drag would
+  /// resize the popover under the pointer, so the slider itself would move
+  /// while the pointer stands still. The zoom is applied on top of the window
+  /// rem size (see the [`TitleBar`] type-level docs on interface scaling).
   pub fn zoom_button(mut self, enabled: bool) -> Self {
     self.zoom_button_enabled = enabled;
     self
@@ -241,7 +244,7 @@ impl TitleBar {
   }
 
   /// Registers a handler invoked whenever the zoom level changes through the
-  /// title-bar zoom menu, e.g. to persist the chosen level.
+  /// title-bar zoom popover, e.g. to persist the chosen level.
   ///
   /// The handler receives the new zoom multiplier (1.0 = 100%).
   pub fn on_zoom_change(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
@@ -527,6 +530,102 @@ impl RenderOnce for WindowControls {
   }
 }
 
+/// The zoom row of the title-bar popover: the slider and its readout.
+///
+/// A view of its own so a drag only re-renders this row: the slider notifies
+/// on every pointer move while it previews, and rebuilding the whole title bar
+/// for each of those would be work nobody sees. It owns the subscription that
+/// applies a committed value, so that subscription cannot outlive the slider.
+struct ZoomSliderView {
+  state: gpui::Entity<SliderState>,
+  _subscription: Subscription,
+}
+
+impl ZoomSliderView {
+  /// The slider of the title-bar zoom popover, created at the current zoom.
+  ///
+  /// The subscription it returns in the view applies a committed value to the
+  /// interface, so it lives exactly as long as the popover does.
+  fn new(window: &mut Window, cx: &mut App, on_zoom_change: Option<ZoomChangeHandler>) -> Self {
+    let zoom_factor = TitleBar::zoom_factor(cx);
+    let state = cx.new(|_| {
+      SliderState::new()
+        .min(ZOOM_FACTOR_MIN * 100.)
+        .max(ZOOM_FACTOR_MAX * 100.)
+        .step(ZOOM_SLIDER_STEP)
+        // Not immediate: a drag only previews the level. Applying it live
+        // would rescale the interface — and with it this popover — under a
+        // pointer that has not moved, so the thumb would slide away from the
+        // cursor holding it.
+        .with_immediate(false)
+        .default_value(zoom_factor * 100.)
+    });
+    let subscription = window.subscribe(&state, cx, move |_, event: &SliderEvent, window, cx| {
+      let value = match event {
+        // Only a released drag reaches the interface; `Preview` is just what
+        // the thumb shows while the pointer is down.
+        SliderEvent::Change(value) | SliderEvent::Commit(value) => value,
+        SliderEvent::Preview(_) => return,
+      };
+      let factor = value.end() / 100.;
+      TitleBar::apply_zoom_factor(factor, window, cx);
+      if let Some(handler) = on_zoom_change.as_ref() {
+        handler(factor, window, cx);
+      }
+    });
+    Self {
+      state,
+      _subscription: subscription,
+    }
+  }
+
+  /// The row this view draws.
+  ///
+  /// Kept apart from [`Render::render`] so a test can draw the row without a
+  /// title bar around it (the bar draws icons, and a test app has no asset
+  /// source).
+  fn element(&self, cx: &App) -> impl IntoElement {
+    // A deferred drag leaves the committed value alone until it commits, so
+    // the readout follows the pending one while the pointer is down.
+    let value = self
+      .state
+      .read(cx)
+      .drag_value()
+      .unwrap_or_else(|| self.state.read(cx).value());
+    h_flex()
+      .id("title-bar-zoom-slider-row")
+      .debug_selector(|| "TITLE-BAR-ZOOM-ROW".into())
+      .items_center()
+      .gap_2()
+      .w(TITLE_BAR_SIZE.em(16.0))
+      // The title bar starts a window move on a press that reaches it, so a
+      // gesture on the slider has to stop here: dragging the thumb must not
+      // drag the window.
+      .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+      .on_click(|_, _, cx| cx.stop_propagation())
+      .child(
+        div()
+          .debug_selector(|| "TITLE-BAR-ZOOM-SLIDER".into())
+          .flex_1()
+          .min_w_0()
+          .child(Slider::new("title-bar-zoom-slider", &self.state)),
+      )
+      .child(
+        div()
+          .flex_shrink_0()
+          .w(TITLE_BAR_SIZE.em(3.5))
+          .text_align(TextAlign::Right)
+          .child(format!("{:.0}%", value.end())),
+      )
+  }
+}
+
+impl Render for ZoomSliderView {
+  fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    self.element(cx)
+  }
+}
+
 impl_styled!(TitleBar);
 
 impl_parent_element!(TitleBar);
@@ -759,68 +858,24 @@ impl RenderOnce for TitleBar {
             .when(zoom_button_enabled, |this| {
               let on_zoom_change = on_zoom_change.clone();
               this.child(
-                Button::new("title-bar-zoom")
-                  .flat()
-                  .medium()
-                  .icon(Icon::new(IconName::ZoomIn))
-                  .menu(move |menu, window, cx| {
-                    let menu = menu;
-                    let menu_handle = cx.entity();
-
-                    // The slider state lives as long as the open menu (the
-                    // popup-menu host caches the built menu entity), and is
-                    // recreated from the current zoom every time the dropdown
-                    // is (re)opened.
-                    let slider_state = cx.new(|_| {
-                      SliderState::new()
-                        .min(ZOOM_FACTOR_MIN * 100.)
-                        .max(ZOOM_FACTOR_MAX * 100.)
-                        .step(ZOOM_SLIDER_STEP)
-                        .default_value(zoom_factor * 100.)
+                Popover::new("title-bar-zoom")
+                  .anchor(Anchor::BottomRight)
+                  .trigger(
+                    Button::new("title-bar-zoom-trigger")
+                      .flat()
+                      .medium()
+                      .icon(Icon::new(IconName::ZoomIn)),
+                  )
+                  .content(move |_, window, cx| {
+                    // The slider lives as long as the popover is open: keyed
+                    // state is only kept while the element that asked for it
+                    // is drawn, so closing the popover drops it and the next
+                    // open recreates it from the current zoom.
+                    let slider = window.use_keyed_state("title-bar-zoom-slider", cx, {
+                      let on_zoom_change = on_zoom_change.clone();
+                      move |window, cx| ZoomSliderView::new(window, cx, on_zoom_change)
                     });
-
-                    window
-                      .subscribe(&slider_state, cx, {
-                        let on_zoom_change = on_zoom_change.clone();
-                        move |_, event: &SliderEvent, window, cx| {
-                          let value = match event {
-                            SliderEvent::Change(value) | SliderEvent::Commit(value) => value,
-                            // A non-immediate drag preview is not applied by
-                            // the host; the value arrives again as `Commit`
-                            // when the pointer is released.
-                            SliderEvent::Preview(_) => return,
-                          };
-                          let factor = value.end() / 100.;
-                          TitleBar::apply_zoom_factor(factor, window, cx);
-                          if let Some(handler) = on_zoom_change.as_ref() {
-                            handler(factor, window, cx);
-                          }
-                          // Re-render the menu so the percentage readout
-                          // follows the dragged thumb.
-                          menu_handle.update(cx, |_, cx| cx.notify());
-                        }
-                      })
-                      .detach();
-                    menu.item(PopupMenuItem::element({
-                      let slider_state = slider_state.clone();
-                      move |_, cx| {
-                        let percent = slider_state.read(cx).value().end();
-                        h_flex()
-                          .id("title-bar-zoom-slider-row")
-                          .items_center()
-                          .gap_2()
-                          .w(TITLE_BAR_SIZE.em(20.0))
-                          // Interactive menu rows confirm (and dismiss) the
-                          // menu on click; swallow the gesture so the slider
-                          // can be dragged without closing the dropdown.
-                          .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                          })
-                          .on_click(|_, _, cx| cx.stop_propagation())
-                          .child(Slider::new("title-bar-zoom-slider", &slider_state))
-                          .child(div().flex_shrink_0().w_10().child(format!("{percent:.0}%")))
-                      }
-                    }))
+                    div().child(slider)
                   }),
               )
             })
@@ -857,9 +912,80 @@ impl RenderOnce for TitleBar {
 
 #[cfg(test)]
 mod tests {
-  use gpui::TestAppContext;
+  use std::{cell::Cell, rc::Rc};
+
+  use gpui::{
+    IntoElement, Modifiers, MouseButton, TestAppContext, VisualTestContext, div, point, px,
+  };
 
   use super::*;
+
+  /// The zoom slider row on its own, reporting the window's rem size so a
+  /// test can see when the interface actually rescaled.
+  ///
+  /// A title bar cannot stand in for it: it draws icons, and a test app has no
+  /// asset source to load them from.
+  struct ZoomProbe {
+    slider: ZoomSliderView,
+    rem_size: Rc<Cell<Pixels>>,
+  }
+
+  impl Render for ZoomProbe {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+      self.rem_size.set(window.rem_size());
+      div().size_full().pt(px(40.)).child(self.slider.element(cx))
+    }
+  }
+
+  fn open_zoom_slider(cx: &mut TestAppContext) -> (VisualTestContext, Rc<Cell<Pixels>>) {
+    cx.set_global(Theme::default());
+    let rem_size = Rc::new(Cell::new(px(0.)));
+    let (root, visual) = cx.add_window_view({
+      let rem_size = rem_size.clone();
+      move |window, cx| ZoomProbe {
+        slider: ZoomSliderView::new(window, cx, None),
+        rem_size,
+      }
+    });
+    let _ = root;
+    (visual.clone(), rem_size)
+  }
+
+  /// A drag previews the level and rescales the interface only on release.
+  ///
+  /// Applying the zoom live resized the popover under a pointer that had not
+  /// moved, so the thumb slid away from the cursor holding it.
+  #[gpui::test]
+  fn dragging_the_zoom_slider_applies_on_release(cx: &mut TestAppContext) {
+    let (mut visual, rem_size) = open_zoom_slider(cx);
+    let before = rem_size.get();
+    let rail = visual
+      .debug_bounds("TITLE-BAR-ZOOM-SLIDER")
+      .expect("the row shows its slider");
+
+    // Press on the rail at 75% and drag there: nothing rescales yet.
+    let start = point(rail.origin.x + rail.size.width * 0.5, rail.center().y);
+    let target = point(rail.origin.x + rail.size.width * 0.75, rail.center().y);
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+      rem_size.get(),
+      before,
+      "a drag must not rescale the interface it is dragging inside"
+    );
+
+    // Releasing commits the previewed level.
+    visual.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+      rem_size.get() > before,
+      "the released drag applies the larger zoom ({:?} after {:?})",
+      rem_size.get(),
+      before
+    );
+  }
 
   #[test]
   fn default_rem_size_follows_platform_convention() {

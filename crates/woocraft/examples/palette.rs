@@ -577,8 +577,7 @@ impl Render for PaletteWindow {
         "Scrollbar",
         vec![
           ("scrollbar", colors.scrollbar),
-          ("scrollbar_thumb", colors.scrollbar_thumb),
-          ("scrollbar_thumb_hover", colors.scrollbar_thumb_hover),
+          ("scrollbar", colors.scrollbar),
         ],
       ),
     ]

@@ -10,9 +10,9 @@ use gpui::{
   Action, App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler,
   EventEmitter, FocusHandle, Focusable, Font, Half, Hsla, InteractiveElement as _, IntoElement,
   KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-  ParentElement as _, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Styled as _,
-  Subscription, Task, TextAlign, UTF16Selection, Window, actions, div, point,
-  prelude::FluentBuilder as _, px,
+  ParentElement as _, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString,
+  StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextAlign, UTF16Selection,
+  Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_sum_tree::Bias;
 use ropey::{Rope, RopeSlice};
@@ -57,12 +57,29 @@ const DRAG_AUTOSCROLL_MAX_ROWS_PER_SEC: f32 = 12.0;
 /// no-wrap mode, so typing at the right edge does not pin the caret there.
 const CURSOR_SCROLL_MARGIN_X: Pixels = px(24.0);
 
-/// Coverage floor for the hand-drawn scrollbar thumb.
+/// The colours the hand-drawn vertical scrollbar paints, for its state.
 ///
-/// The thumb is the theme's translucent `hover` layer, drawn over the backend
-/// minimap strip on the same rail, so it must let the strip show through while
-/// still reading as a thumb. The layer's own alpha is used when it is higher.
-const SCROLLBAR_THUMB_MIN_ALPHA: f32 = 0.35;
+/// A pure companion of `InputState::render_vertical_scrollbar`, and the same
+/// state table the shared [`Scrollbar`](crate::Scrollbar) element uses. A
+/// scrollbar borrows a button's states rather than carrying a weight of its
+/// own:
+///
+/// | state                      | thumb          | track        | border |
+/// |----------------------------|----------------|--------------|--------|
+/// | resting                    | `state.hover`  | `background` | yes    |
+/// | pointer on the bar, onward | `state.active` | `scrollbar`  | yes    |
+///
+/// There is no step past `state.active`: a scrollbar is dragged, never clicked
+/// and released, so it has no released look to fall back to. Whether the bar is
+/// on screen at all is [`ScrollbarShow`](crate::ScrollbarShow)'s decision, not
+/// this one's.
+fn scrollbar_chrome(theme: &crate::Theme, dragging: bool, hovered: bool) -> (Hsla, Hsla, Hsla) {
+  if dragging || hovered {
+    (theme.state.active, theme.scrollbar, theme.border)
+  } else {
+    (theme.state.hover, theme.background, theme.border)
+  }
+}
 
 /// Formats `value` as decimal digits without going through `std::fmt`.
 ///
@@ -439,6 +456,13 @@ pub struct InputState {
   pub(super) last_bounds: Option<Bounds<Pixels>>,
   pub(super) selecting: bool,
   pub(super) scrollbar_dragging: bool,
+  /// Whether the pointer is anywhere on the hand-drawn vertical scrollbar.
+  ///
+  /// One flag, not one per part: the bar has only two looks — resting, and the
+  /// pressed one it takes the moment the pointer arrives, thumb or rail. A
+  /// scrollbar is dragged rather than clicked and released, so there is no
+  /// third state for the pointer to move between.
+  pub(super) scrollbar_hovered: bool,
   /// Last pointer position of the in-progress drag selection, in window
   /// coordinates. Autoscroll re-maps it after every scroll step, because the
   /// content under the stationary pointer changes.
@@ -594,6 +618,7 @@ impl InputState {
       last_layout: None,
       last_bounds: None,
       scrollbar_dragging: false,
+      scrollbar_hovered: false,
       drag_position: Point::default(),
       drag_autoscroll_px_per_sec: 0.0,
       drag_autoscroll_x_px_per_sec: 0.0,
@@ -3480,37 +3505,35 @@ impl InputState {
     let (thumb_y, thumb_h) =
       viewport::compute_scrollbar_thumb(self.top_row, viewport_rows, total_rows, content_height);
 
-    // The resting thumb is the shared hover layer, so a scrollbar reads at the
-    // same weight as a hovered row — and, like every other state, it composites
-    // onto the rail instead of being solved for it.
-    //
-    // The backend's minimap strip is painted across the same rail and the strip
-    // and the thumb are both the rail's full width, so an opaque thumb would
-    // hide it completely. The layer is already translucent; this only raises it
-    // to a coverage that still reads as a thumb.
-    let indicator_bg = {
-      let layer = theme.state.hover;
-      // Raise the alpha to the floor; do not multiply into it.
-      if layer.a < SCROLLBAR_THUMB_MIN_ALPHA {
-        Hsla {
-          a: SCROLLBAR_THUMB_MIN_ALPHA,
-          ..layer
-        }
-      } else {
-        layer
-      }
-    };
+    // A scrollbar borrows a button's states: it rests on the hover layer, and
+    // everything from the pointer reaching the bar onward is the pressed one.
+    // There is no step past that, because a bar is dragged rather than clicked
+    // and released.
+    let (indicator_bg, track_bg, track_border) =
+      scrollbar_chrome(theme, self.scrollbar_dragging, self.scrollbar_hovered);
 
     let mut scrollbar = div()
+      .id("editor-v-scrollbar")
       .w(track_width)
       .h_full()
       .flex_shrink_0()
-      .bg(theme.background)
+      .bg(track_bg)
       .border_l_1()
-      .border_color(theme.border)
+      .border_color(track_border)
       .relative()
       .px(track_padding.left)
       .py(track_padding.top)
+      .on_hover({
+        let entity = cx.entity().clone();
+        move |hovered, _, cx| {
+          entity.update(cx, |this, cx| {
+            if this.scrollbar_hovered != *hovered {
+              this.scrollbar_hovered = *hovered;
+              cx.notify();
+            }
+          });
+        }
+      })
       .on_mouse_down(
         MouseButton::Left,
         move |event: &MouseDownEvent, window, cx| {
@@ -3624,13 +3647,29 @@ impl InputState {
       let thumb_left = track_padding.left + (content_width - thumb_width).max(px(0.)) / 2.;
       scrollbar = scrollbar.child(
         div()
+          .id("editor-v-scrollbar-thumb")
           .absolute()
           .left(thumb_left)
           .w(thumb_width)
           .top(track_padding.top + thumb_y)
           .h(thumb_h)
           .rounded(thumb_radius)
-          .bg(indicator_bg),
+          .bg(indicator_bg)
+          // Hovering the pill itself emphasises it, not just the track: the
+          // shared bar grows and brightens the thumb under the pointer, and
+          // pointing at a thumb reads as "grab this", not as "the track is
+          // under the pointer".
+          .on_hover({
+            let entity = cx.entity().clone();
+            move |hovered, _, cx| {
+              entity.update(cx, |this, cx| {
+                if this.scrollbar_hovered != *hovered {
+                  this.scrollbar_hovered = *hovered;
+                  cx.notify();
+                }
+              });
+            }
+          }),
       );
     }
 
@@ -3650,15 +3689,21 @@ impl InputState {
       return None;
     }
 
-    let content_width = self
-      .last_layout
-      .as_ref()
-      .map(|layout| layout.visible_content_width)
-      .unwrap_or(px(0.));
+    // The widest line of the whole document, not the width measured from the
+    // visible rows: in no-wrap mode the overflowing rows are the ones scrolled
+    // off, so a per-frame measurement stops overflowing exactly when the bar is
+    // needed most. `scroll_extent_x` is the high-water mark for the current
+    // text (see `ViewportElement::paint`).
+    let content_width = self.scroll_extent_x.max(
+      self
+        .last_layout
+        .as_ref()
+        .map(|layout| layout.visible_content_width)
+        .unwrap_or(px(0.)),
+    );
     if content_width <= self.content_viewport_width() {
       return None;
     }
-
     // A drag the user made on the thumb is reported back through the shared
     // cell, because `ScrollbarHandle` callbacks get no `App`. Consume it before
     // publishing, so the drag is not overwritten by this frame's value.
@@ -3680,16 +3725,24 @@ impl InputState {
         .id("editor-h-scrollbar")
         .absolute()
         .left_0()
-        .bottom_0()
         .right(if has_vertical { vertical_width } else { px(0.) })
+        .bottom_0()
         .h(Scrollbar::width())
-        .relative()
-        .child(Scrollbar::horizontal(&handle).scroll_size(gpui::size(
-          content_width,
-          // The bar only reads the axis it draws, so the other dimension is
-          // irrelevant; pass the viewport height for clarity.
-          self.input_bounds.size.height,
-        )))
+        // No `.relative()` here: it would overwrite the `absolute` above (both
+        // set `position`), and an absolute box is already a positioned
+        // ancestor for the bar inside it. As a relative box the wrapper stayed
+        // at its static position below the text, where `overflow_hidden`
+        // clipped the bar away entirely.
+        .child(
+          Scrollbar::horizontal(&handle)
+            .id("editor-h-scrollbar-bar")
+            .scroll_size(gpui::size(
+              content_width,
+              // The bar only reads the axis it draws, so the other dimension is
+              // irrelevant; pass the viewport height for clarity.
+              self.input_bounds.size.height,
+            )),
+        )
         .into_any_element(),
     )
   }
@@ -4906,63 +4959,6 @@ mod tests {
       char_shift > 0,
       "roughly {char_shift} bytes should have passed under the pointer"
     );
-  }
-
-  /// The hand-drawn thumb must stay translucent: the backend minimap strip is
-  /// painted across the same rail, so an opaque thumb would hide it entirely.
-  #[test]
-  fn scrollbar_thumb_lets_the_minimap_show_through() {
-    use gpui::Hsla;
-
-    use crate::Theme;
-
-    let theme = Theme::default();
-    // The thumb is the theme's translucent hover layer, raised to the coverage
-    // floor when that layer is fainter than it.
-    let layer = theme.state.hover;
-    let thumb = if layer.a < SCROLLBAR_THUMB_MIN_ALPHA {
-      Hsla {
-        a: SCROLLBAR_THUMB_MIN_ALPHA,
-        ..layer
-      }
-    } else {
-      layer
-    };
-
-    assert!(
-      thumb.a < 1.0,
-      "the thumb must be translucent, got alpha {}",
-      thumb.a
-    );
-    assert!(
-      thumb.a >= SCROLLBAR_THUMB_MIN_ALPHA,
-      "but not so faint it stops reading as a thumb, got {}",
-      thumb.a
-    );
-    // Its hue still comes from the solved token, so the colour it composites
-    // to is unchanged — only its coverage is.
-    assert_eq!(thumb.h, layer.h);
-    assert_eq!(thumb.s, layer.s);
-
-    // What the strip sees: a colour under a thumb at this alpha still shows.
-    let strip = Hsla::red();
-    let composited = over(strip, thumb);
-    assert!(
-      composited != thumb,
-      "the strip must not be swallowed by the thumb"
-    );
-    let _ = Hsla::transparent_black();
-  }
-
-  /// Source-over compositing, as the renderer does it.
-  fn over(below: gpui::Hsla, above: gpui::Hsla) -> gpui::Hsla {
-    let a = above.a;
-    gpui::Hsla {
-      h: above.h,
-      s: above.s,
-      l: above.l * a + below.l * (1.0 - a),
-      a: a + below.a * (1.0 - a),
-    }
   }
 
   /// A long single line, wide enough to overflow a narrow viewport.

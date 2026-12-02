@@ -346,13 +346,22 @@ impl Scrollbar {
   }
 
   fn style_for_active(cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
-    // A dragged thumb uses the same emphasized style as a hovered thumb.
+    // A scrollbar is dragged, never clicked and released, so there is no
+    // released look to return to: every state past the pointer reaching the bar
+    // is the pressed one.
     Self::style_for_hovered_thumb(cx)
   }
 
+  /// The style once the pointer has reached the bar.
+  ///
+  /// A scrollbar borrows a button's states: it rests on the *hover* layer, and
+  /// everything from the pointer arriving onward — hovering, dragging, still
+  /// holding after a drag — is the *pressed* one. There is no separate
+  /// emphasised step, because a bar has nothing to emphasise beyond being
+  /// grabbed.
   fn style_for_hovered_thumb(cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
     (
-      cx.theme().scrollbar_thumb_hover,
+      cx.theme().state.active,
       cx.theme().scrollbar,
       cx.theme().border,
       THUMB_ACTIVE_WIDTH,
@@ -363,7 +372,7 @@ impl Scrollbar {
 
   fn style_for_hovered_bar(cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
     (
-      cx.theme().scrollbar_thumb,
+      cx.theme().state.active,
       cx.theme().scrollbar,
       gpui::transparent_black(),
       THUMB_ACTIVE_WIDTH,
@@ -372,6 +381,13 @@ impl Scrollbar {
     )
   }
 
+  /// The style while the content is scrolling under a stationary pointer.
+  ///
+  /// The thumb appears, the *track* does not: a track is the chrome that frames
+  /// a bar you are pointing at or dragging, and scrolling the content — a wheel
+  /// over the text, a keyboard page-down — is neither. Painting it here made
+  /// the track flash on every wheel tick, because `is_offset_changed` is true
+  /// for exactly one frame per scroll.
   fn style_for_normal(&self, cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
     let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
     let (width, inset, radius) = match scrollbar_show {
@@ -379,11 +395,12 @@ impl Scrollbar {
       _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
     };
 
-    // The resting thumb is the shared hover token, so a scrollbar reads at the
-    // same weight as a hovered row in both modes.
+    // The resting thumb is the hover layer, the same weight a hovered row
+    // paints, so a scrollbar belongs to the state scale rather than carrying a
+    // weight of its own.
     (
       cx.theme().state.hover,
-      cx.theme().scrollbar,
+      gpui::transparent_black(),
       gpui::transparent_black(),
       width,
       inset,
@@ -556,10 +573,15 @@ impl Element for Scrollbar {
         } else if is_offset_changed {
           self.style_for_normal(cx)
         } else if is_always_to_show {
+          // `Always` keeps the thumb on screen; the track is still chrome that
+          // only a pointer earns, so a bar that is merely being pointed past
+          // keeps the resting look.
           if is_hovered_on_thumb {
             Self::style_for_hovered_thumb(cx)
-          } else {
+          } else if is_hovered_on_bar {
             Self::style_for_hovered_bar(cx)
+          } else {
+            self.style_for_normal(cx)
           }
         } else {
           let mut idle_state = self.style_for_idle(cx);

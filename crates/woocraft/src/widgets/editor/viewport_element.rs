@@ -1154,17 +1154,10 @@ impl Element for ViewportElement {
 
     // Text (and everything anchored to it) is clipped to the area right of the
     // line-number gutter, so in no-wrap mode a line scrolled to the left slides
-    // under the gutter instead of over it.
-    let text_mask = Bounds::new(
-      point(
-        input_bounds.origin.x + line_number_width,
-        input_bounds.origin.y,
-      ),
-      size(
-        (input_bounds.size.width - line_number_width).max(px(0.)),
-        input_bounds.size.height,
-      ),
-    );
+    // under the gutter instead of over it. The caret is inside this mask too:
+    // it is part of the text, so scrolling left has to take it under the gutter
+    // as well, or it draws on top of the line numbers.
+    let text_mask = text_mask(input_bounds, line_number_width);
 
     window.with_content_mask(
       Some(ContentMask {
@@ -1231,6 +1224,16 @@ impl Element for ViewportElement {
 
             offset_y += line.size(line_height).height;
           }
+
+          // The caret belongs to the text, not to the chrome: inside the same
+          // mask, so scrolling left slides it under the gutter instead of
+          // drawing it on top of the line numbers.
+          if focused
+            && show_cursor
+            && let Some(cursor_bounds) = caret_bounds
+          {
+            paint_caret(window, cursor_bounds, cx.theme().caret, caret_opacity);
+          }
         });
 
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
@@ -1265,13 +1268,6 @@ impl Element for ViewportElement {
               offset_y += line_height;
             }
           }
-        }
-
-        if focused
-          && show_cursor
-          && let Some(cursor_bounds) = caret_bounds
-        {
-          paint_caret(window, cursor_bounds, cx.theme().caret, caret_opacity);
         }
       },
     );
@@ -1318,9 +1314,25 @@ impl Element for ViewportElement {
   }
 }
 
-pub(super) fn runs_for_range(
-  runs: &[TextRun], line_offset: usize, range: &Range<usize>,
-) -> Vec<TextRun> {
+/// The area the text — and the caret that belongs to it — is clipped to.
+///
+/// Everything left of it is the line-number gutter, which is painted after the
+/// text: in no-wrap mode a line scrolled left slides under the gutter rather
+/// than over it, and the caret has to go with it.
+fn text_mask(input_bounds: Bounds<Pixels>, line_number_width: Pixels) -> Bounds<Pixels> {
+  Bounds::new(
+    point(
+      input_bounds.origin.x + line_number_width,
+      input_bounds.origin.y,
+    ),
+    size(
+      (input_bounds.size.width - line_number_width).max(px(0.)),
+      input_bounds.size.height,
+    ),
+  )
+}
+
+fn runs_for_range(runs: &[TextRun], line_offset: usize, range: &Range<usize>) -> Vec<TextRun> {
   let mut result = vec![];
   let range = (line_offset + range.start)..(line_offset + range.end);
   let mut cursor = 0;
