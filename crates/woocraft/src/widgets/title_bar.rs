@@ -6,8 +6,8 @@ use gpui::{
   Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Decorations, Global,
   InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
   RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription,
-  TextAlign, TitlebarOptions, Window, WindowControlArea, WindowDecorations, WindowOptions, div,
-  point, prelude::FluentBuilder as _, px,
+  TitlebarOptions, Window, WindowControlArea, WindowDecorations, WindowOptions, div, point,
+  prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -79,7 +79,8 @@ impl Global for TitleBarGlobals {}
 fn normalized_locale_list<I, L>(locales: I) -> Vec<String>
 where
   I: IntoIterator<Item = L>,
-  L: AsRef<str>, {
+  L: AsRef<str>,
+{
   let mut normalized = Vec::new();
   for locale in locales {
     let locale = normalize_locale(locale.as_ref());
@@ -213,7 +214,8 @@ impl TitleBar {
   pub fn languages<I, L>(mut self, languages: I) -> Self
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>, {
+    L: AsRef<str>,
+  {
     self.languages = Some(normalized_locale_list(languages));
     self
   }
@@ -309,7 +311,8 @@ impl TitleBar {
   pub fn set_languages_override<I, L>(languages: I, cx: &mut App)
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>, {
+    L: AsRef<str>,
+  {
     cx.default_global::<TitleBarGlobals>().languages_override =
       Some(normalized_locale_list(languages));
   }
@@ -596,7 +599,8 @@ impl ZoomSliderView {
       .id("title-bar-zoom-slider-row")
       .debug_selector(|| "TITLE-BAR-ZOOM-ROW".into())
       .items_center()
-      .gap_2()
+      .container_padding(TITLE_BAR_SIZE)
+      .container_gap(TITLE_BAR_SIZE)
       .w(TITLE_BAR_SIZE.em(16.0))
       // The title bar starts a window move on a press that reaches it, so a
       // gesture on the slider has to stop here: dragging the thumb must not
@@ -604,19 +608,11 @@ impl ZoomSliderView {
       .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
       .on_click(|_, _, cx| cx.stop_propagation())
       .child(
-        div()
-          .debug_selector(|| "TITLE-BAR-ZOOM-SLIDER".into())
+        Slider::new("title-bar-zoom-slider", &self.state)
           .flex_1()
-          .min_w_0()
-          .child(Slider::new("title-bar-zoom-slider", &self.state)),
+          .min_w_0(),
       )
-      .child(
-        div()
-          .flex_shrink_0()
-          .w(TITLE_BAR_SIZE.em(3.5))
-          .text_align(TextAlign::Right)
-          .child(format!("{:.0}%", value.end())),
-      )
+      .child(format!("{:.0}%", value.end()))
   }
 }
 
