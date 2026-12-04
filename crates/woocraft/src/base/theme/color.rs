@@ -84,20 +84,20 @@ fn state_alpha(is_dark: bool, surface_tone: Tone, delta: f32) -> f32 {
 /// perceptual scale, so this is the same visible step in both modes. Solved as
 /// a ratio instead, `1.2:1` came out as a 6.8-tone step on the light page and
 /// 6.4 on the dark one, and the gap widens as the step grows.
-const HOVER_STEP: f32 = 9.0;
+const HOVER_STEP: f32 = 6.0;
 
 /// How much further a pressed surface goes than a hovered one.
 ///
 /// A press has to be distinguishable from a hover at a glance, so this is a
 /// clear step and not a nudge.
-const PRESS_STEP: f32 = 3.0;
+const PRESS_STEP: f32 = 6.0;
 
 /// How far a selected surface moves away from the page, in tone.
 ///
 /// Just under one hover step past a press: a selection reads as the state you
 /// chose without the row turning into a block of colour, which is what happens
 /// once it passes roughly twenty tones on a light page.
-const SELECTION_STEP: f32 = 14.0;
+const SELECTION_STEP: f32 = 6.0;
 
 impl InteractionStates {
   /// Build the layers for one polarity from the page tone.
