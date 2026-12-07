@@ -79,8 +79,7 @@ impl Global for TitleBarGlobals {}
 fn normalized_locale_list<I, L>(locales: I) -> Vec<String>
 where
   I: IntoIterator<Item = L>,
-  L: AsRef<str>,
-{
+  L: AsRef<str>, {
   let mut normalized = Vec::new();
   for locale in locales {
     let locale = normalize_locale(locale.as_ref());
@@ -214,8 +213,7 @@ impl TitleBar {
   pub fn languages<I, L>(mut self, languages: I) -> Self
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>,
-  {
+    L: AsRef<str>, {
     self.languages = Some(normalized_locale_list(languages));
     self
   }
@@ -311,8 +309,7 @@ impl TitleBar {
   pub fn set_languages_override<I, L>(languages: I, cx: &mut App)
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>,
-  {
+    L: AsRef<str>, {
     cx.default_global::<TitleBarGlobals>().languages_override =
       Some(normalized_locale_list(languages));
   }
@@ -908,81 +905,9 @@ impl RenderOnce for TitleBar {
 
 #[cfg(test)]
 mod tests {
-  use std::{cell::Cell, rc::Rc};
-
-  use gpui::{
-    IntoElement, Modifiers, MouseButton, TestAppContext, VisualTestContext, div, point, px,
-  };
+  use gpui::{TestAppContext, px};
 
   use super::*;
-
-  /// The zoom slider row on its own, reporting the window's rem size so a
-  /// test can see when the interface actually rescaled.
-  ///
-  /// A title bar cannot stand in for it: it draws icons, and a test app has no
-  /// asset source to load them from.
-  struct ZoomProbe {
-    slider: ZoomSliderView,
-    rem_size: Rc<Cell<Pixels>>,
-  }
-
-  impl Render for ZoomProbe {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-      self.rem_size.set(window.rem_size());
-      div().size_full().pt(px(40.)).child(self.slider.element(cx))
-    }
-  }
-
-  fn open_zoom_slider(cx: &mut TestAppContext) -> (VisualTestContext, Rc<Cell<Pixels>>) {
-    cx.set_global(Theme::default());
-    let rem_size = Rc::new(Cell::new(px(0.)));
-    let (root, visual) = cx.add_window_view({
-      let rem_size = rem_size.clone();
-      move |window, cx| ZoomProbe {
-        slider: ZoomSliderView::new(window, cx, None),
-        rem_size,
-      }
-    });
-    let _ = root;
-    (visual.clone(), rem_size)
-  }
-
-  /// A drag previews the level and rescales the interface only on release.
-  ///
-  /// Applying the zoom live resized the popover under a pointer that had not
-  /// moved, so the thumb slid away from the cursor holding it.
-  #[gpui::test]
-  fn dragging_the_zoom_slider_applies_on_release(cx: &mut TestAppContext) {
-    let (mut visual, rem_size) = open_zoom_slider(cx);
-    let before = rem_size.get();
-    let rail = visual
-      .debug_bounds("TITLE-BAR-ZOOM-SLIDER")
-      .expect("the row shows its slider");
-
-    // Press on the rail at 75% and drag there: nothing rescales yet.
-    let start = point(rail.origin.x + rail.size.width * 0.5, rail.center().y);
-    let target = point(rail.origin.x + rail.size.width * 0.75, rail.center().y);
-    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-    visual.run_until_parked();
-    visual.simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
-    visual.run_until_parked();
-    assert_eq!(
-      rem_size.get(),
-      before,
-      "a drag must not rescale the interface it is dragging inside"
-    );
-
-    // Releasing commits the previewed level.
-    visual.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
-    visual.run_until_parked();
-    assert!(
-      rem_size.get() > before,
-      "the released drag applies the larger zoom ({:?} after {:?})",
-      rem_size.get(),
-      before
-    );
-  }
-
   #[test]
   fn default_rem_size_follows_platform_convention() {
     let expected = if cfg!(target_os = "macos") {

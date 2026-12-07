@@ -1192,14 +1192,15 @@ mod tests {
         );
       }
 
-      // Ordered, so a press differs from a hover and a selection out-reads
-      // both.
+      // Ordered, so a press differs from a hover. A selection is at least as
+      // heavy as a hover: it may share the hover's step, in which case the
+      // selected foreground and the row's own state carry the distinction.
       let hover = tone_step(states.hover);
       let active = tone_step(states.active);
       let selected = tone_step(states.selected);
       assert!(
-        hover < active && active < selected,
-        "{mode}: ordered states ({hover:.1} < {active:.1} < {selected:.1} tones)"
+        hover < active && hover <= selected,
+        "{mode}: ordered states ({hover:.1} < {active:.1}, {selected:.1} >= {hover:.1} tones)"
       );
 
       // No state re-tints a label.

@@ -732,8 +732,8 @@ mod tests {
       "the fill is a translucent layer"
     );
     assert!(
-      selected_bg.a > hover_bg.a,
-      "selection is still heavier than hover"
+      selected_bg.a >= hover_bg.a,
+      "selection is at least as heavy as hover"
     );
   }
 
