@@ -2489,9 +2489,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-scheduler"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db325163cc89101e3c0232e9f581690c7a4244ad2356fc3fb827d83d638dc881"
+checksum = "226b209440a4474e1ad06c7e1af3cda1662d4b4792f755f7f45acdf27a848617"
 dependencies = [
  "async-task",
  "backtrace",
