@@ -438,6 +438,10 @@ pub struct InputState {
   pub(super) tab_size: TabSize,
   /// Whether to paint the background band of the caret's line, over the text
   /// and over the gutter.
+  ///
+  /// On for a multi-line state and off for a single-line one, decided by the
+  /// constructor each of them uses rather than derived from `multi_line`, so
+  /// either can be overridden with [`Self::highlight_active_line`].
   pub(super) highlight_active_line: bool,
   /// Whether to draw the vertical scrollbar.
   pub(super) vertical_scrollbar: bool,
@@ -629,7 +633,7 @@ impl InputState {
       indent_guides: false,
       auto_indent: false,
       tab_size: TabSize::default(),
-      highlight_active_line: false,
+      highlight_active_line: true,
       vertical_scrollbar: false,
       scroll_margin_rows: 1,
       diagnostics: DiagnosticSet::new(&Rope::new()),
@@ -1543,14 +1547,21 @@ impl InputState {
   /// A single-line field refuses line breaks: Enter only emits
   /// [`InputEvent::PressEnter`], a pasted block is flattened to one line, and
   /// Home/End address the whole buffer rather than the caret's line.
+  ///
+  /// This also resets [`Self::highlight_active_line`] to the new mode's
+  /// default — off for a single line, on for many — because one line is the
+  /// whole field and a band behind it is just a background. Call
+  /// [`Self::highlight_active_line`] afterwards to override that.
   pub fn multi_line(mut self, multi_line: bool) -> Self {
     self.multi_line = multi_line;
+    self.highlight_active_line = multi_line;
     self
   }
 
   /// Set whether the buffer may contain a newline, see [`Self::multi_line`].
   pub fn set_multi_line(&mut self, multi_line: bool, _: &mut Window, cx: &mut Context<Self>) {
     self.multi_line = multi_line;
+    self.highlight_active_line = multi_line;
     cx.notify();
   }
 
@@ -1704,8 +1715,13 @@ impl InputState {
     self.replace_text(value, window, cx);
     self.history.ignore = false;
 
-    // Ensure cursor to start when set text.
-    self.selected_range.clear();
+    // Ensure cursor to start when set text; a single-line field has no lines
+    // to start at, so the caret goes to the end of the value instead.
+    if self.multi_line {
+      self.selected_range.clear();
+    } else {
+      self.selected_range = (self.text.len()..self.text.len()).into();
+    }
 
     if self.language.is_some() {
       self.lsp.reset();
@@ -1971,12 +1987,18 @@ impl InputState {
   }
 
   pub(super) fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.multi_line {
+      return;
+    }
     self.select_vertical(-1, window, cx);
   }
 
   pub(super) fn select_down(
     &mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>,
   ) {
+    if !self.multi_line {
+      return;
+    }
     self.select_vertical(1, window, cx);
   }
 
@@ -2102,13 +2124,25 @@ impl InputState {
   }
 
   /// Get start line byte offset of cursor.
+  ///
+  /// A single-line field is one line, so this is the start of the buffer.
   pub(super) fn start_of_line(&self) -> usize {
+    if !self.multi_line {
+      return 0;
+    }
+
     let row = self.text.offset_to_point(self.cursor()).row;
     self.text.line_start_offset(row)
   }
 
   /// Get end line byte offset of cursor.
+  ///
+  /// A single-line field is one line, so this is the end of the buffer.
   pub(super) fn end_of_line(&self) -> usize {
+    if !self.multi_line {
+      return self.text.len();
+    }
+
     let row = self.text.offset_to_point(self.cursor()).row;
     self.text.line_end_offset(row)
   }
@@ -2274,17 +2308,21 @@ impl InputState {
       self.clear_inline_completion(cx);
     }
 
-    // Get current line indent
-    let indent = if self.auto_indent {
-      self.indent_of_next_line()
-    } else {
-      "".to_string()
-    };
+    // A single-line field has nowhere to put a line break: Enter is a submit
+    // gesture that propagates to the owner, not an edit.
+    if self.multi_line {
+      let indent = if self.auto_indent {
+        self.indent_of_next_line()
+      } else {
+        "".to_string()
+      };
 
-    // Add newline and indent
-    let new_line_text = format!("\n{}", indent);
-    self.replace_text_in_range_silent(None, &new_line_text, window, cx);
-    self.pause_blink_cursor(cx);
+      let new_line_text = format!("\n{}", indent);
+      self.replace_text_in_range_silent(None, &new_line_text, window, cx);
+      self.pause_blink_cursor(cx);
+    } else {
+      cx.propagate();
+    }
 
     cx.emit(InputEvent::PressEnter {
       secondary: action.secondary,
@@ -2647,7 +2685,11 @@ impl InputState {
 
   pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(clipboard) = cx.read_from_clipboard() {
-      let new_text = clipboard.text().unwrap_or_default();
+      let mut new_text = clipboard.text().unwrap_or_default();
+      // A single-line field cannot hold the block's line breaks.
+      if !self.multi_line {
+        new_text = new_text.replace(['\n', '\r'], "");
+      }
 
       self.emit_backend_action(EditorUserAction::Paste {
         range: (self.selected_range.start as u64)..(self.selected_range.end as u64),
@@ -4246,6 +4288,142 @@ mod tests {
     cx.update(|_, cx| state.read(cx).text.to_string())
   }
 
+  /// Opens a single-line field showing `text`.
+  fn open_single_line<'a>(
+    cx: &'a mut TestAppContext, text: &'static str,
+  ) -> (Entity<InputState>, &'a mut gpui::VisualTestContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      Host(cx.new(|cx| InputState::new(window, cx).multi_line(false)))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value(text, window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+    (state, cx)
+  }
+
+  /// Enter is a submit gesture in a single-line field: it must not insert a
+  /// line break, and it must reach the owner.
+  #[gpui::test]
+  fn enter_in_a_single_line_field_inserts_nothing(cx: &mut TestAppContext) {
+    let (state, cx) = open_single_line(cx, "abc");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.enter(&Enter { secondary: false }, window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(text_of(&state, cx), "abc", "no newline was inserted");
+  }
+
+  /// A pasted block is flattened: the field has nowhere to put the breaks.
+  #[gpui::test]
+  fn paste_flattens_to_one_line_in_a_single_line_field(cx: &mut TestAppContext) {
+    let (state, cx) = open_single_line(cx, "");
+
+    cx.update(|_, cx| {
+      cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb\r\nc".into()));
+    });
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.paste(&Paste, window, cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(text_of(&state, cx), "abc");
+  }
+
+  /// Home and End address the whole value, because the field is one line.
+  #[gpui::test]
+  fn home_and_end_address_the_whole_value_in_a_single_line_field(cx: &mut TestAppContext) {
+    let (state, cx) = open_single_line(cx, "abcdef");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.home(&MoveHome, window, cx));
+    });
+    assert_eq!(cx.update(|_, cx| state.read(cx).cursor()), 0);
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.end(&MoveEnd, window, cx));
+    });
+    assert_eq!(cx.update(|_, cx| state.read(cx).cursor()), 6);
+  }
+
+  /// `set_value` leaves the caret after the value, ready to keep typing.
+  #[gpui::test]
+  fn set_value_leaves_the_caret_at_the_end_in_a_single_line_field(cx: &mut TestAppContext) {
+    let (state, cx) = open_single_line(cx, "");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.set_value("hello", window, cx));
+    });
+
+    assert_eq!(cx.update(|_, cx| state.read(cx).cursor()), 5);
+  }
+
+  /// Up and Down do not move the caret: there is no other line to reach.
+  #[gpui::test]
+  fn vertical_motion_is_inert_in_a_single_line_field(cx: &mut TestAppContext) {
+    let (state, cx) = open_single_line(cx, "abcdef");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_cursor_position(Position::new(0, 3), window, cx);
+      });
+    });
+    let before = cx.update(|_, cx| state.read(cx).cursor());
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.select_up(&SelectUp, window, cx);
+        state.select_down(&SelectDown, window, cx);
+      });
+    });
+
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).cursor()),
+      before,
+      "vertical selection left the caret where it was"
+    );
+  }
+
+  /// Validation is a text-field constraint, not a mode: it must block an edit
+  /// in a multi-line state too. It used to be gated on `!is_code_editor()`.
+  #[gpui::test]
+  fn validation_applies_to_a_multi_line_state(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      Host(cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.len() <= 3)))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("abc", window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.insert("d", window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+      text_of(&state, cx),
+      "abc",
+      "the fourth character was rejected"
+    );
+  }
+
   /// Typing pushes a history entry, so Cmd/Ctrl+Z reverts the edit.
   ///
   /// Keystrokes typed within the grouping interval collapse into one undo
@@ -5047,7 +5225,8 @@ mod tests {
   }
 
   /// A default state is a bare plain-text buffer: none of the editor
-  /// decorations is on until a setter asks for it.
+  /// decorations is on until a setter asks for it. The active-line band is the
+  /// one exception, because the default constructor is multi-line.
   #[gpui::test]
   fn default_state_decorations_are_off(cx: &mut TestAppContext) {
     cx.update(crate::init);
@@ -5064,10 +5243,31 @@ mod tests {
       assert!(!state.line_number);
       assert!(!state.indent_guides);
       assert!(!state.auto_indent);
-      assert!(!state.highlight_active_line);
+      assert!(
+        state.highlight_active_line,
+        "a multi-line state highlights the caret line by default"
+      );
       assert!(!state.vertical_scrollbar);
       assert_eq!(state.scroll_margin_rows, 1);
       assert!(state.diagnostics.is_empty());
+    });
+  }
+
+  /// The single-line preset turns the active-line band off: one line is the
+  /// whole field, so a band behind it is just a background.
+  #[gpui::test]
+  fn single_line_defaults_turn_the_active_line_band_off(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      EditorHost(cx.new(|cx| InputState::new(window, cx).multi_line(false)))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      assert!(!state.multi_line);
+      assert!(!state.highlight_active_line);
+      assert!(!state.vertical_scrollbar);
     });
   }
 
