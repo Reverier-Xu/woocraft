@@ -708,6 +708,8 @@ impl InputState {
     Self::new(cx)
       .rows(1)
       .multi_line(false)
+      .highlight_active_line(false)
+      .vertical_scrollbar(false)
       .scroll_margin_rows(1)
   }
 
@@ -1564,20 +1566,17 @@ impl InputState {
   /// [`InputEvent::PressEnter`], a pasted block is flattened to one line, and
   /// Home/End address the whole buffer rather than the caret's line.
   ///
-  /// This also resets [`Self::highlight_active_line`] to the new mode's
-  /// default — off for a single line, on for many — because one line is the
-  /// whole field and a band behind it is just a background. Call
-  /// [`Self::highlight_active_line`] afterwards to override that.
+  /// This flag answers only that one question. Presentation choices that
+  /// usually accompany it — the active-line band, the vertical scrollbar — have
+  /// their own setters, and the presets below set them explicitly.
   pub fn multi_line(mut self, multi_line: bool) -> Self {
     self.multi_line = multi_line;
-    self.highlight_active_line = multi_line;
     self
   }
 
   /// Set whether the buffer may contain a newline, see [`Self::multi_line`].
   pub fn set_multi_line(&mut self, multi_line: bool, _: &mut Window, cx: &mut Context<Self>) {
     self.multi_line = multi_line;
-    self.highlight_active_line = multi_line;
     cx.notify();
   }
 
@@ -5278,13 +5277,13 @@ mod tests {
     });
   }
 
-  /// The single-line preset turns the active-line band off: one line is the
-  /// whole field, so a band behind it is just a background.
+  /// The single-line preset turns the active-line band and the vertical
+  /// scrollbar off: one line is the whole field, so a band behind it is just a
+  /// background and a bar has nothing to scroll.
   #[gpui::test]
-  fn single_line_defaults_turn_the_active_line_band_off(cx: &mut TestAppContext) {
+  fn the_text_field_preset_turns_the_line_oriented_decorations_off(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) =
-      cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).multi_line(false))));
+    let (probe, cx) = cx.add_window_view(|_, cx| EditorHost(cx.new(InputState::text_field)));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
 
     cx.update(|_, cx| {
@@ -5292,6 +5291,31 @@ mod tests {
       assert!(!state.multi_line);
       assert!(!state.highlight_active_line);
       assert!(!state.vertical_scrollbar);
+      assert_eq!(state.rows, 1);
+    });
+  }
+
+  /// `multi_line` answers one question only. Flipping it must not quietly
+  /// change a presentation flag, or it becomes the batch alias this refactor
+  /// exists to remove.
+  #[gpui::test]
+  fn toggling_multi_line_leaves_the_other_flags_alone(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|_, cx| {
+      EditorHost(cx.new(|cx| InputState::new(cx).highlight_active_line(true)))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+
+    cx.update(|_, cx| {
+      state.update(cx, |state, _| {
+        state.multi_line = false;
+      });
+      let state = state.read(cx);
+      assert!(!state.multi_line);
+      assert!(
+        state.highlight_active_line,
+        "the band has its own setter and was left alone"
+      );
     });
   }
 
