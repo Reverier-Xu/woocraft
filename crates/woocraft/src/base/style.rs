@@ -204,6 +204,11 @@ impl Size {
   /// as multiples of [`Size::text_size`] in Rust. `1em` is the tier font size
   /// and `2em` the single-line component height, which keeps every internal gap
   /// and padding proportional to the component's own text.
+  ///
+  /// Vertical padding is derived from the line height, not from a fixed `em`
+  /// multiple, so that a component's border box holds
+  /// `line_height + 2 * component_py_for_line_height(line_height) + 2px ==
+  /// component_height` for any line height the text kernel asks for.
   #[inline]
   pub fn em(&self, factor: f32) -> Rems {
     rems(self.text_size().0 * factor)
@@ -309,21 +314,41 @@ impl Size {
   }
 
   /// Horizontal component padding: `0.5em - 1px`, the same reservation as
-  /// [`Self::component_py`]. The 1px border `component_size` declares is part
-  /// of the box, so the padding gives it back and content sits the same
-  /// distance from every edge.
+  /// [`Self::component_py`] makes at the `1em` line height. The 1px border
+  /// `component_size` declares is part of the box, so the padding gives it back
+  /// and content sits the same distance from every edge. A taller line height
+  /// shrinks the vertical padding only, since the horizontal inset has no line
+  /// height to follow.
   #[inline]
   pub fn component_px(&self) -> Rems {
     rems(self.em(0.5).0 - 0.0625)
   }
 
-  /// Vertical component padding: `0.5em - 1px`, so a single-line component with
-  /// a 1px border closes on `component_height` (`2em`):
-  /// `1em + 2*(0.5em - 1px) + 2*1px = 2em`. Height is never fixed, so
+  /// The line height a text-bearing component uses: `1.5em`.
+  #[inline]
+  pub fn text_line_height(&self) -> Rems {
+    self.em(1.5)
+  }
+
+  /// Vertical padding that makes the content box exactly `line_height` tall
+  /// inside a `component_height` border box: `(component_height - line_height)
+  /// / 2 - 1px`, floored at 0. The 1px gives back the border `component_size`
+  /// declares, so `line_height + 2 * py + 2px == component_height` — until the
+  /// line height reaches `component_height` itself, where the floor wins and
+  /// the box grows past the target instead of shrinking below its border.
+  #[inline]
+  pub fn component_py_for_line_height(&self, line_height: Rems) -> Rems {
+    let py = (self.component_height().0 - line_height.0) / 2. - 0.0625;
+    rems(py.max(0.))
+  }
+
+  /// Vertical component padding for the `1em` line height: `0.5em - 1px`, so a
+  /// single-line component with a 1px border closes on `component_height`
+  /// (`2em`): `1em + 2*(0.5em - 1px) + 2*1px = 2em`. Height is never fixed, so
   /// multi-line content simply grows.
   #[inline]
   pub fn component_py(&self) -> Rems {
-    rems(self.em(0.5).0 - 0.0625)
+    self.component_py_for_line_height(self.text_size())
   }
 
   #[inline]
@@ -426,6 +451,7 @@ pub trait Sizable: Sized {
 
 pub trait StyleSized<T: Styled> {
   fn component_size(self, size: Size) -> Self;
+  fn component_size_with_line_height(self, size: Size, line_height: Rems) -> Self;
   fn component_pl(self, size: Size) -> Self;
   fn component_pr(self, size: Size) -> Self;
   fn component_px(self, size: Size) -> Self;
@@ -453,18 +479,25 @@ pub trait StyleSized<T: Styled> {
 impl<T: Styled> StyleSized<T> for T {
   #[inline]
   fn component_size(self, size: Size) -> Self {
+    self.component_size_with_line_height(size, size.text_size())
+  }
+
+  #[inline]
+  fn component_size_with_line_height(self, size: Size, line_height: Rems) -> Self {
     // A component is a **border box**: `component_height` is the outer height,
     // border included. gpui lays out content-box, so a 1px border eats into the
-    // content unless the padding pays for it — `component_py` is `0.5em - 1px`
-    // for that reason, and only closes on `2em` while the border is really
-    // there. Declaring it here keeps every component's box identical and leaves
-    // variants a quad to colour; the colour is transparent by default.
+    // content unless the padding pays for it — `component_py_for_line_height`
+    // gives back 1px per side for that reason, and only closes on
+    // `component_height` while the border is really there:
+    // `line_height + 2 * py + 2px == component_height`. Declaring it here keeps
+    // every component's box identical and leaves variants a quad to colour; the
+    // colour is transparent by default.
     self
       .component_px(size)
-      .component_py(size)
+      .py(size.component_py_for_line_height(line_height))
       .component_rounded(size)
       .border_1()
-      .line_height(size.text_size())
+      .line_height(line_height)
   }
 
   #[inline]
@@ -724,6 +757,15 @@ mod tests {
     assert_eq!(Size::Medium.component_py(), rems(0.4375));
     assert_eq!(Size::Large.component_py(), rems(0.5625));
 
+    // `component_py` is the `1em` line-height special case, so deriving it from
+    // the line height must reproduce the pinned numbers exactly.
+    for size in [Size::Small, Size::Medium, Size::Large] {
+      assert_eq!(
+        size.component_py(),
+        size.component_py_for_line_height(size.text_size())
+      );
+    }
+
     let padding = Size::Medium.component_padding();
     assert_eq!(padding.top, rems(0.4375));
     assert_eq!(padding.bottom, rems(0.4375));
@@ -732,6 +774,61 @@ mod tests {
     assert_eq!(
       padding.left, padding.top,
       "a component's inset is the same on every side"
+    );
+  }
+
+  #[test]
+  fn test_text_line_height() {
+    assert_eq!(Size::Small.text_line_height(), rems(1.125));
+    assert_eq!(Size::Medium.text_line_height(), rems(1.5));
+    assert_eq!(Size::Large.text_line_height(), rems(1.875));
+  }
+
+  #[test]
+  fn test_component_py_closes_on_component_height() {
+    // A component is a 1px border box, so the 2px is the top and bottom border:
+    // `line_height + 2 * py + 2px == component_height`.
+    let border = rems(0.125);
+    for size in [Size::Small, Size::Medium, Size::Large] {
+      for factor in [1., 1.5] {
+        let line_height = size.em(factor);
+        let py = size.component_py_for_line_height(line_height);
+        assert_eq!(
+          line_height + rems(2. * py.0) + border,
+          size.component_height()
+        );
+      }
+
+      // A `2em` line height is as tall as the whole box, so closing on
+      // `component_height` would need negative padding: the floor at 0 wins and
+      // the box grows by the border instead of shrinking below it.
+      let line_height = size.em(2.);
+      let py = size.component_py_for_line_height(line_height);
+      assert_eq!(py, rems(0.));
+      assert_eq!(
+        line_height + rems(2. * py.0) + border,
+        size.component_height() + border,
+        "the floor wins at a 2em line height"
+      );
+    }
+  }
+
+  #[test]
+  fn test_component_py_for_1_5em_line_height() {
+    // Small:  (1.5rem - 1.125rem) / 2 - 0.0625rem = 0.125rem
+    // Medium: (2rem - 1.5rem) / 2 - 0.0625rem = 0.1875rem
+    // Large:  (2.5rem - 1.875rem) / 2 - 0.0625rem = 0.25rem
+    assert_eq!(
+      Size::Small.component_py_for_line_height(Size::Small.text_line_height()),
+      rems(0.125)
+    );
+    assert_eq!(
+      Size::Medium.component_py_for_line_height(Size::Medium.text_line_height()),
+      rems(0.1875)
+    );
+    assert_eq!(
+      Size::Large.component_py_for_line_height(Size::Large.text_line_height()),
+      rems(0.25)
     );
   }
 }
