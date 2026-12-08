@@ -12,7 +12,6 @@ use smallvec::SmallVec;
 
 use super::{
   highlighter::HighlightTheme,
-  mode::InputMode,
   rope_ext::RopeExt as _,
   state::{InputState, LastLayout, VisibleLine, WhitespaceIndicators},
   text_wrapper::LineLayout,
@@ -711,10 +710,7 @@ impl ViewportElement {
   ) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
     let state = self.state.read(cx);
     let snapshot = state.current_backend_snapshot()?;
-    let diagnostics = match &state.mode {
-      InputMode::CodeEditor { diagnostics, .. } => diagnostics,
-      _ => return None,
-    };
+    let diagnostics = &state.diagnostics;
     let highlighter = state.highlighter.as_ref()?;
 
     let mut styles = highlighter
@@ -759,8 +755,8 @@ impl Element for ViewportElement {
     style.size.width = relative(1.).into();
     style.flex_grow = 1.0;
     style.size.height = relative(1.).into();
-    if state.mode.is_auto_grow() {
-      let rows = state.mode.max_rows().min(state.mode.rows());
+    if let Some((min_rows, max_rows)) = state.auto_grow {
+      let rows = max_rows.max(min_rows).min(state.rows);
       style.min_size.height = (rows * line_height).into();
     } else {
       style.min_size.height = line_height.into();
@@ -847,7 +843,7 @@ impl Element for ViewportElement {
       .map(|matcher| matcher.matched_ranges_revision())
       .unwrap_or(0);
     let text_align = state.text_align;
-    let line_number_enabled = state.mode.line_number();
+    let line_number_enabled = state.line_number;
     // Horizontal offset: always zero while soft wrap is on. In no-wrap mode
     // the real bound is the content width, which is only known once the lines
     // are shaped — so this is clamped again after `compute_content` below.

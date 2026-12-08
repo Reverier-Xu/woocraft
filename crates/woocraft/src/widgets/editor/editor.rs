@@ -155,7 +155,7 @@ impl RenderOnce for Editor {
 
     let bg = if state.disabled {
       crate::disabled_surface(cx.theme())
-    } else if state.mode.is_code_editor() {
+    } else if state.language.is_some() {
       cx.theme().editor_background
     } else {
       cx.theme().background
@@ -185,7 +185,7 @@ impl RenderOnce for Editor {
           .on_action(window.listener_for(&self.state, InputState::cut))
           .on_action(window.listener_for(&self.state, InputState::undo))
           .on_action(window.listener_for(&self.state, InputState::redo))
-          .when(state.mode.is_multi_line(), |this| {
+          .when(state.multi_line, |this| {
             this
               .on_action(window.listener_for(&self.state, InputState::indent_inline))
               .on_action(window.listener_for(&self.state, InputState::outdent_inline))
@@ -198,7 +198,7 @@ impl RenderOnce for Editor {
       .on_action(window.listener_for(&self.state, InputState::right))
       .on_action(window.listener_for(&self.state, InputState::select_left))
       .on_action(window.listener_for(&self.state, InputState::select_right))
-      .when(state.mode.is_multi_line(), |this| {
+      .when(state.multi_line, |this| {
         this
           .on_action(window.listener_for(&self.state, InputState::up))
           .on_action(window.listener_for(&self.state, InputState::down))

@@ -5,7 +5,6 @@ use gpui::{
 use ropey::RopeSlice;
 
 use super::{
-  mode::InputMode,
   state::{Indent, IndentInline, InputState, LastLayout, Outdent, OutdentInline},
   viewport_element::ViewportElement,
 };
@@ -64,33 +63,6 @@ impl TabSize {
     }
 
     count
-  }
-}
-
-impl InputMode {
-  #[inline]
-  pub(super) fn is_indentable(&self) -> bool {
-    matches!(
-      self,
-      InputMode::PlainText { .. } | InputMode::CodeEditor { .. }
-    )
-  }
-
-  #[inline]
-  pub(super) fn has_indent_guides(&self) -> bool {
-    match self {
-      InputMode::CodeEditor { indent_guides, .. } => *indent_guides,
-      _ => false,
-    }
-  }
-
-  #[inline]
-  pub(super) fn tab_size(&self) -> TabSize {
-    match self {
-      InputMode::PlainText { tab, .. } => *tab,
-      InputMode::CodeEditor { tab, .. } => *tab,
-      _ => TabSize::default(),
-    }
   }
 }
 
@@ -189,11 +161,11 @@ impl ViewportElement {
     &self, state: &InputState, bounds: &Bounds<Pixels>, last_layout: &LastLayout,
     text_style: &TextStyle, window: &mut Window,
   ) -> (Option<Path>, Option<Path>) {
-    if !state.mode.has_indent_guides() {
+    if !state.indent_guides {
       return (None, None);
     }
 
-    let tab_size = state.mode.tab_size();
+    let tab_size = state.tab_size;
     if tab_size.tab_size == 0 {
       return (None, None);
     }
@@ -280,44 +252,29 @@ impl ViewportElement {
 }
 
 impl InputState {
-  /// Set whether to show indent guides in code editor mode, default is true.
-  ///
-  /// Only for [`InputMode::CodeEditor`] mode.
+  /// Set whether to draw a vertical guide at every indent level, default is
+  /// false.
   pub fn indent_guides(mut self, indent_guides: bool) -> Self {
-    debug_assert!(self.mode.is_code_editor());
-    if let InputMode::CodeEditor {
-      indent_guides: l, ..
-    } = &mut self.mode
-    {
-      *l = indent_guides;
-    }
+    self.indent_guides = indent_guides;
     self
   }
 
-  /// Set indent guides in code editor mode.
-  ///
-  /// Only for [`InputMode::CodeEditor`] mode.
+  /// Set whether to draw the indent guides, see [`Self::indent_guides`].
   pub fn set_indent_guides(&mut self, indent_guides: bool, _: &mut Window, cx: &mut Context<Self>) {
-    debug_assert!(self.mode.is_code_editor());
-    if let InputMode::CodeEditor {
-      indent_guides: l, ..
-    } = &mut self.mode
-    {
-      *l = indent_guides;
-    }
+    self.indent_guides = indent_guides;
     cx.notify();
   }
 
-  /// Set the tab size for the input.
-  ///
-  /// Only for [`InputMode::PlainText`] and [`InputMode::CodeEditor`] mode.
+  /// Set the tab size and whether indent is a hard tab, default is
+  /// [`TabSize::default()`].
   pub fn tab_size(mut self, tab: TabSize) -> Self {
-    debug_assert!(self.mode.is_code_editor() || !self.mode.is_auto_grow());
-    match &mut self.mode {
-      InputMode::PlainText { tab: t, .. } => *t = tab,
-      InputMode::CodeEditor { tab: t, .. } => *t = tab,
-      _ => {}
-    }
+    self.tab_size = tab;
+    self
+  }
+
+  /// Set whether indent is a hard tab, default is false.
+  pub fn hard_tabs(mut self, hard_tabs: bool) -> Self {
+    self.tab_size.hard_tabs = hard_tabs;
     self
   }
 
@@ -346,12 +303,7 @@ impl InputState {
   }
 
   pub(super) fn indent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
-    if !self.mode.is_indentable() {
-      cx.propagate();
-      return;
-    };
-
-    let tab_indent = self.mode.tab_size().indent_string();
+    let tab_indent = self.tab_size.indent_string();
     let selected_range = self.selected_range;
     let mut added_len = 0;
     let is_selected = !self.selected_range.is_empty();
@@ -404,12 +356,7 @@ impl InputState {
   }
 
   pub(super) fn outdent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
-    if !self.mode.is_indentable() {
-      cx.propagate();
-      return;
-    };
-
-    let tab_indent = self.mode.tab_size().indent_string();
+    let tab_indent = self.tab_size.indent_string();
     let selected_range = self.selected_range;
     let mut removed_len = 0;
     let is_selected = !self.selected_range.is_empty();

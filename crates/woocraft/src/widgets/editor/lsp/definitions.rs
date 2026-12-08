@@ -180,9 +180,7 @@ impl InputState {
 impl ViewportElement {
   pub(crate) fn layout_hover_definition(&self, cx: &App) -> Option<(Range<usize>, HighlightStyle)> {
     let editor = self.state.read(cx);
-    if !editor.mode.is_code_editor() {
-      return None;
-    }
+    editor.lsp.definition_provider.as_ref()?;
 
     if editor.hover_definition.is_empty() {
       return None;
@@ -208,9 +206,7 @@ impl ViewportElement {
   pub(crate) fn layout_hover_definition_hitbox(
     &self, editor: &InputState, window: &mut Window, _cx: &App,
   ) -> Option<Hitbox> {
-    if !editor.mode.is_code_editor() {
-      return None;
-    }
+    editor.lsp.definition_provider.as_ref()?;
 
     if editor.hover_definition.is_empty() {
       return None;

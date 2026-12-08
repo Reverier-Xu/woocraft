@@ -25,10 +25,10 @@ use super::{
   Position, RopeBufferBackend,
   change::Change,
   highlighter::DiagnosticSet,
+  indent::TabSize,
   lsp::{HoverDefinition, InlineCompletion, Lsp},
   marker::{self, ScrollbarMarker, ScrollbarMarkerKind, ScrollbarPreview},
   mask_pattern::MaskPattern,
-  mode::InputMode,
   movement::MoveDirection,
   popovers::{ContextMenu, DiagnosticPopover, HoverPopover},
   rope_ext::rope_diff_edit,
@@ -416,7 +416,35 @@ impl LastLayout {
 /// Editing state behind the editor widget ([`super::CodeEditor`]).
 pub struct InputState {
   pub(super) focus_handle: FocusHandle,
-  pub(super) mode: InputMode,
+  /// The language of the built-in syntax highlighter, `None` keeps the text
+  /// plain.
+  pub(super) language: Option<SharedString>,
+  /// When set, the height follows the wrapped line count, clamped to
+  /// `(min_rows, max_rows)`.
+  pub(super) auto_grow: Option<(usize, usize)>,
+  /// The height in rows: fixed for a plain input, recomputed from the wrapped
+  /// line count for an auto-grow one.
+  pub(super) rows: usize,
+  /// Whether the buffer may contain a newline. A single-line field refuses
+  /// line breaks and treats the whole buffer as one line.
+  pub(super) multi_line: bool,
+  /// Whether to draw the line-number gutter.
+  pub(super) line_number: bool,
+  /// Whether to draw a guide at every indent level.
+  pub(super) indent_guides: bool,
+  /// Whether Enter continues the current line's indent.
+  pub(super) auto_indent: bool,
+  /// The indent unit, and whether it is a `\t` rather than spaces.
+  pub(super) tab_size: TabSize,
+  /// Whether to paint the background band of the caret's line, over the text
+  /// and over the gutter.
+  pub(super) highlight_active_line: bool,
+  /// Whether to draw the vertical scrollbar.
+  pub(super) vertical_scrollbar: bool,
+  /// Rows kept between the caret and the viewport edge when it moves.
+  pub(super) scroll_margin_rows: usize,
+  /// The diagnostics painted over the text; empty means there are none.
+  pub(super) diagnostics: DiagnosticSet,
   pub(super) text: Rope,
   pub(super) backend: Option<Box<dyn EditorBackend>>,
   pub(super) backend_revision: u64,
@@ -432,7 +460,6 @@ pub struct InputState {
   /// Monotonic revision of the hover definition locations, bumped when the data
   /// is updated or cleared.
   pub(super) hover_locations_revision: u64,
-  pub(super) builtin_backend_language: Option<SharedString>,
   pub(super) text_wrapper: TextWrapper,
   pub(super) history: History<Change>,
   pub(super) blink_cursor: Entity<BlinkCursor>,
@@ -594,7 +621,18 @@ impl InputState {
       text_revision: 0,
       document_colors_revision: 0,
       hover_locations_revision: 0,
-      builtin_backend_language: None,
+      language: None,
+      auto_grow: None,
+      rows: 1,
+      multi_line: true,
+      line_number: false,
+      indent_guides: false,
+      auto_indent: false,
+      tab_size: TabSize::default(),
+      highlight_active_line: false,
+      vertical_scrollbar: false,
+      scroll_margin_rows: 1,
+      diagnostics: DiagnosticSet::new(&Rope::new()),
       text_wrapper: TextWrapper::new(text_style.font(), window.rem_size(), None),
       blink_cursor,
       history,
@@ -614,7 +652,6 @@ impl InputState {
       loading: false,
       pattern: None,
       validate: None,
-      mode: InputMode::default(),
       last_layout: None,
       last_bounds: None,
       scrollbar_dragging: false,
@@ -654,29 +691,42 @@ impl InputState {
     }
   }
 
-  /// Set Input to use [`InputMode::AutoGrow`] mode with min, max rows limit.
+  /// Set the height to grow with the text, from `min_rows` up to `max_rows`.
   pub fn auto_grow(mut self, min_rows: usize, max_rows: usize) -> Self {
-    self.mode = InputMode::auto_grow(min_rows, max_rows);
+    self.auto_grow = Some((min_rows, max_rows));
+    self.rows = min_rows;
     self
   }
 
-  /// Set Input to use [`InputMode::CodeEditor`] mode.
-  ///
-  /// Default options:
-  ///
-  /// - line_number: true
-  /// - tab_size: 2
-  /// - hard_tabs: false
-  /// - height: 100%
-  /// - indent_guides: true
+  /// Set the language of the built-in syntax highlighter, `None` keeps the
+  /// text plain.
+  pub fn syntax_highlighting(mut self, language: impl Into<SharedString>) -> Self {
+    self.language = Some(language.into());
+    self
+  }
+
+  /// Set the language of the built-in syntax highlighter, see
+  /// [`Self::syntax_highlighting`].
+  pub fn set_syntax_highlighting(
+    &mut self, language: impl Into<SharedString>, _: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.language = Some(language.into());
+    cx.notify();
+  }
+
+  /// Configure the input as a code editor for `language`.
   ///
   /// A code editor for simple editing or display, not a full-featured one.
   /// Features: syntax highlighting, auto indent, line numbers, and large texts
   /// of up to 50K lines.
   pub fn code_editor(mut self, language: impl Into<SharedString>) -> Self {
-    let language: SharedString = language.into();
-    self.mode = InputMode::code_editor();
-    self.builtin_backend_language = Some(language);
+    self.language = Some(language.into());
+    self.line_number = true;
+    self.indent_guides = true;
+    self.auto_indent = true;
+    self.highlight_active_line = true;
+    self.vertical_scrollbar = true;
+    self.scroll_margin_rows = 3;
     self.searchable = true;
     self
   }
@@ -1013,7 +1063,7 @@ impl InputState {
   pub(super) fn cached_line_number_width(
     &mut self, font: Font, font_size: Pixels, window: &Window,
   ) -> Pixels {
-    let enabled = self.mode.line_number();
+    let enabled = self.line_number;
     let sample_text = if enabled {
       let sample = self.max_line_number_text();
       if sample.is_empty() {
@@ -1344,11 +1394,11 @@ impl InputState {
   }
 
   fn install_builtin_backend_if_needed(&mut self) {
-    if !self.mode.is_code_editor() || self.backend.is_some() {
+    if self.language.is_none() || self.backend.is_some() {
       return;
     }
 
-    let Some(language) = self.builtin_backend_language.clone() else {
+    let Some(language) = self.language.clone() else {
       return;
     };
 
@@ -1406,9 +1456,7 @@ impl InputState {
     self.backend_revision = revision;
     self.backend_snapshot = Some(snapshot);
 
-    if let Some(diagnostics) = self.mode.diagnostics_mut() {
-      diagnostics.reset(&snapshot_rope);
-    }
+    self.diagnostics.reset(&snapshot_rope);
 
     let change_matches_snapshot = change
       .as_ref()
@@ -1439,9 +1487,7 @@ impl InputState {
     self.refresh_backend_highlighter(force || change.is_some(), change.as_ref());
     self.lsp.update(&self.text, window, cx);
     self.update_search(cx);
-    if !self.mode.is_code_editor() {
-      self.mode.update_auto_grow(&self.text_wrapper);
-    }
+    self.update_auto_grow();
     self.clamp_top_row(window.line_height());
     true
   }
@@ -1492,48 +1538,109 @@ impl InputState {
     self
   }
 
-  /// Set enable/disable line number, only for [`InputMode::CodeEditor`] mode.
-  pub fn line_number(mut self, line_number: bool) -> Self {
-    debug_assert!(self.mode.is_code_editor());
-    if let InputMode::CodeEditor { line_number: l, .. } = &mut self.mode {
-      *l = line_number;
-    }
+  /// Set whether the buffer may contain a newline, default is true.
+  ///
+  /// A single-line field refuses line breaks: Enter only emits
+  /// [`InputEvent::PressEnter`], a pasted block is flattened to one line, and
+  /// Home/End address the whole buffer rather than the caret's line.
+  pub fn multi_line(mut self, multi_line: bool) -> Self {
+    self.multi_line = multi_line;
     self
   }
 
-  /// Set line number, only for [`InputMode::CodeEditor`] mode.
-  pub fn set_line_number(&mut self, line_number: bool, _: &mut Window, cx: &mut Context<Self>) {
-    debug_assert!(self.mode.is_code_editor());
-    if let InputMode::CodeEditor { line_number: l, .. } = &mut self.mode {
-      *l = line_number;
-    }
+  /// Set whether the buffer may contain a newline, see [`Self::multi_line`].
+  pub fn set_multi_line(&mut self, multi_line: bool, _: &mut Window, cx: &mut Context<Self>) {
+    self.multi_line = multi_line;
     cx.notify();
   }
 
+  /// Set whether to draw the line-number gutter, default is false.
+  pub fn line_number(mut self, line_number: bool) -> Self {
+    self.line_number = line_number;
+    self
+  }
+
+  /// Set whether to draw the line-number gutter, see [`Self::line_number`].
+  pub fn set_line_number(&mut self, line_number: bool, _: &mut Window, cx: &mut Context<Self>) {
+    self.line_number = line_number;
+    cx.notify();
+  }
+
+  /// Set whether Enter continues the current line's indent, default is false.
+  pub fn auto_indent(mut self, auto_indent: bool) -> Self {
+    self.auto_indent = auto_indent;
+    self
+  }
+
+  /// Set whether Enter continues the current line's indent, see
+  /// [`Self::auto_indent`].
+  pub fn set_auto_indent(&mut self, auto_indent: bool, _: &mut Window, cx: &mut Context<Self>) {
+    self.auto_indent = auto_indent;
+    cx.notify();
+  }
+
+  /// Set whether to paint the caret line's background band, default is false.
+  pub fn highlight_active_line(mut self, highlight_active_line: bool) -> Self {
+    self.highlight_active_line = highlight_active_line;
+    self
+  }
+
+  /// Set whether to paint the caret line's background band, see
+  /// [`Self::highlight_active_line`].
+  pub fn set_highlight_active_line(
+    &mut self, highlight_active_line: bool, _: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.highlight_active_line = highlight_active_line;
+    cx.notify();
+  }
+
+  /// Set whether to draw the vertical scrollbar, default is false.
+  pub fn vertical_scrollbar(mut self, vertical_scrollbar: bool) -> Self {
+    self.vertical_scrollbar = vertical_scrollbar;
+    self
+  }
+
+  /// Set the rows kept between the caret and the viewport edge when it moves,
+  /// default is 1.
+  pub fn scroll_margin_rows(mut self, scroll_margin_rows: usize) -> Self {
+    self.scroll_margin_rows = scroll_margin_rows;
+    self
+  }
+
   /// Set the number of rows for the editor.
+  ///
+  /// For an auto-grow input this also becomes the upper bound it grows to.
   pub fn rows(mut self, rows: usize) -> Self {
-    match &mut self.mode {
-      InputMode::PlainText { rows: r, .. } | InputMode::CodeEditor { rows: r, .. } => *r = rows,
-      InputMode::AutoGrow {
-        max_rows: max_r,
-        rows: r,
-        ..
-      } => {
-        *r = rows;
-        *max_r = rows;
-      }
+    self.rows = rows;
+    if let Some((_, max_rows)) = self.auto_grow.as_mut() {
+      *max_rows = rows;
     }
     self
   }
 
-  #[inline]
-  pub fn diagnostics(&self) -> Option<&DiagnosticSet> {
-    self.mode.diagnostics()
+  /// Recompute [`Self::rows`] from the wrapped line count, clamped to the
+  /// auto-grow bounds. A no-op for a fixed-height input.
+  fn update_auto_grow(&mut self) {
+    let Some((min_rows, max_rows)) = self.auto_grow else {
+      return;
+    };
+
+    let min_rows = min_rows.max(1);
+    self.rows = self
+      .text_wrapper
+      .len()
+      .max(1)
+      .clamp(min_rows, max_rows.max(min_rows));
   }
 
   #[inline]
-  pub fn diagnostics_mut(&mut self) -> Option<&mut DiagnosticSet> {
-    self.mode.diagnostics_mut()
+  pub fn diagnostics(&self) -> &DiagnosticSet {
+    &self.diagnostics
+  }
+
+  #[inline]
+  pub fn diagnostics_mut(&mut self) -> &mut DiagnosticSet {
+    &mut self.diagnostics
   }
 
   /// Set the placeholder.
@@ -1600,7 +1707,7 @@ impl InputState {
     // Ensure cursor to start when set text.
     self.selected_range.clear();
 
-    if self.mode.is_code_editor() {
+    if self.language.is_some() {
       self.lsp.reset();
       self.document_colors_revision += 1;
     }
@@ -1796,10 +1903,10 @@ impl InputState {
     let text: SharedString = value.into();
     self.text = Rope::from(text.as_str());
     self.text_revision += 1;
-    if let Some(diagnostics) = self.mode.diagnostics_mut() {
+    if let Some(diagnostics) = Some(&mut self.diagnostics) {
       diagnostics.reset(&self.text)
     }
-    if !self.mode.is_code_editor() {
+    if self.auto_grow.is_some() {
       self.text_wrapper.set_default_text(&self.text);
     }
     self
@@ -2168,7 +2275,7 @@ impl InputState {
     }
 
     // Get current line indent
-    let indent = if self.mode.is_code_editor() {
+    let indent = if self.auto_indent {
       self.indent_of_next_line()
     } else {
       "".to_string()
@@ -2279,7 +2386,7 @@ impl InputState {
         self.move_to(offset, None, cx);
       }
 
-      if self.mode.is_code_editor() {
+      if self.lsp.definition_provider.is_some() {
         self.handle_hover_definition(offset, window, cx);
       }
       return;
@@ -2352,12 +2459,8 @@ impl InputState {
 
     self.handle_mouse_move(offset, event, window, cx);
 
-    if self.mode.is_code_editor() {
-      if let Some(diagnostic) = self
-        .mode
-        .diagnostics()
-        .and_then(|set| set.for_offset(offset))
-      {
+    if !self.diagnostics.is_empty() {
+      if let Some(diagnostic) = self.diagnostics.for_offset(offset) {
         if let Some(diagnostic_popover) = self.diagnostic_popover.as_ref()
           && diagnostic_popover.read(cx).diagnostic.range == diagnostic.range
         {
@@ -2460,8 +2563,8 @@ impl InputState {
       .text_wrapper
       .offset_to_display_point(offset.min(self.text.len()));
     let viewport_rows = self.viewport_rows(last_layout.line_height);
-    let margin_rows = if direction.is_some() && self.mode.is_code_editor() {
-      3
+    let margin_rows = if direction.is_some() {
+      self.scroll_margin_rows
     } else {
       1
     };
@@ -2926,6 +3029,12 @@ impl InputState {
     self.select_to_drag(offset, cx);
   }
 
+  /// Whether any of the text constraints is configured, so the edit path can
+  /// skip the validation round-trip entirely when none is.
+  fn needs_validation(&self) -> bool {
+    self.validate.is_some() || !self.mask_pattern.is_none() || self.pattern.is_some()
+  }
+
   fn is_valid_input(&self, new_text: &str, cx: &mut Context<Self>) -> bool {
     if new_text.is_empty() {
       return true;
@@ -3141,9 +3250,7 @@ impl EntityInputHandler for InputState {
       self.ime_marked_range.take();
       self.update_preferred_column();
       self.update_search(cx);
-      if !self.mode.is_code_editor() {
-        self.mode.update_auto_grow(&self.text_wrapper);
-      }
+      self.update_auto_grow();
       self.clamp_top_row(window.line_height());
       if !self.silent_replace_text {
         self.handle_completion_trigger(&range, new_text, window, cx);
@@ -3159,44 +3266,34 @@ impl EntityInputHandler for InputState {
 
     let mut new_offset = (range.start + new_text.len()).min(self.text.len());
 
-    if !self.mode.is_code_editor() {
-      let needs_validation =
-        self.validate.is_some() || !self.mask_pattern.is_none() || self.pattern.is_some();
-      if needs_validation {
-        let pending_text = self.text.to_string();
-        if !self.is_valid_input(&pending_text, cx) {
-          self.text = old_text;
-          self.text_revision += 1;
-          return;
-        }
+    if self.needs_validation() {
+      let pending_text = self.text.to_string();
+      if !self.is_valid_input(&pending_text, cx) {
+        self.text = old_text;
+        self.text_revision += 1;
+        return;
+      }
 
-        if !self.mask_pattern.is_none() {
-          let mask_text = self.mask_pattern.mask(&pending_text);
-          self.text = Rope::from(mask_text.as_str());
-          self.text_revision += 1;
-          new_offset = (range.start + new_text.len()).min(self.text.len());
-        }
+      if !self.mask_pattern.is_none() {
+        let mask_text = self.mask_pattern.mask(&pending_text);
+        self.text = Rope::from(mask_text.as_str());
+        self.text_revision += 1;
+        new_offset = (range.start + new_text.len()).min(self.text.len());
       }
     }
 
     self.push_history(&old_text, &range, new_text);
     self.history.end_grouping();
-    if let Some(diagnostics) = self.mode.diagnostics_mut() {
-      diagnostics.reset(&self.text)
-    }
-    if !self.mode.is_code_editor() {
-      self
-        .text_wrapper
-        .update(&self.text, &range, new_text, window, cx);
-    }
+    self.diagnostics.reset(&self.text);
+    self
+      .text_wrapper
+      .update(&self.text, &range, new_text, window, cx);
     self.lsp.update(&self.text, window, cx);
     self.selected_range = (new_offset..new_offset).into();
     self.ime_marked_range.take();
     self.update_preferred_column();
     self.update_search(cx);
-    if !self.mode.is_code_editor() {
-      self.mode.update_auto_grow(&self.text_wrapper);
-    }
+    self.update_auto_grow();
     self.clamp_top_row(window.line_height());
     if !self.silent_replace_text {
       self.handle_completion_trigger(&range, new_text, window, cx);
@@ -3284,9 +3381,7 @@ impl EntityInputHandler for InputState {
         self.ime_marked_range = Some((range.start..marked_end).into());
       }
 
-      if !self.mode.is_code_editor() {
-        self.mode.update_auto_grow(&self.text_wrapper);
-      }
+      self.update_auto_grow();
       self.clamp_top_row(window.line_height());
       self.history.start_grouping();
       cx.notify();
@@ -3297,27 +3392,19 @@ impl EntityInputHandler for InputState {
     self.text.replace(range.clone(), new_text);
     self.text_revision += 1;
 
-    if !self.mode.is_code_editor() {
-      let needs_validation =
-        self.validate.is_some() || !self.mask_pattern.is_none() || self.pattern.is_some();
-      if needs_validation {
-        let pending_text = self.text.to_string();
-        if !self.is_valid_input(&pending_text, cx) {
-          self.text = old_text;
-          self.text_revision += 1;
-          return;
-        }
+    if self.needs_validation() {
+      let pending_text = self.text.to_string();
+      if !self.is_valid_input(&pending_text, cx) {
+        self.text = old_text;
+        self.text_revision += 1;
+        return;
       }
     }
 
-    if let Some(diagnostics) = self.mode.diagnostics_mut() {
-      diagnostics.reset(&self.text)
-    }
-    if !self.mode.is_code_editor() {
-      self
-        .text_wrapper
-        .update(&self.text, &range, new_text, window, cx);
-    }
+    self.diagnostics.reset(&self.text);
+    self
+      .text_wrapper
+      .update(&self.text, &range, new_text, window, cx);
     self.lsp.update(&self.text, window, cx);
     if new_text.is_empty() {
       // Cancel selection, when cancel IME input.
@@ -3332,9 +3419,7 @@ impl EntityInputHandler for InputState {
         .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len())
         .into();
     }
-    if !self.mode.is_code_editor() {
-      self.mode.update_auto_grow(&self.text_wrapper);
-    }
+    self.update_auto_grow();
     self.clamp_top_row(window.line_height());
     self.history.start_grouping();
     self.push_history(&old_text, &range, new_text);
@@ -3717,7 +3802,7 @@ impl InputState {
     let handle = self.h_scrollbar_handle.clone();
     // Leave room for the vertical bar when it owns a column, so the two never
     // overlap in the corner.
-    let has_vertical = self.mode.is_code_editor();
+    let has_vertical = self.vertical_scrollbar;
     let vertical_width = viewport::vertical_scrollbar_width(self.size, window.rem_size());
 
     Some(
@@ -3851,7 +3936,7 @@ impl Render for InputState {
               ViewportElement::new(cx.entity().clone()).placeholder(self.placeholder.clone()),
             ),
           )
-          .when(self.mode.is_code_editor(), |this| {
+          .when(self.vertical_scrollbar, |this| {
             this.child(self.render_vertical_scrollbar(window, cx))
           }),
       )
@@ -4959,6 +5044,91 @@ mod tests {
       char_shift > 0,
       "roughly {char_shift} bytes should have passed under the pointer"
     );
+  }
+
+  /// A default state is a bare plain-text buffer: none of the editor
+  /// decorations is on until a setter asks for it.
+  #[gpui::test]
+  fn default_state_decorations_are_off(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) =
+      cx.add_window_view(|window, cx| EditorHost(cx.new(|cx| InputState::new(window, cx))));
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      assert!(state.multi_line);
+      assert!(state.language.is_none());
+      assert!(state.auto_grow.is_none());
+      assert_eq!(state.rows, 1);
+      assert!(!state.line_number);
+      assert!(!state.indent_guides);
+      assert!(!state.auto_indent);
+      assert!(!state.highlight_active_line);
+      assert!(!state.vertical_scrollbar);
+      assert_eq!(state.scroll_margin_rows, 1);
+      assert!(state.diagnostics.is_empty());
+    });
+  }
+
+  /// `code_editor` is a preset, not a mode: it only assigns flags, and every
+  /// one of them has its own setter to turn it back off.
+  #[gpui::test]
+  fn code_editor_preset_sets_each_flag(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      EditorHost(cx.new(|cx| InputState::new(window, cx).code_editor("rust")))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      assert_eq!(state.language.as_deref(), Some("rust"));
+      assert!(state.line_number);
+      assert!(state.indent_guides);
+      assert!(state.auto_indent);
+      assert!(state.highlight_active_line);
+      assert!(state.vertical_scrollbar);
+      assert_eq!(state.scroll_margin_rows, 3);
+      assert!(state.searchable);
+    });
+  }
+
+  /// `auto_grow` records the bounds and starts at the lower one; the row count
+  /// follows the wrapped layout afterwards, clamped to the upper one.
+  #[gpui::test]
+  fn auto_grow_clamps_rows_into_its_bounds(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      EditorHost(cx.new(|cx| InputState::new(window, cx).auto_grow(2, 5)))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+
+    assert_eq!(cx.update(|_, cx| state.read(cx).rows), 2);
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("a\nb\nc\nd", window, cx);
+      });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| state.read(cx).rows), 4);
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("a\nb\nc\nd\ne\nf\ng", window, cx);
+      });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| state.read(cx).rows), 5, "clamped to max");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("", window, cx);
+      });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| state.read(cx).rows), 2, "clamped to min");
   }
 
   /// A long single line, wide enough to overflow a narrow viewport.

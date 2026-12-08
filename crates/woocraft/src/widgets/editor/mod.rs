@@ -9,7 +9,6 @@ pub mod highlighter;
 mod indent;
 pub mod lsp;
 mod mask_pattern;
-mod mode;
 mod movement;
 pub(crate) mod popovers;
 mod rope_ext;
