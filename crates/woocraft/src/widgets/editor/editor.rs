@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::{
   AnyElement, App, Context, DefiniteLength, EdgesRefinement, Entity, Focusable, InteractiveElement,
-  IntoElement, MouseButton, ParentElement as _, Rems, RenderOnce, StyleRefinement, Styled, Window,
-  div, prelude::FluentBuilder as _, relative,
+  IntoElement, MouseButton, ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div,
+  prelude::FluentBuilder as _, relative,
 };
 
 use super::state::{CONTEXT, Copy, Cut, InputState, Paste, SelectAll};
@@ -228,8 +228,6 @@ impl_styled!(Editor);
 
 impl RenderOnce for Editor {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    const LINE_HEIGHT: Rems = Rems(1.5);
-
     self.state.update(cx, |state, _| {
       state.disabled = self.disabled;
       state.size = self.size;
@@ -257,7 +255,7 @@ impl RenderOnce for Editor {
       .tab_index(self.tab_index)
       .map(|this| Self::bind_text_actions(this, &self.state, state, window))
       .size_full()
-      .line_height(LINE_HEIGHT)
+      .line_height(self.size.text_line_height())
       .component_h(self.size)
       .text_size(self.size.text_size())
       .cursor_text()
