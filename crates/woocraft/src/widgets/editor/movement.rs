@@ -271,9 +271,8 @@ mod tests {
     cx: &'a mut TestAppContext, text: &'static str, offset: usize,
   ) -> (Entity<InputState>, &'a mut VisualTestContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      Host(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| Host(cx.new(|cx| InputState::new(cx).code_editor("text"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
     cx.update(|window, cx| {
       state.update(cx, |state, cx| {

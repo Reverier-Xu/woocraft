@@ -582,7 +582,6 @@ impl CodeEditorApp {
         .unwrap()
         .1,
       app_entity.clone(),
-      window,
       cx,
     );
 
@@ -595,7 +594,6 @@ impl CodeEditorApp {
         .unwrap()
         .1,
       app_entity.clone(),
-      window,
       cx,
     );
 
@@ -619,7 +617,7 @@ impl CodeEditorApp {
 
   fn create_editor_panel(
     file_id: &str, title: &str, language: &str, content: &'static str,
-    app_state: Entity<CodeEditorApp>, window: &mut Window, cx: &mut App,
+    app_state: Entity<CodeEditorApp>, cx: &mut App,
   ) -> Entity<EditorPanel> {
     let file_id = SharedString::from(file_id.to_string());
     let title = SharedString::from(title.to_string());
@@ -627,7 +625,7 @@ impl CodeEditorApp {
     let lang_for_editor = language.clone();
 
     let editor_state = cx.new(move |cx| {
-      EditorState::new(window, cx)
+      EditorState::new(cx)
         .code_editor(lang_for_editor.clone())
         .line_number(true)
         .show_whitespaces(true)

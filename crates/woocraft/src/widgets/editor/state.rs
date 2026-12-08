@@ -428,6 +428,9 @@ pub struct InputState {
   /// Whether the buffer may contain a newline. A single-line field refuses
   /// line breaks and treats the whole buffer as one line.
   pub(super) multi_line: bool,
+  /// The focus answer of the previous frame, so [`Self::sync_focus`] can tell a
+  /// transition from a repeat without a window-scoped focus listener.
+  pub(super) focus_seen: Option<bool>,
   /// Whether to draw the line-number gutter.
   pub(super) line_number: bool,
   /// Whether to draw a guide at every indent level.
@@ -587,9 +590,8 @@ impl EventEmitter<InputEvent> for InputState {}
 impl InputState {
   /// Create an editor state with default plain-text multi-line mode.
   ///
-  /// See also: [`Self::auto_grow`] and [`Self::code_editor`] to set other
-  /// modes.
-  pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+  /// See also: [`Self::auto_grow`] and [`Self::code_editor`] to configure it.
+  pub fn new(cx: &mut Context<Self>) -> Self {
     let focus_handle = cx.focus_handle().tab_stop(true);
     let blink_cursor = cx.new(|_| BlinkCursor::new());
     let history = History::new().group_interval(std::time::Duration::from_secs(1));
@@ -597,22 +599,7 @@ impl InputState {
     let _subscriptions = vec![
       // Observe the blink cursor to repaint the view when it changes.
       cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
-      // Blink the cursor when the window is active, pause when it's not.
-      cx.observe_window_activation(window, |input, window, cx| {
-        if window.is_window_active() {
-          let focus_handle = input.focus_handle.clone();
-          if focus_handle.is_focused(window) {
-            input.blink_cursor.update(cx, |blink_cursor, cx| {
-              blink_cursor.start(cx);
-            });
-          }
-        }
-      }),
-      cx.on_focus(&focus_handle, window, Self::on_focus),
-      cx.on_blur(&focus_handle, window, Self::on_blur),
     ];
-
-    let text_style = window.text_style();
 
     Self {
       focus_handle: focus_handle.clone(),
@@ -629,6 +616,7 @@ impl InputState {
       auto_grow: None,
       rows: 1,
       multi_line: true,
+      focus_seen: None,
       line_number: false,
       indent_guides: false,
       auto_indent: false,
@@ -637,7 +625,7 @@ impl InputState {
       vertical_scrollbar: false,
       scroll_margin_rows: 1,
       diagnostics: DiagnosticSet::new(&Rope::new()),
-      text_wrapper: TextWrapper::new(text_style.font(), window.rem_size(), None),
+      text_wrapper: TextWrapper::default(),
       blink_cursor,
       history,
       selected_range: Selection::default(),
@@ -2986,30 +2974,43 @@ impl InputState {
     self.blink_cursor.read(cx).opacity()
   }
 
-  fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-    self.shared_context_menu_open = false;
-    self.blink_cursor.update(cx, |cursor, cx| {
-      cursor.start(cx);
-    });
-    cx.emit(InputEvent::Focus);
-  }
-
-  fn on_blur(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-    if self.is_context_menu_open(cx) || self.shared_context_menu_open {
+  /// Reconcile the focus-derived state for this frame.
+  ///
+  /// Focus changes drive the blink clock and the `Focus` / `Blur` events, but
+  /// registering a focus listener needs a `Window`, which the constructor no
+  /// longer takes. Render already knows whether the handle is focused, so the
+  /// transition is detected here instead: `focus_seen` remembers the previous
+  /// frame's answer, and the caret's own active flag tells whether the blink
+  /// is already running.
+  fn sync_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+    let focused = self.focus_handle.is_focused(window);
+    if self.focus_seen == Some(focused) {
+      // The same frame-level answer as last time; the blink clock may still
+      // have been paused by an edit, which is handled where it happens.
       return;
     }
+    self.focus_seen = Some(focused);
 
-    // The selection is kept on blur: the user may be about to copy it through
-    // the app menu bar, which takes the focus handle.
-    self.hover_popover = None;
-    self.diagnostic_popover = None;
-    self.context_menu = None;
-    self.clear_inline_completion(cx);
-    self.blink_cursor.update(cx, |cursor, cx| {
-      cursor.stop(cx);
-    });
-    cx.emit(InputEvent::Blur);
-    cx.notify();
+    if focused {
+      self.shared_context_menu_open = false;
+      self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+      cx.emit(InputEvent::Focus);
+    } else {
+      // A focus change caused by a context menu taking over is not a blur: the
+      // menu is still the editor's, and the selection has to survive it.
+      if self.is_context_menu_open(cx) || self.shared_context_menu_open {
+        return;
+      }
+
+      // The selection is kept on blur: the user may be about to copy it
+      // through the app menu bar, which takes the focus handle.
+      self.hover_popover = None;
+      self.diagnostic_popover = None;
+      self.context_menu = None;
+      self.clear_inline_completion(cx);
+      self.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+      cx.emit(InputEvent::Blur);
+    }
   }
 
   pub(super) fn clear_hover_popover_if_needed(&mut self) -> bool {
@@ -3958,6 +3959,7 @@ impl Render for InputState {
     if let Some(line_height) = self.last_layout.as_ref().map(|layout| layout.line_height) {
       self.clamp_top_row(line_height);
     }
+    self.sync_focus(window, cx);
     div()
       .id("input-state")
       .flex_1()
@@ -4080,9 +4082,9 @@ mod tests {
     let backend = SharedLogBackend::default();
     backend.push(&batch("batch-1", 100));
 
-    let window = cx.add_window(|window, cx| {
+    let window = cx.add_window(|_, cx| {
       let state = cx.new(|cx| {
-        InputState::new(window, cx)
+        InputState::new(cx)
           .code_editor("text")
           .backend(backend.clone())
           .read_only(true)
@@ -4158,9 +4160,9 @@ mod tests {
     let backend = SharedLogBackend::default();
     backend.push(&batch("stream", 200));
 
-    let window = cx.add_window(|window, cx| {
+    let window = cx.add_window(|_, cx| {
       let state = cx.new(|cx| {
-        InputState::new(window, cx)
+        InputState::new(cx)
           .code_editor("text")
           .backend(backend.clone())
           .read_only(true)
@@ -4270,9 +4272,8 @@ mod tests {
     cx: &'a mut TestAppContext, text: &'static str,
   ) -> (Entity<InputState>, &'a mut gpui::VisualTestContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      Host(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| Host(cx.new(|cx| InputState::new(cx).code_editor("text"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
     cx.update(|window, cx| {
       state.update(cx, |state, cx| {
@@ -4293,9 +4294,8 @@ mod tests {
     cx: &'a mut TestAppContext, text: &'static str,
   ) -> (Entity<InputState>, &'a mut gpui::VisualTestContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      Host(cx.new(|cx| InputState::new(window, cx).multi_line(false)))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| Host(cx.new(|cx| InputState::new(cx).multi_line(false))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
     cx.update(|window, cx| {
       state.update(cx, |state, cx| {
@@ -4398,8 +4398,8 @@ mod tests {
   #[gpui::test]
   fn validation_applies_to_a_multi_line_state(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      Host(cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.len() <= 3)))
+    let (probe, cx) = cx.add_window_view(|_, cx| {
+      Host(cx.new(|cx| InputState::new(cx).validate(|text, _| text.len() <= 3)))
     });
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
     cx.update(|window, cx| {
@@ -4479,9 +4479,9 @@ mod tests {
   #[gpui::test]
   fn undo_works_with_a_backend(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
+    let (probe, cx) = cx.add_window_view(|_, cx| {
       Host(cx.new(|cx| {
-        InputState::new(window, cx)
+        InputState::new(cx)
           .code_editor("text")
           .backend(crate::widgets::editor::RopeBufferBackend::new("seed"))
       }))
@@ -4516,9 +4516,9 @@ mod tests {
   #[gpui::test]
   fn redo_works_with_a_backend(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
+    let (probe, cx) = cx.add_window_view(|_, cx| {
       Host(cx.new(|cx| {
-        InputState::new(window, cx)
+        InputState::new(cx)
           .code_editor("text")
           .backend(crate::widgets::editor::RopeBufferBackend::new("seed"))
       }))
@@ -4745,9 +4745,9 @@ mod tests {
     cx.set_global(Theme::default());
     let backend = CountingBackend::new(Rope::from(batch("stream", 5_000)));
 
-    let window = cx.add_window(|window, cx| {
+    let window = cx.add_window(|_, cx| {
       let state = cx.new(|cx| {
-        InputState::new(window, cx)
+        InputState::new(cx)
           .code_editor("text")
           .backend(backend.clone())
           .read_only(true)
@@ -4915,9 +4915,8 @@ mod tests {
   #[gpui::test]
   fn alt_z_toggles_soft_wrap(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      EditorHost(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).code_editor("text"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
     cx.update(|window, cx| {
       state.update(cx, |state, cx| {
@@ -5000,9 +4999,8 @@ mod tests {
   #[gpui::test]
   fn probe_simulate_alt_z(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      EditorHost(cx.new(|cx| InputState::new(window, cx).code_editor("text")))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).code_editor("text"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
     cx.update(|window, cx| {
       state.update(cx, |state, cx| {
@@ -5230,8 +5228,7 @@ mod tests {
   #[gpui::test]
   fn default_state_decorations_are_off(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) =
-      cx.add_window_view(|window, cx| EditorHost(cx.new(|cx| InputState::new(window, cx))));
+    let (probe, cx) = cx.add_window_view(|_, cx| EditorHost(cx.new(InputState::new)));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
 
     cx.update(|_, cx| {
@@ -5258,9 +5255,8 @@ mod tests {
   #[gpui::test]
   fn single_line_defaults_turn_the_active_line_band_off(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      EditorHost(cx.new(|cx| InputState::new(window, cx).multi_line(false)))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).multi_line(false))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
 
     cx.update(|_, cx| {
@@ -5276,9 +5272,8 @@ mod tests {
   #[gpui::test]
   fn code_editor_preset_sets_each_flag(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      EditorHost(cx.new(|cx| InputState::new(window, cx).code_editor("rust")))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).code_editor("rust"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
 
     cx.update(|_, cx| {
@@ -5299,9 +5294,8 @@ mod tests {
   #[gpui::test]
   fn auto_grow_clamps_rows_into_its_bounds(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| {
-      EditorHost(cx.new(|cx| InputState::new(window, cx).auto_grow(2, 5)))
-    });
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).auto_grow(2, 5))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
 
     assert_eq!(cx.update(|_, cx| state.read(cx).rows), 2);

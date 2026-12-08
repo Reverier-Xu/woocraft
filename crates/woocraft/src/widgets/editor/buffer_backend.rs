@@ -174,9 +174,9 @@ mod tests {
       }
     }
 
-    let window = cx.add_window(|window, cx| {
+    let window = cx.add_window(|_, cx| {
       let state = cx.new(|cx| {
-        InputState::new(window, cx)
+        InputState::new(cx)
           .code_editor("rust")
           .backend(RopeBufferBackend::new(""))
       });

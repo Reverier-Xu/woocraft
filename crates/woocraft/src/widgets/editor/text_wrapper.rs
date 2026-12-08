@@ -74,6 +74,17 @@ pub(super) struct TextWrapper {
   rewrap_pending: bool,
 }
 
+/// A wrapper with no text, no font and no wrap width.
+///
+/// [`Self::sync`] treats an uninitialised wrapper as dirty, so the first sync
+/// after construction rebuilds the layout with whatever font and width the
+/// caller passes. That is what lets a state be built without a `Window`.
+impl Default for TextWrapper {
+  fn default() -> Self {
+    Self::new(Font::default(), px(0.), None)
+  }
+}
+
 #[allow(unused)]
 impl TextWrapper {
   pub(super) fn new(font: Font, font_size: Pixels, wrap_width: Option<Pixels>) -> Self {
