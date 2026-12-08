@@ -1,53 +1,81 @@
 use gpui::{
   App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-  InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-  RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _,
+  InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, RenderOnce,
+  SharedString, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::InputEvent;
-use crate::{ActiveTheme as _, BlinkCursor, CARET_THICKNESS, Size, StyleSized, h_flex};
+use crate::{
+  ActiveTheme as _, CARET_THICKNESS, Size, StyleSized as _, h_flex, widgets::editor::InputState,
+};
 
+/// A one-time-code field: `length` cells, digits only.
+///
+/// The cells are presentation. The text, the caret, the selection, paste and
+/// IME all belong to the kernel state this wraps, which is a single-line text
+/// field with a validator for the length and the alphabet — the same
+/// constraints a hand-written key handler used to re-implement here.
 pub struct OtpState {
-  focus_handle: FocusHandle,
-  value: SharedString,
-  blink_cursor: Entity<BlinkCursor>,
-  masked: bool,
+  input: Entity<InputState>,
   length: usize,
   disabled: bool,
+  /// Value requested before a `Window` was available; consumed on first render.
+  seed: Option<SharedString>,
+  /// Mask flag requested before a `Window` was available; same treatment.
+  masked: bool,
 }
 
 impl OtpState {
   pub fn new(length: usize, cx: &mut Context<Self>) -> Self {
-    let focus_handle = cx.focus_handle();
-    let blink_cursor = cx.new(|_| BlinkCursor::new());
-    // Repaint whenever the blink toggles.
-    cx.observe(&blink_cursor, |_, _, cx| cx.notify()).detach();
+    let length = length.max(1);
+    let input = cx.new(|cx| {
+      InputState::text_field(cx).validate(move |text, _| {
+        text.chars().count() <= length && text.chars().all(|ch| ch.is_ascii_digit())
+      })
+    });
+
+    // The kernel owns the blink clock and the editing; re-emit its changes so
+    // a subscriber of `OtpState` sees the same event an input would send.
+    cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+      if matches!(event, InputEvent::Change) {
+        cx.emit(InputEvent::Change);
+      }
+      cx.notify();
+    })
+    .detach();
 
     Self {
-      focus_handle,
-      value: SharedString::default(),
-      blink_cursor,
-      masked: false,
-      length: length.max(1),
+      input,
+      length,
       disabled: false,
+      seed: None,
+      masked: false,
     }
   }
 
+  /// The kernel state behind the cells.
+  pub fn input(&self) -> &Entity<InputState> {
+    &self.input
+  }
+
+  /// Seed the value. A builder has no `Window`, so this records the seed and
+  /// `OtpInput` writes it into the kernel on its first render.
   pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
-    self.value = value.into();
+    self.seed = Some(value.into());
     self
   }
 
   pub fn set_value(
-    &mut self, value: impl Into<SharedString>, _: &mut Window, cx: &mut Context<Self>,
+    &mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.value = value.into();
-    cx.emit(InputEvent::Change);
-    cx.notify();
+    let value = value.into();
+    self
+      .input
+      .update(cx, |input, cx| input.set_value(value, window, cx));
   }
 
-  pub fn value(&self) -> &SharedString {
-    &self.value
+  pub fn value(&self, cx: &App) -> SharedString {
+    self.input.read(cx).value()
   }
 
   pub fn masked(mut self, masked: bool) -> Self {
@@ -55,69 +83,27 @@ impl OtpState {
     self
   }
 
-  pub fn set_masked(&mut self, masked: bool, _: &mut Window, cx: &mut Context<Self>) {
-    self.masked = masked;
-    cx.notify();
+  pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+    self
+      .input
+      .update(cx, |input, cx| input.set_masked(masked, cx));
   }
 
   pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-    self.focus_handle.focus(window, cx);
+    let input = self.input.clone();
+    input.update(cx, |input, cx| input.focus(window, cx));
   }
 
-  fn hold_caret_visible(&mut self, cx: &mut Context<Self>) {
-    self.blink_cursor.update(cx, |cursor, cx| cursor.pause(cx));
-  }
-
-  fn on_input_mouse_down(
-    &mut self, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>,
-  ) {
-    self.hold_caret_visible(cx);
-    self.focus(window, cx);
-  }
-
-  fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-    if self.disabled {
-      return;
-    }
-
-    let mut chars: Vec<char> = self.value.chars().collect();
-    let key = event.keystroke.key.as_str();
-
-    match key {
-      "backspace" => {
-        if !chars.is_empty() {
-          chars.pop();
-          self.value = chars.iter().collect::<String>().into();
-          self.hold_caret_visible(cx);
-          cx.emit(InputEvent::Change);
-          cx.notify();
-          window.prevent_default();
-          cx.stop_propagation();
-        }
-      }
-      _ => {
-        if let Some(ch) = key.chars().next()
-          && ch.is_ascii_digit()
-          && chars.len() < self.length
-        {
-          chars.push(ch);
-          self.value = chars.iter().collect::<String>().into();
-          self.hold_caret_visible(cx);
-          cx.emit(InputEvent::Change);
-          cx.notify();
-          window.prevent_default();
-          cx.stop_propagation();
-        }
-      }
-    }
+  pub fn length(&self) -> usize {
+    self.length
   }
 }
 
 impl EventEmitter<InputEvent> for OtpState {}
 
 impl Focusable for OtpState {
-  fn focus_handle(&self, _: &App) -> FocusHandle {
-    self.focus_handle.clone()
+  fn focus_handle(&self, cx: &App) -> FocusHandle {
+    self.input.read(cx).focus_handle(cx)
   }
 }
 
@@ -158,28 +144,37 @@ impl_sizable!(OtpInput);
 
 impl RenderOnce for OtpInput {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    // The shared blink clock, the same one the input and the code editor use,
-    // so every caret in the window keeps one phase.
-    let is_focused = self.state.read(cx).focus_handle.is_focused(window);
-    let blink_cursor = self.state.read(cx).blink_cursor.clone();
-    let blink_active = blink_cursor.read(cx).is_active();
-    if is_focused && !blink_active {
-      blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
-    } else if !is_focused && blink_active {
-      blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
-    }
-    let caret_opacity = blink_cursor.read(cx).opacity();
+    // A builder has no `Window`, so a seeded value or mask is applied here, on
+    // the first frame that does.
+    self.state.update(cx, |state, cx| {
+      if let Some(seed) = state.seed.take() {
+        let input = state.input.clone();
+        input.update(cx, |input, cx| input.set_value(seed, window, cx));
+      }
+      if state.masked {
+        let input = state.input.clone();
+        input.update(cx, |input, cx| input.set_masked(true, cx));
+      }
+      if state.disabled != self.disabled {
+        state.disabled = self.disabled;
+        let input = state.input.clone();
+        input.update(cx, |input, _| input.disabled = self.disabled);
+      }
+    });
 
     let state = self.state.read(cx);
+    let input = state.input.read(cx);
+    let is_focused = input.focus_handle.is_focused(window) && !state.disabled;
+    let caret_opacity = input.caret_opacity(cx);
+    let value = input.value();
+    let masked = input.masked;
+
     let caret_color = cx.theme().caret;
-    let cursor_ix = state
-      .value
-      .chars()
-      .count()
-      .min(state.length.saturating_sub(1));
+    let cursor_ix = value.chars().count().min(state.length.saturating_sub(1));
     let group_count = self.number_of_groups.max(1).min(state.length);
     let base_group_size = state.length / group_count;
     let extra = state.length % group_count;
+    let input_handle = state.input.clone();
 
     // Build each group from its cell range in one pass.
     let mut groups = Vec::with_capacity(group_count);
@@ -188,7 +183,7 @@ impl RenderOnce for OtpInput {
       let group_size = base_group_size + usize::from(group_ix < extra);
       let mut group = h_flex().items_center().gap(self.size.container_gap());
       for _ in 0..group_size {
-        let ch = state.value.chars().nth(cell_ix);
+        let ch = value.chars().nth(cell_ix);
         let focused_cell = is_focused && cell_ix == cursor_ix;
 
         group = group.child(
@@ -214,13 +209,15 @@ impl RenderOnce for OtpInput {
             })
             .component_h(self.size)
             .w(self.size.component_height())
-            .on_mouse_down(
-              MouseButton::Left,
-              window.listener_for(&self.state, OtpState::on_input_mouse_down),
-            )
+            .on_mouse_down(MouseButton::Left, {
+              let input_handle = input_handle.clone();
+              move |_, window, cx| {
+                input_handle.update(cx, |input, cx| input.focus(window, cx));
+              }
+            })
             .child(match ch {
               Some(c) => {
-                if state.masked {
+                if masked {
                   "•".to_string().into_any_element()
                 } else {
                   c.to_string().into_any_element()
@@ -249,12 +246,96 @@ impl RenderOnce for OtpInput {
 
     h_flex()
       .id(("otp-input", self.state.entity_id()))
-      .track_focus(&state.focus_handle)
-      .when(!self.disabled, |this| {
-        this.on_key_down(window.listener_for(&self.state, OtpState::on_key_down))
+      .track_focus(&input.focus_handle)
+      .when(!state.disabled, |this| {
+        this.map(|this| crate::CodeEditor::bind_text_actions(this, &input_handle, input, window))
       })
       .items_center()
       .gap(self.size.container_gap() * 2.0)
       .children(groups)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, px};
+
+  use super::*;
+
+  struct Host(Entity<OtpState>);
+
+  impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().w(px(320.)).child(OtpInput::new(&self.0).groups(2))
+    }
+  }
+
+  fn open(
+    cx: &mut TestAppContext, length: usize,
+  ) -> (Entity<OtpState>, &mut gpui::VisualTestContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|_, cx| Host(cx.new(|cx| OtpState::new(length, cx))));
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.focus(window, cx));
+    });
+    cx.run_until_parked();
+    (state, cx)
+  }
+
+  fn type_text(state: &Entity<OtpState>, cx: &mut gpui::VisualTestContext, text: &str) {
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value(text, window, cx);
+      });
+    });
+    cx.run_until_parked();
+  }
+
+  /// The field accepts digits and rejects everything else, through the kernel's
+  /// validator rather than a key handler. A rejected edit leaves the value
+  /// untouched, because the validator judges the whole prospective buffer.
+  #[gpui::test]
+  fn a_cell_rejects_a_non_digit(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, 6);
+
+    type_text(&state, cx, "12");
+    assert_eq!(cx.update(|_, cx| state.read(cx).value(cx)), "12");
+
+    type_text(&state, cx, "12a");
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).value(cx)),
+      "12",
+      "the edit carrying a letter was rejected whole"
+    );
+  }
+
+  /// The value cannot grow past the requested length.
+  #[gpui::test]
+  fn a_cell_rejects_more_characters_than_the_length(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, 6);
+
+    type_text(&state, cx, "123456");
+    assert_eq!(cx.update(|_, cx| state.read(cx).value(cx)), "123456");
+
+    type_text(&state, cx, "1234567");
+    assert_eq!(
+      cx.update(|_, cx| state.read(cx).value(cx)),
+      "123456",
+      "the seventh digit was rejected"
+    );
+  }
+
+  /// A seeded value goes through the same validator, so a bad seed is dropped
+  /// the same way a bad keystroke is.
+  #[gpui::test]
+  fn a_seeded_value_obeys_the_same_constraints(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) =
+      cx.add_window_view(|_, cx| Host(cx.new(|cx| OtpState::new(4, cx).default_value("12"))));
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.run_until_parked();
+
+    assert_eq!(cx.update(|_, cx| state.read(cx).value(cx)), "12");
   }
 }

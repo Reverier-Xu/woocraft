@@ -141,10 +141,10 @@ impl Input {
       .tab_stop(false)
       .on_click({
         let state = state.clone();
-        move |_, window, cx| {
+        move |_, _window, cx| {
           state.update(cx, |state, cx| {
             let next = !state.masked;
-            state.set_masked(next, window, cx);
+            state.set_masked(next, cx);
           })
         }
       })
@@ -503,8 +503,8 @@ mod tests {
   fn the_mask_toggle_only_hides_the_display(cx: &mut TestAppContext) {
     let (state, cx) = open(cx, "hunter2");
 
-    cx.update(|window, cx| {
-      state.update(cx, |state, cx| state.set_masked(true, window, cx));
+    cx.update(|_, cx| {
+      state.update(cx, |state, cx| state.set_masked(true, cx));
     });
     cx.run_until_parked();
 

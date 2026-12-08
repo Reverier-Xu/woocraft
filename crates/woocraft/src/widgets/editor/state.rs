@@ -1869,7 +1869,7 @@ impl InputState {
   }
 
   /// Set the password masked state of the input field.
-  pub fn set_masked(&mut self, masked: bool, _: &mut Window, cx: &mut Context<Self>) {
+  pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
     self.masked = masked;
     cx.notify();
   }
