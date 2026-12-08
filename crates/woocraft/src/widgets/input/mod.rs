@@ -1,53 +1,58 @@
-//! Single-line text input component with validation, formatting, and state
-//! management.
+//! Single-line text field: the [`Input`] element over the editor text kernel.
 //!
-//! The input component provides a flexible text input field with built-in
-//! support for pattern validation, custom masking (for passwords), undo/redo
-//! history, clipboard operations, and full keyboard accessibility. It manages
-//! internal caret position, text selection, and horizontal scrolling for long
-//! text.
+//! A text field is not a separate text implementation. It is the same kernel
+//! the code editor uses ([`crate::widgets::editor::InputState`]), configured as
+//! a single-line buffer through [`InputState::text_field`]. The kernel owns the
+//! text, the caret, the selection, undo/redo, clipboard operations, the IME,
+//! horizontal scrolling and the key handling; [`Input`] owns the chrome around
+//! it.
 //!
 //! # Features
-//! - **Validation & Patterns**: Regex pattern matching and custom validation
-//!   callbacks
-//! - **Masking**: Display masked text (e.g., for password fields) while
-//!   preserving actual value
-//! - **Text Editing**: Full undo/redo history (up to 256 snapshots),
-//!   copy/cut/paste operations
-//! - **Keyboard Navigation**: Word-based movement, selection, home/end key
-//!   support
-//! - **Events**: Change, Focus, Blur, PressEnter (normal and
-//!   secondary/Shift+Enter variants)
-//! - **Accessibility**: Focus management, keyboard tab stop, IME support
-//! - **Customization**: Placeholder text, custom text style, size variations
+//! - **Validation & Patterns**: regex matching, custom validation callbacks and
+//!   input masks, all enforced by the kernel on every edit
+//! - **Masking**: display masked text (e.g. for password fields) while keeping
+//!   the real value
+//! - **Text Editing**: grouped undo/redo, copy/cut/paste, word and line motion
+//! - **Events**: `Change`, `Focus`, `Blur`, `PressEnter`
+//! - **Accessibility**: focus management, keyboard tab stop, IME support
+//! - **Chrome**: placeholder, clear button, mask toggle, loading spinner,
+//!   per-corner border policy, size tiers
 //!
 //! # Example
 //! ```rust,ignore
-//! use woocraft::InputState;
+//! use woocraft::{Input, InputState};
 //!
-//! // Basic text input
-//! let input = InputState::text_field(cx)
-//!   .placeholder("Enter your name")
-//!   .default_value("John");
+//! // Basic text field
+//! let name = cx.new(|cx| {
+//!   InputState::text_field(cx)
+//!     .placeholder("Enter your name")
+//!     .default_value("John")
+//! });
+//! let field = Input::new(&name).cleanable(true);
 //!
-//! // Email input with validation
-//! let email = InputState::text_field(cx)
-//!   .placeholder("Email address")
-//!   .validate(|text, _cx| {
-//!     text.contains('@')
-//!   });
+//! // Email field with validation
+//! let email = cx.new(|cx| {
+//!   InputState::text_field(cx)
+//!     .placeholder("Email address")
+//!     .validate(|text, _cx| text.contains('@'))
+//! });
 //!
-//! // Password input with masking
-//! let password = InputState::text_field(cx)
-//!   .placeholder("Password")
-//!   .masked(true);
+//! // Password field with masking
+//! let password = cx.new(|cx| {
+//!   InputState::text_field(cx)
+//!     .placeholder("Password")
+//!     .masked(true)
+//! });
 //! ```
 //!
-//! # Performance Notes
-//! Input maintains an undo/redo stack capped at 256 snapshots per instance. For
-//! heavy real-time validation, use a debounce approach in the validation
-//! callback to avoid excessive cloning. Horizontal scrolling is calculated
-//! on-demand during rendering and is efficient even for very long text.
+//! # Choosing between this and the code editor
+//!
+//! Use a text field for a single value, and [`crate::CodeEditor`] for a
+//! document. The difference is the configuration, not the implementation:
+//! [`InputState::text_field`] sets `multi_line` off, which refuses line breaks
+//! and makes Home/End address the whole value. Turn it back on with
+//! [`InputState::multi_line`] and the same state behaves as a plain-text
+//! editor.
 
 mod number_input;
 mod otp;

@@ -1,5 +1,18 @@
-//! Editor state: the text buffer, selection, layout and scroll position behind
-//! the code editor and the plain-text input.
+//! The text kernel: buffer, selection, layout and scroll position behind every
+//! text-bearing widget in this crate.
+//!
+//! One state type serves both the code editor and the single-line text field.
+//! What separates them is configuration, not implementation:
+//!
+//! - [`InputState::new`] is a plain multi-line text buffer;
+//! - [`InputState::code_editor`] adds syntax highlighting, line numbers, indent
+//!   guides, auto-indent and the vertical scrollbar;
+//! - [`InputState::text_field`] turns `multi_line` off, which refuses line
+//!   breaks and makes Home/End address the whole value.
+//!
+//! Each of those behaviours is its own field with its own setter. There is no
+//! mode enum and no `is_<variant>()` predicate to branch on: a preset only
+//! assigns flags, and any flag can be changed afterwards.
 //!
 //! Based on the `Input` example from the `gpui` crate:
 //! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
