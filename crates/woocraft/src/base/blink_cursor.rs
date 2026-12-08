@@ -101,14 +101,6 @@ impl BlinkCursor {
     caret_opacity(delta)
   }
 
-  /// Clears the steady hold and moves the clock's origin, so a test can read a
-  /// mid-cycle opacity deterministically.
-  #[cfg(test)]
-  pub(crate) fn set_phase(&mut self, elapsed: std::time::Duration) {
-    self.steady_until = None;
-    self.started_at = Instant::now() - elapsed;
-  }
-
   /// Keep caret solid for a short steady period after user interaction.
   pub fn pause(&mut self, cx: &mut Context<Self>) {
     self.steady_until = Some(Instant::now() + CARET_STEADY_DURATION);

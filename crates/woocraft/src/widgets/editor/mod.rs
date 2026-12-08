@@ -32,8 +32,8 @@ pub use marker::*;
 pub use mask_pattern::MaskPattern;
 pub use rope_ext::*;
 pub use ropey::Rope;
-pub(crate) use state::*;
-pub use state::{InputEvent as EditorEvent, InputState as EditorState};
+pub(crate) use state::{CONTEXT as TEXT_CONTEXT, *};
+pub use state::{InputEvent, InputEvent as EditorEvent, InputState, InputState as EditorState};
 
 pub(crate) fn init(cx: &mut gpui::App) {
   state::init(cx);

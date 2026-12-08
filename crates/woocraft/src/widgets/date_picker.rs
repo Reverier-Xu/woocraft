@@ -34,17 +34,25 @@ use gpui::{
   Anchor, AnyElement, App, AppContext, ClickEvent, Context, ElementId, Empty, Entity, EventEmitter,
   FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
   ParentElement as _, Render, RenderOnce, SharedString, StyleRefinement, Styled, Subscription,
-  Window, div, prelude::FluentBuilder as _, rems,
+  Window, actions, div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::{
-  ActiveTheme, Button, ButtonVariants as _, Calendar, CalendarEvent, CalendarState, Date, Delete,
+  ActiveTheme, Button, ButtonVariants as _, Calendar, CalendarEvent, CalendarState, Date,
   Disableable, Icon, IconName, LocaleCache, Matcher, Popover, Sizable, Size, StyledExt as _,
   actions::{Cancel, Confirm},
   h_flex, translate, v_flex,
 };
 
 const CONTEXT: &str = "DatePicker";
+
+actions!(
+  date_picker,
+  [
+    /// Clear the picked date.
+    Delete,
+  ]
+);
 
 static PLACEHOLDER: LocaleCache<SharedString> = LocaleCache::new();
 

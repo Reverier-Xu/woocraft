@@ -297,13 +297,13 @@ impl PlayerApp {
   fn new(launch: Launch, cx: &mut Context<Self>) -> Self {
     let size = launch.size;
 
-    let audio_device = cx.new(|cx| InputState::new(cx).placeholder("auto"));
+    let audio_device = cx.new(|cx| InputState::text_field(cx).placeholder("auto"));
     let audio_filters =
-      cx.new(|cx| InputState::new(cx).placeholder(t("media.filters_placeholder")));
-    let volume_max = cx.new(|cx| InputState::new(cx).default_value("130"));
-    let aspect = cx.new(|cx| InputState::new(cx).placeholder(t("media.aspect_placeholder")));
+      cx.new(|cx| InputState::text_field(cx).placeholder(t("media.filters_placeholder")));
+    let volume_max = cx.new(|cx| InputState::text_field(cx).default_value("130"));
+    let aspect = cx.new(|cx| InputState::text_field(cx).placeholder(t("media.aspect_placeholder")));
     let subtitle_path =
-      cx.new(|cx| InputState::new(cx).placeholder(t("media.subtitle_path_placeholder")));
+      cx.new(|cx| InputState::text_field(cx).placeholder(t("media.subtitle_path_placeholder")));
 
     let player = cx.new(|cx| {
       Player::new(

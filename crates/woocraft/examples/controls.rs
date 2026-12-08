@@ -418,9 +418,9 @@ impl ControlsWindow {
         .default_value(100.0)
     });
     let notification_state = cx.new(|_| NotificationState::new().max_items(6));
-    let input_state1 = cx.new(|cx| InputState::new(cx).placeholder("Search package..."));
-    let input_state2 = cx.new(|cx| InputState::new(cx).placeholder("Search package..."));
-    let number_input_state = cx.new(|cx| InputState::new(cx).default_value("10"));
+    let input_state1 = cx.new(|cx| InputState::text_field(cx).placeholder("Search package..."));
+    let input_state2 = cx.new(|cx| InputState::text_field(cx).placeholder("Search package..."));
+    let number_input_state = cx.new(|cx| InputState::text_field(cx).default_value("10"));
     let otp_state = cx.new(|cx| OtpState::new(6, cx));
     let list_state = cx.new(|cx| {
       ListState::new(DemoListDelegate::new(), window, cx)

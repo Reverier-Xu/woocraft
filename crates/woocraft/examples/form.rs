@@ -24,12 +24,13 @@ struct FormWindow {
 
 impl FormWindow {
   fn view(_window: &mut Window, cx: &mut App) -> Entity<Self> {
-    let name_state = cx.new(|cx| InputState::new(cx).placeholder("Acme Workspace"));
-    let email_state = cx.new(|cx| InputState::new(cx).placeholder("team@acme.dev"));
-    let company_state = cx.new(|cx| InputState::new(cx).placeholder("Acme Inc."));
-    let budget_state = cx.new(|cx| InputState::new(cx).default_value("1200"));
-    let api_host_state = cx.new(|cx| InputState::new(cx).default_value("https://api.acme.dev"));
-    let timeout_state = cx.new(|cx| InputState::new(cx).default_value("30"));
+    let name_state = cx.new(|cx| InputState::text_field(cx).placeholder("Acme Workspace"));
+    let email_state = cx.new(|cx| InputState::text_field(cx).placeholder("team@acme.dev"));
+    let company_state = cx.new(|cx| InputState::text_field(cx).placeholder("Acme Inc."));
+    let budget_state = cx.new(|cx| InputState::text_field(cx).default_value("1200"));
+    let api_host_state =
+      cx.new(|cx| InputState::text_field(cx).default_value("https://api.acme.dev"));
+    let timeout_state = cx.new(|cx| InputState::text_field(cx).default_value("30"));
 
     cx.new(|_| Self {
       name_state,

@@ -106,7 +106,7 @@ where
 {
   pub fn new(delegate: D, _window: &mut Window, cx: &mut Context<Self>) -> Self {
     let query_input =
-      cx.new(|cx| InputState::new(cx).placeholder(translate("list.search_placeholder")));
+      cx.new(|cx| InputState::text_field(cx).placeholder(translate("list.search_placeholder")));
 
     let _query_input_subscription =
       cx.subscribe_in(&query_input, _window, Self::on_query_input_event);

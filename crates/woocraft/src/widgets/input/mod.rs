@@ -26,19 +26,19 @@
 //! use woocraft::InputState;
 //!
 //! // Basic text input
-//! let input = InputState::new(cx)
+//! let input = InputState::text_field(cx)
 //!   .placeholder("Enter your name")
 //!   .default_value("John");
 //!
 //! // Email input with validation
-//! let email = InputState::new(cx)
+//! let email = InputState::text_field(cx)
 //!   .placeholder("Email address")
 //!   .validate(|text, _cx| {
 //!     text.contains('@')
 //!   });
 //!
 //! // Password input with masking
-//! let password = InputState::new(cx)
+//! let password = InputState::text_field(cx)
 //!   .placeholder("Password")
 //!   .masked(true);
 //! ```

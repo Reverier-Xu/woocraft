@@ -366,7 +366,8 @@ struct TableWindow {
 
 impl TableWindow {
   fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
-    let query_state = cx.new(|cx| InputState::new(cx).placeholder("Filter by name/team/title"));
+    let query_state =
+      cx.new(|cx| InputState::text_field(cx).placeholder("Filter by name/team/title"));
 
     let table_state = cx.new(|cx| {
       TableState::new(TableDemoDelegate::new(), window, cx)

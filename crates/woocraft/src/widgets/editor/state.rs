@@ -165,7 +165,9 @@ pub enum InputEvent {
   Blur,
 }
 
-pub(super) const CONTEXT: &str = "CodeEditor";
+/// The key context of the text kernel, shared by every element that
+/// renders one.
+pub(crate) const CONTEXT: &str = "editor";
 
 pub(crate) fn init(cx: &mut App) {
   cx.bind_keys([
@@ -415,7 +417,7 @@ impl LastLayout {
 
 /// Editing state behind the editor widget ([`super::CodeEditor`]).
 pub struct InputState {
-  pub(super) focus_handle: FocusHandle,
+  pub(crate) focus_handle: FocusHandle,
   /// The language of the built-in syntax highlighter, `None` keeps the text
   /// plain.
   pub(super) language: Option<SharedString>,
@@ -452,7 +454,7 @@ pub struct InputState {
   pub(super) scroll_margin_rows: usize,
   /// The diagnostics painted over the text; empty means there are none.
   pub(super) diagnostics: DiagnosticSet,
-  pub(super) text: Rope,
+  pub(crate) text: Rope,
   pub(super) backend: Option<Box<dyn EditorBackend>>,
   pub(super) backend_revision: u64,
   pub(super) backend_snapshot: Option<Arc<dyn EditorSnapshot>>,
@@ -470,12 +472,12 @@ pub struct InputState {
   pub(super) text_wrapper: TextWrapper,
   pub(super) history: History<Change>,
   pub(super) blink_cursor: Entity<BlinkCursor>,
-  pub(super) loading: bool,
+  pub(crate) loading: bool,
   /// Range of the selected text, in UTF-8 bytes.
   ///
   /// - "Hello 世界💝" = 16
   /// - "💝" = 4
-  pub(super) selected_range: Selection,
+  pub(crate) selected_range: Selection,
   pub(super) search_panel: Option<Entity<SearchPanel>>,
   pub(super) searchable: bool,
   /// Range of the selected word, kept while dragging so the word stays whole.
@@ -541,10 +543,10 @@ pub struct InputState {
   /// [`Self::scroll_to_bottom`]) re-arms it. Only effective together with
   /// `follow_output`.
   pub(super) stuck_to_bottom: bool,
-  pub(super) size: Size,
-  pub(super) disabled: bool,
-  pub(super) read_only: bool,
-  pub(super) masked: bool,
+  pub(crate) size: Size,
+  pub(crate) disabled: bool,
+  pub(crate) read_only: bool,
+  pub(crate) masked: bool,
   pub(super) clean_on_escape: bool,
   pub(super) show_whitespaces: bool,
   pub(super) pattern: Option<regex::Regex>,
@@ -553,14 +555,14 @@ pub struct InputState {
 
   /// The mask pattern for formatting the input text.
   pub(crate) mask_pattern: MaskPattern,
-  pub(super) placeholder: SharedString,
+  pub(crate) placeholder: SharedString,
 
   /// Popover.
   diagnostic_popover: Option<Entity<DiagnosticPopover>>,
   /// Completion/CodeAction context menu.
   pub(super) context_menu: Option<ContextMenu>,
   /// Whether the shared popup context menu (from `MenuExt`) is open.
-  pub(super) shared_context_menu_open: bool,
+  pub(crate) shared_context_menu_open: bool,
   /// Whether a completion item is currently being inserted.
   pub(super) completion_inserting: bool,
   pub(super) hover_popover: Option<Entity<HoverPopover>>,
@@ -681,6 +683,19 @@ impl InputState {
       _context_menu_task: Task::ready(Ok(())),
       inline_completion: InlineCompletion::default(),
     }
+  }
+
+  /// Create a state for a single-line text field.
+  ///
+  /// The same kernel the code editor uses, with the line-oriented features
+  /// turned off: one row, no line breaks, no active-line band, no vertical
+  /// scrollbar. Everything else — shaping, caret, selection, undo, horizontal
+  /// scrolling — is the kernel's.
+  pub fn text_field(cx: &mut Context<Self>) -> Self {
+    Self::new(cx)
+      .rows(1)
+      .multi_line(false)
+      .scroll_margin_rows(1)
   }
 
   /// Set the height to grow with the text, from `min_rows` up to `max_rows`.
@@ -1990,7 +2005,7 @@ impl InputState {
     self.select_vertical(1, window, cx);
   }
 
-  pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+  pub fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
     self.selected_range = (0..self.text.len()).into();
     self.emit_backend_action(EditorUserAction::Select {
       range: (self.selected_range.start as u64)..(self.selected_range.end as u64),
@@ -2188,7 +2203,7 @@ impl InputState {
     }
   }
 
-  pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
     if self.selected_range.is_empty() {
       self.select_to(self.previous_boundary(self.cursor()), cx)
     }
@@ -2196,7 +2211,7 @@ impl InputState {
     self.pause_blink_cursor(cx);
   }
 
-  pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
     if self.selected_range.is_empty() {
       self.select_to(self.next_boundary(self.cursor()), cx)
     }
@@ -2286,7 +2301,7 @@ impl InputState {
     self.pause_blink_cursor(cx);
   }
 
-  pub(super) fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
     if self.handle_action_for_context_menu(Box::new(action.clone()), window, cx) {
       return;
     }
@@ -2317,7 +2332,7 @@ impl InputState {
     });
   }
 
-  pub(super) fn clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.replace_text("", window, cx);
     self.selected_range = (0..0).into();
     self.scroll_to(0, None, cx);
@@ -2645,7 +2660,7 @@ impl InputState {
     window.show_character_palette();
   }
 
-  pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+  pub fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
     if self.selected_range.is_empty() {
       return;
     }
@@ -2657,7 +2672,7 @@ impl InputState {
     cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
   }
 
-  pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
     if self.selected_range.is_empty() {
       return;
     }
@@ -2671,7 +2686,7 @@ impl InputState {
     self.replace_text_in_range_silent(None, "", window, cx);
   }
 
-  pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(clipboard) = cx.read_from_clipboard() {
       let mut new_text = clipboard.text().unwrap_or_default();
       // A single-line field cannot hold the block's line breaks.
@@ -2739,7 +2754,7 @@ impl InputState {
     cx.notify();
   }
 
-  pub(super) fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
     self.emit_backend_action(EditorUserAction::UndoRequested);
 
     if let Some(changes) = self.history.undo() {
@@ -2747,7 +2762,7 @@ impl InputState {
     }
   }
 
-  pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
     self.emit_backend_action(EditorUserAction::RedoRequested);
 
     if let Some(changes) = self.history.redo() {

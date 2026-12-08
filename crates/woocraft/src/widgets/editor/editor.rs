@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnyElement, App, Context, DefiniteLength, EdgesRefinement, Entity, Focusable,
-  InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Rems, RenderOnce,
-  StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, relative,
+  AnyElement, App, Context, DefiniteLength, EdgesRefinement, Entity, Focusable, InteractiveElement,
+  IntoElement, MouseButton, ParentElement as _, Rems, RenderOnce, StyleRefinement, Styled, Window,
+  div, prelude::FluentBuilder as _, relative,
 };
 
 use super::state::{CONTEXT, Copy, Cut, InputState, Paste, SelectAll};
@@ -136,6 +136,92 @@ impl Editor {
       .children(state.search_panel.clone())
       .child(div().flex_1().min_h_0().child(input_state.clone()))
   }
+
+  /// Register the text-editing actions of the kernel on an element.
+  ///
+  /// Both the code editor and the single-line input are the same text kernel
+  /// with different chrome, so they share one action table: a chord means the
+  /// same thing in either, and there is one place to change it.
+  pub(crate) fn bind_text_actions<T: InteractiveElement + gpui::prelude::FluentBuilder>(
+    this: T, state: &Entity<InputState>, snapshot: &InputState, window: &mut Window,
+  ) -> T {
+    this
+      .when(!snapshot.disabled, |this| {
+        this.on_action(window.listener_for(state, InputState::escape))
+      })
+      .when(!snapshot.disabled && !snapshot.read_only, |this| {
+        this
+          .on_action(window.listener_for(state, InputState::backspace))
+          .on_action(window.listener_for(state, InputState::delete))
+          .on_action(window.listener_for(state, InputState::delete_to_beginning_of_line))
+          .on_action(window.listener_for(state, InputState::delete_to_end_of_line))
+          .on_action(window.listener_for(state, InputState::delete_previous_word))
+          .on_action(window.listener_for(state, InputState::delete_next_word))
+          .on_action(window.listener_for(state, InputState::enter))
+          .on_action(window.listener_for(state, InputState::paste))
+          .on_action(window.listener_for(state, InputState::cut))
+          .on_action(window.listener_for(state, InputState::undo))
+          .on_action(window.listener_for(state, InputState::redo))
+          .when(snapshot.multi_line, |this| {
+            this
+              .on_action(window.listener_for(state, InputState::indent_inline))
+              .on_action(window.listener_for(state, InputState::outdent_inline))
+              .on_action(window.listener_for(state, InputState::indent_block))
+              .on_action(window.listener_for(state, InputState::outdent_block))
+          })
+          .on_action(window.listener_for(state, InputState::on_action_toggle_code_actions))
+      })
+      .on_action(window.listener_for(state, InputState::left))
+      .on_action(window.listener_for(state, InputState::right))
+      .on_action(window.listener_for(state, InputState::select_left))
+      .on_action(window.listener_for(state, InputState::select_right))
+      .when(snapshot.multi_line, |this| {
+        this
+          .on_action(window.listener_for(state, InputState::up))
+          .on_action(window.listener_for(state, InputState::down))
+          .on_action(window.listener_for(state, InputState::select_up))
+          .on_action(window.listener_for(state, InputState::select_down))
+          .on_action(window.listener_for(state, InputState::page_up))
+          .on_action(window.listener_for(state, InputState::page_down))
+          .on_action(window.listener_for(state, InputState::on_action_go_to_definition))
+      })
+      .on_action(window.listener_for(state, InputState::select_all))
+      .on_action(window.listener_for(state, InputState::select_to_start_of_line))
+      .on_action(window.listener_for(state, InputState::select_to_end_of_line))
+      .on_action(window.listener_for(state, InputState::select_to_previous_word))
+      .on_action(window.listener_for(state, InputState::select_to_next_word))
+      .on_action(window.listener_for(state, InputState::home))
+      .on_action(window.listener_for(state, InputState::end))
+      .on_action(window.listener_for(state, InputState::move_to_start))
+      .on_action(window.listener_for(state, InputState::move_to_end))
+      .on_action(window.listener_for(state, InputState::move_to_previous_word))
+      .on_action(window.listener_for(state, InputState::move_to_next_word))
+      .on_action(window.listener_for(state, InputState::select_to_start))
+      .on_action(window.listener_for(state, InputState::select_to_end))
+      .on_action(window.listener_for(state, InputState::show_character_palette))
+      .on_action(window.listener_for(state, InputState::copy))
+      .on_action(window.listener_for(state, InputState::on_action_search))
+      .on_action(window.listener_for(state, InputState::on_action_toggle_soft_wrap))
+      .on_key_down(window.listener_for(state, InputState::on_key_down))
+      .on_mouse_down(
+        MouseButton::Left,
+        window.listener_for(state, InputState::on_mouse_down),
+      )
+      .on_mouse_down(
+        MouseButton::Right,
+        window.listener_for(state, InputState::on_mouse_down),
+      )
+      .on_mouse_up(
+        MouseButton::Left,
+        window.listener_for(state, InputState::on_mouse_up),
+      )
+      .on_mouse_up(
+        MouseButton::Right,
+        window.listener_for(state, InputState::on_mouse_up),
+      )
+      .on_mouse_move(window.listener_for(state, InputState::on_mouse_move))
+      .on_scroll(window.listener_for(state, InputState::on_scroll))
+  }
 }
 
 impl_styled!(Editor);
@@ -169,81 +255,7 @@ impl RenderOnce for Editor {
       .key_context(CONTEXT)
       .track_focus(&state.focus_handle.clone())
       .tab_index(self.tab_index)
-      .when(!state.disabled, |this| {
-        this.on_action(window.listener_for(&self.state, InputState::escape))
-      })
-      .when(!state.disabled && !state.read_only, |this| {
-        this
-          .on_action(window.listener_for(&self.state, InputState::backspace))
-          .on_action(window.listener_for(&self.state, InputState::delete))
-          .on_action(window.listener_for(&self.state, InputState::delete_to_beginning_of_line))
-          .on_action(window.listener_for(&self.state, InputState::delete_to_end_of_line))
-          .on_action(window.listener_for(&self.state, InputState::delete_previous_word))
-          .on_action(window.listener_for(&self.state, InputState::delete_next_word))
-          .on_action(window.listener_for(&self.state, InputState::enter))
-          .on_action(window.listener_for(&self.state, InputState::paste))
-          .on_action(window.listener_for(&self.state, InputState::cut))
-          .on_action(window.listener_for(&self.state, InputState::undo))
-          .on_action(window.listener_for(&self.state, InputState::redo))
-          .when(state.multi_line, |this| {
-            this
-              .on_action(window.listener_for(&self.state, InputState::indent_inline))
-              .on_action(window.listener_for(&self.state, InputState::outdent_inline))
-              .on_action(window.listener_for(&self.state, InputState::indent_block))
-              .on_action(window.listener_for(&self.state, InputState::outdent_block))
-          })
-          .on_action(window.listener_for(&self.state, InputState::on_action_toggle_code_actions))
-      })
-      .on_action(window.listener_for(&self.state, InputState::left))
-      .on_action(window.listener_for(&self.state, InputState::right))
-      .on_action(window.listener_for(&self.state, InputState::select_left))
-      .on_action(window.listener_for(&self.state, InputState::select_right))
-      .when(state.multi_line, |this| {
-        this
-          .on_action(window.listener_for(&self.state, InputState::up))
-          .on_action(window.listener_for(&self.state, InputState::down))
-          .on_action(window.listener_for(&self.state, InputState::select_up))
-          .on_action(window.listener_for(&self.state, InputState::select_down))
-          .on_action(window.listener_for(&self.state, InputState::page_up))
-          .on_action(window.listener_for(&self.state, InputState::page_down))
-          .on_action(window.listener_for(&self.state, InputState::on_action_go_to_definition))
-      })
-      .on_action(window.listener_for(&self.state, InputState::select_all))
-      .on_action(window.listener_for(&self.state, InputState::select_to_start_of_line))
-      .on_action(window.listener_for(&self.state, InputState::select_to_end_of_line))
-      .on_action(window.listener_for(&self.state, InputState::select_to_previous_word))
-      .on_action(window.listener_for(&self.state, InputState::select_to_next_word))
-      .on_action(window.listener_for(&self.state, InputState::home))
-      .on_action(window.listener_for(&self.state, InputState::end))
-      .on_action(window.listener_for(&self.state, InputState::move_to_start))
-      .on_action(window.listener_for(&self.state, InputState::move_to_end))
-      .on_action(window.listener_for(&self.state, InputState::move_to_previous_word))
-      .on_action(window.listener_for(&self.state, InputState::move_to_next_word))
-      .on_action(window.listener_for(&self.state, InputState::select_to_start))
-      .on_action(window.listener_for(&self.state, InputState::select_to_end))
-      .on_action(window.listener_for(&self.state, InputState::show_character_palette))
-      .on_action(window.listener_for(&self.state, InputState::copy))
-      .on_action(window.listener_for(&self.state, InputState::on_action_search))
-      .on_action(window.listener_for(&self.state, InputState::on_action_toggle_soft_wrap))
-      .on_key_down(window.listener_for(&self.state, InputState::on_key_down))
-      .on_mouse_down(
-        MouseButton::Left,
-        window.listener_for(&self.state, InputState::on_mouse_down),
-      )
-      .on_mouse_down(
-        MouseButton::Right,
-        window.listener_for(&self.state, InputState::on_mouse_down),
-      )
-      .on_mouse_up(
-        MouseButton::Left,
-        window.listener_for(&self.state, InputState::on_mouse_up),
-      )
-      .on_mouse_up(
-        MouseButton::Right,
-        window.listener_for(&self.state, InputState::on_mouse_up),
-      )
-      .on_mouse_move(window.listener_for(&self.state, InputState::on_mouse_move))
-      .on_scroll(window.listener_for(&self.state, InputState::on_scroll))
+      .map(|this| Self::bind_text_actions(this, &self.state, state, window))
       .size_full()
       .line_height(LINE_HEIGHT)
       .component_h(self.size)

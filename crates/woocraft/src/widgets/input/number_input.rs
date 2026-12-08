@@ -98,7 +98,7 @@ impl NumberInput {
       if state.disabled {
         return;
       }
-      let current = state.text.parse::<f64>().unwrap_or(0.0);
+      let current = state.value().parse::<f64>().unwrap_or(0.0);
       let mut next = match action {
         StepAction::Increment => current + step,
         StepAction::Decrement => current - step,

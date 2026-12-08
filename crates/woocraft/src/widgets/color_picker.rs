@@ -394,7 +394,7 @@ impl ColorPickerState {
 
     let initial_hex = self.resolved.rgba_hex.to_string();
     let hex_input = cx.new(|cx| {
-      InputState::new(cx)
+      InputState::text_field(cx)
         .placeholder(translate("color_picker.hex_placeholder"))
         .default_value(initial_hex.clone())
     });

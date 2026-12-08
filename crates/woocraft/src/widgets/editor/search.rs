@@ -19,10 +19,10 @@ use crate::{
   h_flex, translate, v_flex,
   widgets::{
     button::{Button, ButtonVariants as _},
-    input::{
-      Escape as TextInputEscape, Input as TextInput, InputEvent as TextInputEvent,
-      InputState as TextInputState, SelectAll as TextInputSelectAll,
+    editor::{
+      Escape as TextInputEscape, InputEvent as TextInputEvent, SelectAll as TextInputSelectAll,
     },
+    input::{Input as TextInput, InputState as TextInputState},
     label::Label,
   },
 };
