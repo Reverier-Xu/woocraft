@@ -244,12 +244,33 @@ impl RenderOnce for OtpInput {
       groups.push(group);
     }
 
+    let focus_handle = input.focus_handle.clone();
+    let input_for_handler = input_handle.clone();
+
     h_flex()
       .id(("otp-input", self.state.entity_id()))
-      .track_focus(&input.focus_handle)
+      .track_focus(&focus_handle)
       .when(!state.disabled, |this| {
         this.map(|this| crate::CodeEditor::bind_text_actions(this, &input_handle, input, window))
       })
+      // The cells are drawn by hand, so nothing installs the platform input
+      // handler that routes typing and IME to the kernel. Without it the field
+      // takes no keyboard input at all: only `set_value` would ever reach it.
+      // `handle_input` is paint-phase only, hence a canvas over the cells.
+      .child(
+        gpui::canvas(
+          move |bounds, _, _| bounds,
+          move |bounds, _, window, cx| {
+            window.handle_input(
+              &focus_handle,
+              gpui::ElementInputHandler::new(bounds, input_for_handler.clone()),
+              cx,
+            );
+          },
+        )
+        .absolute()
+        .size_full(),
+      )
       .items_center()
       .gap(self.size.container_gap() * 2.0)
       .children(groups)
@@ -290,6 +311,21 @@ mod tests {
       });
     });
     cx.run_until_parked();
+  }
+
+  /// Typing reaches the kernel through the platform input handler.
+  ///
+  /// The cells are hand-drawn, so nothing installs that handler for free: an
+  /// earlier version of this file bound key actions and never registered one,
+  /// which meant the field took no keyboard input at all while `set_value`
+  /// kept the other tests green.
+  #[gpui::test]
+  fn typing_reaches_the_kernel(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, 6);
+
+    cx.simulate_keystrokes("1 2");
+
+    assert_eq!(cx.update(|_, cx| state.read(cx).value(cx)), "12");
   }
 
   /// The field accepts digits and rejects everything else, through the kernel's

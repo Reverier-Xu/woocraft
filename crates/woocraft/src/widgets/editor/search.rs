@@ -234,8 +234,8 @@ impl InputState {
 
 impl SearchPanel {
   pub fn new(editor: Entity<InputState>, cx: &mut App) -> Entity<Self> {
-    let search_input = cx.new(TextInputState::new);
-    let replace_input = cx.new(TextInputState::new);
+    let search_input = cx.new(TextInputState::text_field);
+    let replace_input = cx.new(TextInputState::text_field);
 
     cx.new(|cx| {
       let _subscriptions = vec![
@@ -581,6 +581,40 @@ impl Render for SearchPanel {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// The find and replace boxes are single-line fields.
+  ///
+  /// A multi-line state treats Enter as "insert a newline" and never emits
+  /// `PressEnter`, so the panel's find-next handler would never run. The boxes
+  /// were built with the plain constructor once already.
+  #[gpui::test]
+  fn the_find_and_replace_boxes_are_single_line(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+
+    struct Host {
+      search: Entity<InputState>,
+      replace: Entity<InputState>,
+    }
+
+    impl gpui::Render for Host {
+      fn render(
+        &mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>,
+      ) -> impl gpui::IntoElement {
+        gpui::div()
+      }
+    }
+
+    let (probe, cx) = cx.add_window_view(|_, cx| Host {
+      search: cx.new(TextInputState::text_field),
+      replace: cx.new(TextInputState::text_field),
+    });
+
+    cx.update(|_, cx| {
+      let host = probe.read(cx);
+      assert!(!host.search.read(cx).multi_line);
+      assert!(!host.replace.read(cx).multi_line);
+    });
+  }
 
   #[test]
   fn test_search() {
