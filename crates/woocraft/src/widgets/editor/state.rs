@@ -1605,7 +1605,10 @@ impl InputState {
     cx.notify();
   }
 
-  /// Set whether to paint the caret line's background band, default is false.
+  /// Set whether to paint the caret line's background band.
+  ///
+  /// On by default for a multi-line state and off for a single-line one; see
+  /// [`Self::new`] and [`Self::text_field`].
   pub fn highlight_active_line(mut self, highlight_active_line: bool) -> Self {
     self.highlight_active_line = highlight_active_line;
     self
@@ -1620,7 +1623,9 @@ impl InputState {
     cx.notify();
   }
 
-  /// Set whether to draw the vertical scrollbar, default is false.
+  /// Set whether to draw the vertical scrollbar.
+  ///
+  /// Off by default; [`Self::code_editor`] turns it on.
   pub fn vertical_scrollbar(mut self, vertical_scrollbar: bool) -> Self {
     self.vertical_scrollbar = vertical_scrollbar;
     self

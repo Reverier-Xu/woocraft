@@ -36,6 +36,8 @@ pub(super) struct PrepaintState {
   last_layout: LastLayout,
   line_numbers: Option<Vec<SmallVec<[ShapedLine; 1]>>>,
   current_row: Option<usize>,
+  /// Whether the caret's row gets the band, and its gutter cell the tint.
+  highlight_active_line: bool,
   selection_path: Option<Path>,
   hover_highlight_path: Option<Path>,
   search_match_paths: Vec<(Path, bool)>,
@@ -185,6 +187,17 @@ impl ViewportElement {
   pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
     self.placeholder = placeholder.into();
     self
+  }
+
+  /// The caret-line band for this frame, or `None` when the state does not ask
+  /// for one.
+  ///
+  /// Takes the whole prepaint state on purpose: the bug this replaces was a
+  /// band painted unconditionally because the flag never reached `paint`, so a
+  /// test of a bare `bool` would not have caught it. Here the flag has to
+  /// travel from the state into `PrepaintState` and back out through this call.
+  fn active_line_band(prepaint: &PrepaintState, color: Hsla) -> Option<Hsla> {
+    prepaint.highlight_active_line.then_some(color)
   }
 
   fn paint_mouse_listeners(&mut self, window: &mut Window, cx: &mut App) {
@@ -856,6 +869,9 @@ impl Element for ViewportElement {
       let cursor = state.cursor();
       state.text.offset_to_point(cursor).row
     };
+    // The gutter tint is part of the same choice as the band: both say "this is
+    // the caret's line", so one flag turns both off.
+    let highlight_active_line = state.highlight_active_line;
     let text_style_key = ContentTextStyleKey::new(&text_style, text_size);
     // Copyable theme identity for the highlight-theme cache below.
     let highlight_theme_source = HighlightThemeSource::new(cx.theme());
@@ -1000,7 +1016,7 @@ impl Element for ViewportElement {
           let line_no_len = line_no.len();
           // The theme solves both line-number steps
           // (`editor_active_line_number` and `editor_line_number`).
-          let color = if current_row == Some(row) {
+          let color = if highlight_active_line && current_row == Some(row) {
             cx.theme().editor_active_line_number
           } else {
             cx.theme().editor_line_number
@@ -1114,6 +1130,7 @@ impl Element for ViewportElement {
       last_layout,
       line_numbers: content.line_numbers,
       current_row: content.current_row,
+      highlight_active_line: state.highlight_active_line,
       selection_path,
       hover_highlight_path,
       search_match_paths,
@@ -1162,22 +1179,37 @@ impl Element for ViewportElement {
       |window| {
         let line_height = window.line_height();
         let origin = bounds.origin;
-        let active_line_color = Some(cx.theme().editor_active_line);
+        let active_line = Self::active_line_band(prepaint, cx.theme().editor_active_line);
 
-        let mut offset_y = prepaint.last_layout.visible_top;
-        if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
-          for (ix, lines) in line_numbers.iter().enumerate() {
-            let row = prepaint.last_layout.visible_lines[ix].row;
-            let is_active = prepaint.current_row == Some(row);
-            let p = point(input_bounds.origin.x, origin.y + offset_y);
-            let height = line_height * lines.len() as f32;
-            if is_active && let Some(bg_color) = active_line_color {
+        // The band spans the whole row, gutter included, and does not depend on
+        // the gutter being drawn: a state with line numbers off still marks its
+        // caret line.
+        if let Some(bg_color) = active_line {
+          let mut offset_y = prepaint.last_layout.visible_top;
+          for (line, visible_line) in prepaint
+            .last_layout
+            .lines
+            .iter()
+            .zip(prepaint.last_layout.visible_lines.iter())
+          {
+            let height = line.size(line_height).height;
+            if prepaint.current_row == Some(visible_line.row) {
               window.paint_quad(fill(
-                Bounds::new(p, size(bounds.size.width, height)),
+                Bounds::new(
+                  point(input_bounds.origin.x, origin.y + offset_y),
+                  size(bounds.size.width, height),
+                ),
                 bg_color,
               ));
             }
             offset_y += height;
+          }
+        }
+
+        let mut offset_y = prepaint.last_layout.visible_top;
+        if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
+          for lines in line_numbers.iter() {
+            offset_y += line_height * lines.len() as f32;
           }
         }
 
@@ -1246,7 +1278,7 @@ impl Element for ViewportElement {
             let is_active = prepaint.current_row == Some(row);
 
             let height = line_height * lines.len() as f32;
-            if is_active && let Some(bg_color) = active_line_color {
+            if is_active && let Some(bg_color) = active_line {
               window.paint_quad(fill(
                 Bounds::new(row_bg_origin, size(gutter_width, height)),
                 bg_color,
@@ -1412,4 +1444,125 @@ fn split_runs_by_bg_segments(
   }
 
   result
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, Window, div,
+  };
+
+  use super::*;
+  use crate::{Theme, widgets::editor::InputState};
+
+  struct Host(Entity<InputState>);
+
+  impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div()
+        .size_full()
+        .child(ViewportElement::new(self.0.clone()))
+    }
+  }
+
+  /// How many quads in the last painted frame use `color` as their background.
+  ///
+  /// Asserting on the painted frame is the point. The bug this guards was the
+  /// flag never reaching `paint`, which no test of a helper could have caught.
+  fn quads_in(cx: &mut gpui::VisualTestContext, color: Hsla) -> usize {
+    cx.update(|window, _| {
+      window
+        .painted_quads()
+        .iter()
+        .filter(|quad| quad.background.as_solid() == Some(color))
+        .count()
+    })
+  }
+
+  #[gpui::test]
+  fn the_active_line_band_is_painted_only_when_asked(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    cx.set_global(Theme::default());
+
+    let (probe, cx) = cx.add_window_view(|_, cx| {
+      Host(cx.new(|cx| {
+        InputState::new(cx)
+          .highlight_active_line(false)
+          .line_number(false)
+      }))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("a\nb\nc", window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    let band = cx.update(|_, cx| cx.theme().editor_active_line);
+    assert_eq!(quads_in(cx, band), 0, "no band while the flag is off");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_highlight_active_line(true, window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    assert!(
+      quads_in(cx, band) > 0,
+      "the band appears once the flag is on, with line numbers still off"
+    );
+
+    // And it goes away again: a one-way assertion would pass on a state that
+    // latches the band on after the first frame that wanted it.
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_highlight_active_line(false, window, cx);
+      });
+    });
+    cx.run_until_parked();
+    assert_eq!(quads_in(cx, band), 0, "the band goes away again");
+  }
+
+  /// With line numbers on, the caret row gets a second quad in the band colour:
+  /// one across the text, one across the gutter. Both follow the same flag.
+  #[gpui::test]
+  fn the_gutter_band_follows_the_same_flag(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    cx.set_global(Theme::default());
+
+    let (probe, cx) = cx.add_window_view(|_, cx| {
+      Host(cx.new(|cx| {
+        InputState::new(cx)
+          .line_number(true)
+          .highlight_active_line(false)
+      }))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("a\nb\nc", window, cx);
+        state.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    let band = cx.update(|_, cx| cx.theme().editor_active_line);
+    assert_eq!(quads_in(cx, band), 0, "no band while the flag is off");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_highlight_active_line(true, window, cx);
+      });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+      quads_in(cx, band),
+      2,
+      "one quad across the text, one across the gutter"
+    );
+  }
 }
