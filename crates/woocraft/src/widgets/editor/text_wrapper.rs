@@ -548,12 +548,6 @@ impl LineLayout {
     }
   }
 
-  #[allow(dead_code)]
-  pub(crate) fn lines(mut self, wrapped_lines: SmallVec<[ShapedLine; 1]>) -> Self {
-    self.set_wrapped_lines(wrapped_lines);
-    self
-  }
-
   pub(crate) fn visible_slice(
     mut self, line_len: usize, visible_offset: usize, wrapped_lines: SmallVec<[ShapedLine; 1]>,
   ) -> Self {

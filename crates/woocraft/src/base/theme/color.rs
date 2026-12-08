@@ -1090,7 +1090,7 @@ impl ThemeColors {
 #[cfg(test)]
 mod tests {
 
-  use woocraft_colors::{Contrast, Hct};
+  use woocraft_colors::{Contrast, Hct, Tone};
 
   use super::{
     HOVER_STEP, PRESS_STEP, SELECTION_STEP, ThemeColors, ThemeTokens, away_from_surface,
@@ -1164,22 +1164,26 @@ mod tests {
         );
       }
 
-      // The ink is white on a dark theme and black on a light one: a light
-      // theme's hover has to recess its near-white page, not lighten it.
-      let ink_is_white = states.hover.l > 0.5;
+      // The polarity belongs to the page, not to a layer on it: a state layer
+      // is translucent, so it has no lightness of its own to judge. A light
+      // theme's page sits above the tone pivot, a dark one's below.
+      let page_is_light = hct_of_hsla(colors.background).tone().value() > Tone::pivot().value();
       assert_eq!(
-        ink_is_white,
-        mode == "dark",
-        "{mode}: the state ink follows the polarity"
+        page_is_light,
+        mode == "light",
+        "{mode}: the page tone carries the polarity"
       );
 
       // On the page it was solved for, each layer moves the tone by its step.
       // A tone distance, not a contrast ratio: the ratio a step produces
-      // differs between modes by design (see `state_alpha`).
-      let tone_step = |layer: gpui::Hsla| {
+      // differs between modes by design (see `state_alpha`). Signed, because
+      // the direction is the whole point — a layer that lightened a light page
+      // would pass a distance check while doing the opposite of what it is for.
+      let tone_shift = |layer: gpui::Hsla| {
         let page = hct_of_hsla(colors.background).tone();
-        (hct_of_hsla(colors.background.blend(layer)).tone().value() - page.value()).abs()
+        hct_of_hsla(colors.background.blend(layer)).tone().value() - page.value()
       };
+      let tone_step = |layer: gpui::Hsla| tone_shift(layer).abs();
       for (state_name, layer, target) in [
         ("hover", states.hover, f64::from(HOVER_STEP)),
         ("active", states.active, f64::from(HOVER_STEP + PRESS_STEP)),
@@ -1189,6 +1193,16 @@ mod tests {
         assert!(
           (reached - target).abs() < 0.6,
           "{mode}: {state_name} steps {target:.1} tones, got {reached:.2}"
+        );
+        // Away from the page, never toward it.
+        let shift = tone_shift(layer);
+        assert!(
+          if page_is_light {
+            shift < 0.0
+          } else {
+            shift > 0.0
+          },
+          "{mode}: {state_name} moves away from the page, got {shift:+.2} tones"
         );
       }
 
@@ -1213,6 +1227,16 @@ mod tests {
         selected_hover > selected,
         "{mode}: selected_hover steps further than selected \
          ({selected_hover:.1} vs {selected:.1} tones)"
+      );
+      // It is a layer on the same page, so it owes the same direction.
+      let shift = tone_shift(states.selected_hover);
+      assert!(
+        if page_is_light {
+          shift < 0.0
+        } else {
+          shift > 0.0
+        },
+        "{mode}: selected_hover moves away from the page, got {shift:+.2} tones"
       );
     }
   }

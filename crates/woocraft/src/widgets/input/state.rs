@@ -210,7 +210,6 @@ impl RenderOnce for Input {
     let placeholder = state_view.placeholder.clone();
     let show_placeholder = state_view.text.len() == 0 && !focused;
     let state_focus_handle = state_view.focus_handle.clone();
-    let _ = state_view;
 
     let input = div()
       .id(("input", self.state.entity_id()))

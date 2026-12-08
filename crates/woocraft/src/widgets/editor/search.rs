@@ -82,8 +82,11 @@ impl SearchMatcher {
   fn update_matches(&mut self) {
     let mut new_ranges = Vec::new();
     if let Some(query) = &self.query {
+      // Aho-Corasick scans the whole buffer in one pass. Streaming it would
+      // avoid the copy, but the searcher would have to be fed rope chunks and
+      // matches mapped back through them; the copy is the simpler trade until
+      // a document large enough to notice shows up.
       let text = self.text.to_string();
-      // FIXME: Use stream find
       let matches = query.stream_find_iter(text.as_bytes());
 
       for query_match in matches.into_iter() {

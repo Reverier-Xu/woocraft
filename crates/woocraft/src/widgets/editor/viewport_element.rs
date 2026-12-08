@@ -22,6 +22,10 @@ use crate::{
 };
 
 const OVERSCAN_ROWS: usize = 2;
+
+/// How much of a document colour reaches the page. The text ink over it is
+/// solved against the composite, so this is the one number to change.
+const DOCUMENT_COLOR_ALPHA: f32 = 0.45;
 const LINE_NUMBER_LEFT_MARGIN: Rems = rems(1.5);
 const LINE_NUMBER_GUTTER_RIGHT_PADDING: Rems = rems(0.5);
 const LINE_NUMBER_TEXT_GAP: Rems = rems(1.);
@@ -71,6 +75,9 @@ struct ContentCacheKey {
   ime_marked_range: Option<Selection>,
   masked: bool,
   line_number: bool,
+  /// Decides the caret row's number colour inside `compute_content`, so a
+  /// runtime toggle has to invalidate the cached gutter.
+  highlight_active_line: bool,
   /// Soft wrap affects how lines are split into shaped rows, so the cached
   /// content must be rebuilt when the mode changes.
   soft_wrap: bool,
@@ -187,17 +194,6 @@ impl ViewportElement {
   pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
     self.placeholder = placeholder.into();
     self
-  }
-
-  /// The caret-line band for this frame, or `None` when the state does not ask
-  /// for one.
-  ///
-  /// Takes the whole prepaint state on purpose: the bug this replaces was a
-  /// band painted unconditionally because the flag never reached `paint`, so a
-  /// test of a bare `bool` would not have caught it. Here the flag has to
-  /// travel from the state into `PrepaintState` and back out through this call.
-  fn active_line_band(prepaint: &PrepaintState, color: Hsla) -> Option<Hsla> {
-    prepaint.highlight_active_line.then_some(color)
   }
 
   fn paint_mouse_listeners(&mut self, window: &mut Window, cx: &mut App) {
@@ -793,13 +789,11 @@ impl Element for ViewportElement {
         state.cached_whitespace_indicators(font.clone(), text_size, invisible_color, window),
       )
     });
-    let state = self.state.read(cx);
     let line_height = window.line_height();
     // Width available to the text itself: the viewport minus the line-number
     // gutter. In no-wrap mode this is only the visible window onto wider
     // content, so it is passed to the wrap sync as the viewport width.
     let viewport_width = (bounds.size.width - line_number_width).max(px(1.0));
-    let _ = state;
     self.state.update(cx, |state, cx| {
       state.sync_wrap_metrics_for_view(viewport_width, window, cx);
       state.clamp_top_row(line_height);
@@ -845,6 +839,21 @@ impl Element for ViewportElement {
     let document_colors = state
       .lsp
       .document_colors_for_range(&display_text, &visible_range);
+    // A document colour is painted as a translucent wash over the page, so the
+    // colour the reader actually sees is the composite, not the swatch. The
+    // text ink has to be solved against that composite; solving against the
+    // raw swatch picks ink for a colour that is never on screen.
+    let document_color_backdrops = document_colors
+      .iter()
+      .map(|(range, color)| {
+        (
+          range.clone(),
+          cx.theme()
+            .background
+            .blend(color.opacity(DOCUMENT_COLOR_ALPHA)),
+        )
+      })
+      .collect::<Vec<_>>();
 
     let (hover_symbol_range, _) = state.hover_definition.cache_key();
     let hover_locations_revision = state.hover_locations_revision;
@@ -884,6 +893,7 @@ impl Element for ViewportElement {
       ime_marked_range,
       masked: state.masked,
       line_number: line_number_enabled,
+      highlight_active_line: state.highlight_active_line,
       soft_wrap: wrap_width.is_some(),
       text_style: text_style_key,
       hover_symbol_range,
@@ -892,8 +902,6 @@ impl Element for ViewportElement {
       search_matched_ranges_revision,
       highlighter_revision: state.highlighter_revision,
     };
-    let _ = state;
-
     let run = TextRun {
       len: display_text.len(),
       font: style.font(),
@@ -987,7 +995,7 @@ impl Element for ViewportElement {
           font: font.clone(),
           font_size: text_size,
           runs: &runs,
-          bg_segments: &document_colors,
+          bg_segments: &document_color_backdrops,
           whitespace_indicators,
         },
         window,
@@ -1155,7 +1163,6 @@ impl Element for ViewportElement {
       .last_layout
       .as_ref()
       .map_or(px(0.), |layout| layout.line_number_width);
-    let _ = state_for_caret;
     let focused = focus_handle.is_focused(window);
     let bounds = prepaint.bounds;
 
@@ -1179,7 +1186,9 @@ impl Element for ViewportElement {
       |window| {
         let line_height = window.line_height();
         let origin = bounds.origin;
-        let active_line = Self::active_line_band(prepaint, cx.theme().editor_active_line);
+        let active_line = prepaint
+          .highlight_active_line
+          .then_some(cx.theme().editor_active_line);
 
         // The band spans the whole row, gutter included, and does not depend on
         // the gutter being drawn: a state with line numbers off still marks its
@@ -1230,7 +1239,7 @@ impl Element for ViewportElement {
             window.paint_path(path, color);
           }
           for (path, color) in prepaint.document_color_paths.drain(..) {
-            window.paint_path(path, color.opacity(0.45));
+            window.paint_path(path, color.opacity(DOCUMENT_COLOR_ALPHA));
           }
           if let Some(path) = prepaint.indent_guides_path.take() {
             window.paint_path(path, cx.theme().foreground.opacity(0.2));
@@ -1415,11 +1424,11 @@ fn split_runs_by_bg_segments(
 
       let overlap_start = run_start.max(bg_range.start);
       let overlap_end = run_end.min(bg_range.end);
-      let text_color = if bg_color.l >= 0.5 {
-        gpui::black()
-      } else {
-        gpui::white()
-      };
+      // A document colour is an arbitrary swatch, so the ink over it has to be
+      // solved rather than guessed: `contrasting_neutral` picks the end of the
+      // tone scale that the swatch is furthest from. HSL's `l` is not a
+      // lightness axis and must not be used as one.
+      let text_color = crate::contrasting_neutral(*bg_color);
 
       let run_len = overlap_end.saturating_sub(overlap_start);
       if run_len > 0 {
@@ -1525,6 +1534,61 @@ mod tests {
     });
     cx.run_until_parked();
     assert_eq!(quads_in(cx, band), 0, "the band goes away again");
+  }
+
+  /// The ink over a document-colour wash is solved against the colour that
+  /// actually reaches the page, not against the raw swatch.
+  ///
+  /// A swatch is painted at `DOCUMENT_COLOR_ALPHA` over the page, so pure blue
+  /// lands as a pale lilac that calls for dark ink. Solved against the opaque
+  /// swatch instead, its HCT tone is about 32 and the code would pick white
+  /// over a colour the reader never sees.
+  #[test]
+  fn the_ink_over_a_document_colour_is_solved_against_the_composite() {
+    use gpui::{black, blue, white};
+
+    let ink_over = |backdrop: Hsla| {
+      let runs = [TextRun {
+        len: 2,
+        font: gpui::font(".SystemUIFont"),
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+      }];
+      let runs = split_runs_by_bg_segments(0, &runs, &[(0..2, backdrop)]);
+      runs.first().expect("one run").color
+    };
+
+    let light_page = white();
+    let dark_page = black();
+    let wash = |page: Hsla, color: Hsla| page.blend(color.opacity(DOCUMENT_COLOR_ALPHA));
+
+    assert_eq!(
+      ink_over(wash(light_page, white())),
+      black(),
+      "dark ink over a light wash"
+    );
+    assert_eq!(
+      ink_over(wash(light_page, blue())),
+      black(),
+      "blue at 45% over a light page is a pale wash, so it takes dark ink; the opaque swatch would have taken white"
+    );
+    assert_eq!(
+      ink_over(wash(dark_page, black())),
+      white(),
+      "light ink over a dark wash"
+    );
+
+    // A swatch whose HSL lightness sits just above the old 0.5 threshold while
+    // its tone sits below the pivot: the two axes disagree in both directions,
+    // so neither `l >= 0.5` nor `l > 0.5` can pass this.
+    let split = gpui::hsla(240. / 360., 0.6, 0.52, 1.0);
+    assert_eq!(
+      ink_over(split),
+      white(),
+      "tone, not HSL lightness, decides the ink"
+    );
   }
 
   /// With line numbers on, the caret row gets a second quad in the band colour:

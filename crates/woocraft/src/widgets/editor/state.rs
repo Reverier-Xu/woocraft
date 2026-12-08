@@ -399,7 +399,6 @@ impl LastLayout {
   /// visible line).
   ///
   /// Returns None if the row is out of range.
-  #[allow(dead_code)]
   pub(crate) fn line(&self, row: usize) -> Option<&LineLayout> {
     self
       .visible_lines
@@ -3172,7 +3171,6 @@ impl InputState {
   /// that one builds per-line rectangle paths for painting and only accepts
   /// ranges inside the visible rows, while this helper just needs the
   /// enclosing box of a (possibly off-screen) range to scroll it into view.
-  #[allow(dead_code)]
   pub(crate) fn range_to_bounds(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
     let last_layout = self.last_layout.as_ref()?;
     let last_bounds = self.last_bounds?;
