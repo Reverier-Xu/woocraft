@@ -358,20 +358,17 @@ impl Size {
     rems((self.text_line_height().0 * f32::from(rem_size)).round() / f32::from(rem_size))
   }
 
-  /// The height of a text caret: the line box less 2px, so it reads as a caret
-  /// rather than as a filled block and keeps a pixel of air above and below.
+  /// The height of a text caret in the line box of `line_height`: that box
+  /// less 2px, so the caret reads as a caret rather than as a filled block and
+  /// keeps a pixel of air above and below.
   ///
-  /// Every caret in the library is this tall — the text field, the code editor
-  /// and the OTP cells — because they all sit in the same 1.5em line box. A
-  /// caret sized to the font instead of to the line reads as too short next to
-  /// its own text.
-  ///
-  /// The 2px is absolute, matching the laid-out line height the editor uses
-  /// (gpui rounds it to whole pixels), so both paths land on the same height.
+  /// Takes the line height the caller laid out with, rather than recomputing
+  /// one: the text field, the code editor and the OTP cells all sit in the same
+  /// box, so they must all pass the same number in. A caret sized to the font
+  /// instead of to the line reads as too short next to its own text.
   #[inline]
-  pub fn caret_height(&self, rem_size: Pixels) -> Pixels {
-    let line = (self.text_line_height().0 * f32::from(rem_size)).round();
-    px((line - 2.).max(1.))
+  pub fn caret_height(&self, line_height: Pixels) -> Pixels {
+    (line_height - px(2.)).max(px(1.))
   }
 
   /// Vertical padding that makes the content box exactly `line_height` tall
@@ -498,6 +495,7 @@ pub trait Sizable: Sized {
 pub trait StyleSized<T: Styled> {
   fn component_size(self, size: Size) -> Self;
   fn component_size_with_line_height(self, size: Size, line_height: Rems) -> Self;
+  fn component_cell(self, size: Size, line_height: Rems) -> Self;
   fn component_pl(self, size: Size) -> Self;
   fn component_pr(self, size: Size) -> Self;
   fn component_px(self, size: Size) -> Self;
@@ -545,6 +543,21 @@ impl<T: Styled> StyleSized<T> for T {
       .component_rounded(size)
       .component_border(size)
       .line_height(line_height)
+  }
+
+  /// A square cell: the geometry of [`Self::component_size_with_line_height`],
+  /// with the width pinned to `component_height`.
+  ///
+  /// An OTP cell is a component that happens to be square. Sharing the
+  /// primitive rather than assembling `component_h` + `w` by hand is what keeps
+  /// its text, its padding and its caret on the same line box as a text
+  /// field's.
+  #[inline]
+  fn component_cell(self, size: Size, line_height: Rems) -> Self {
+    self
+      .component_size_with_line_height(size, line_height)
+      .component_h(size)
+      .w(size.component_height())
   }
 
   #[inline]

@@ -369,11 +369,9 @@ impl ViewportElement {
       return (None, None);
     };
 
-    // The same rule every caret in the library follows: the line box less 2px,
-    // a pixel of air above and below. Derived from the laid-out line height,
-    // not from the design value, because gpui rounds the former to a whole
-    // pixel and the two differ at an odd root size.
-    let cursor_height = (line_height - px(2.)).max(px(1.));
+    // The same rule every caret in the library follows, fed the line box this
+    // frame actually laid out.
+    let cursor_height = state.size.caret_height(line_height);
     let cursor_bounds = Bounds::new(
       point(
         bounds.left() + pos.x + line_number_width - last_layout.scroll_x,

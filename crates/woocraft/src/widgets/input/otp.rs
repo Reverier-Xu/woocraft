@@ -170,6 +170,8 @@ impl RenderOnce for OtpInput {
     let masked = input.masked;
 
     let caret_color = cx.theme().caret;
+    // The cell's text sits in the same line box a text field uses.
+    let line_height = self.size.text_line_height_at(window.rem_size());
     let cursor_ix = value.chars().count().min(state.length.saturating_sub(1));
     let group_count = self.number_of_groups.max(1).min(state.length);
     let base_group_size = state.length / group_count;
@@ -207,8 +209,7 @@ impl RenderOnce for OtpInput {
             } else {
               cx.theme().foreground
             })
-            .component_h(self.size)
-            .w(self.size.component_height())
+            .component_cell(self.size, line_height)
             .on_mouse_down(MouseButton::Left, {
               let input_handle = input_handle.clone();
               move |_, window, cx| {
@@ -225,10 +226,14 @@ impl RenderOnce for OtpInput {
               }
               None => {
                 if focused_cell {
-                  // The caret is as tall as the line box, the same rule the
-                  // text field and the code editor follow.
+                  // The cell's own line box, the same one its text sits in,
+                  // so the caret matches a text field's without a second rule.
                   div()
-                    .h(self.size.caret_height(window.rem_size()))
+                    .h(
+                      self
+                        .size
+                        .caret_height(line_height.to_pixels(window.rem_size())),
+                    )
                     .opacity(caret_opacity)
                     .child(div().h_full().w(CARET_THICKNESS).bg(caret_color))
                     .into_any_element()
