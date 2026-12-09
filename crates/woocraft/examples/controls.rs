@@ -1567,12 +1567,98 @@ impl ControlsWindow {
   }
 }
 
+/// Teach the gpui inspector how to draw the element states it collects.
+///
+/// `toggle_inspector` alone only shows an empty panel: the inspector knows
+/// nothing about a `Div` until a renderer is registered for it, and the panel
+/// itself is drawn by the callback below.
+#[cfg(debug_assertions)]
+fn setup_inspector_renderer(cx: &mut App) {
+  cx.register_inspector_element::<gpui::DivInspectorState, _, _>(|_window, _app| {
+    |_id, state, _window, cx| {
+      v_flex()
+        .gap_1()
+        .p_2()
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(div().font_semibold().child("Div"))
+        .child(
+          div()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("bounds: {:?}", state.bounds)),
+        )
+        .child(
+          div()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("content_size: {:?}", state.content_size)),
+        )
+    }
+  });
+
+  cx.set_inspector_renderer(Box::new(|inspector, window, cx| {
+    let active_element = inspector
+      .active_element_id()
+      .map(|id| format!("{id:?}"))
+      .unwrap_or_else(|| "no element selected".to_string());
+    let mode = if inspector.is_picking() {
+      "picking"
+    } else {
+      "locked"
+    };
+    let inspector_states = inspector.render_inspector_states(window, cx);
+
+    let state_view = if inspector_states.is_empty() {
+      div()
+        .text_color(cx.theme().muted_foreground)
+        .child("Hover any element to inspect its state.")
+        .into_any_element()
+    } else {
+      v_flex()
+        .gap_2()
+        .children(inspector_states)
+        .into_any_element()
+    };
+
+    v_flex()
+      .size_full()
+      .min_w_0()
+      .bg(cx.theme().background)
+      .text_color(cx.theme().foreground)
+      .border_l_1()
+      .border_color(cx.theme().border)
+      .p_2()
+      .gap_2()
+      .child(div().font_semibold().child("GPUI Inspector"))
+      .child(
+        div()
+          .text_color(cx.theme().muted_foreground)
+          .child(format!("Mode: {}", mode)),
+      )
+      .child(
+        div()
+          .text_color(cx.theme().muted_foreground)
+          .child("Active element:"),
+      )
+      .child(div().min_w_0().truncate().child(active_element))
+      .child(
+        Scroll::vertical()
+          .min_w_0()
+          .flex_1()
+          .min_h_0()
+          .child(state_view),
+      )
+      .into_any_element()
+  }));
+}
+
 fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
       init(cx);
       cx.activate(true);
+      #[cfg(debug_assertions)]
+      setup_inspector_renderer(cx);
       cx.set_menus(vec![
         Menu {
           name: "File".into(),
