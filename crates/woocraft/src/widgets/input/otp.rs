@@ -361,6 +361,24 @@ mod tests {
     assert_eq!(value(cx), "24", "typing still lands at the caret");
   }
 
+  /// A pasted block fills the cells in one go.
+  ///
+  /// This is the case a per-cell input cannot serve without its own paste
+  /// handler: the block has to be split across six independent fields, each of
+  /// which would otherwise reject everything past its first character.
+  #[gpui::test]
+  fn paste_fills_the_cells(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, 6);
+
+    cx.update(|_, cx| {
+      cx.write_to_clipboard(gpui::ClipboardItem::new_string("123456".into()));
+    });
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+
+    assert_eq!(cx.update(|_, cx| state.read(cx).value(cx)), "123456");
+  }
+
   /// The field accepts digits and rejects everything else, through the kernel's
   /// validator rather than a key handler. A rejected edit leaves the value
   /// untouched, because the validator judges the whole prospective buffer.
