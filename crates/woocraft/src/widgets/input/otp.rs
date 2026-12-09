@@ -225,10 +225,10 @@ impl RenderOnce for OtpInput {
               }
               None => {
                 if focused_cell {
-                  // The caret matches the tier font size (1em), like the text
-                  // input caret.
+                  // The caret is as tall as the line box, the same rule the
+                  // text field and the code editor follow.
                   div()
-                    .h(self.size.text_size())
+                    .h(self.size.caret_height(window.rem_size()))
                     .opacity(caret_opacity)
                     .child(div().h_full().w(CARET_THICKNESS).bg(caret_color))
                     .into_any_element()

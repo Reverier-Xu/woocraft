@@ -14,7 +14,7 @@
 
 use gpui::{
   AbsoluteLength, Corners, DefiniteLength, Div, Edges, Pixels, Refineable, Rems, StyleRefinement,
-  Styled, div, rems,
+  Styled, div, px, rems,
 };
 use serde::{Deserialize, Serialize};
 
@@ -356,6 +356,22 @@ impl Size {
   #[inline]
   pub fn text_line_height_at(&self, rem_size: Pixels) -> Rems {
     rems((self.text_line_height().0 * f32::from(rem_size)).round() / f32::from(rem_size))
+  }
+
+  /// The height of a text caret: the line box less 2px, so it reads as a caret
+  /// rather than as a filled block and keeps a pixel of air above and below.
+  ///
+  /// Every caret in the library is this tall — the text field, the code editor
+  /// and the OTP cells — because they all sit in the same 1.5em line box. A
+  /// caret sized to the font instead of to the line reads as too short next to
+  /// its own text.
+  ///
+  /// The 2px is absolute, matching the laid-out line height the editor uses
+  /// (gpui rounds it to whole pixels), so both paths land on the same height.
+  #[inline]
+  pub fn caret_height(&self, rem_size: Pixels) -> Pixels {
+    let line = (self.text_line_height().0 * f32::from(rem_size)).round();
+    px((line - 2.).max(1.))
   }
 
   /// Vertical padding that makes the content box exactly `line_height` tall
