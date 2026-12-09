@@ -5380,6 +5380,49 @@ mod tests {
     assert_eq!(cx.update(|_, cx| state.read(cx).rows), 2, "clamped to min");
   }
 
+  /// The layout the viewport actually produced for a single-line field.
+  #[gpui::test]
+  fn a_text_field_lays_out_with_the_designed_line_height(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    cx.set_global(Theme::default());
+
+    struct Probe(Entity<InputState>);
+    impl Render for Probe {
+      fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+          .w(px(200.))
+          .child(crate::widgets::input::Input::new(&self.0))
+      }
+    }
+
+    let (probe, cx) = cx.add_window_view(|_, cx| Probe(cx.new(InputState::text_field)));
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |s, cx| {
+        s.set_value("abc", window, cx);
+        s.focus(window, cx);
+      });
+    });
+    cx.run_until_parked();
+
+    let (line_height, bounds_h) = cx.update(|_, cx| {
+      let s = state.read(cx);
+      (
+        s.last_layout.as_ref().map(|l| l.line_height),
+        s.last_bounds.map(|b| b.size.height),
+      )
+    });
+
+    let expected =
+      cx.update(|window, _| Size::Medium.text_line_height().to_pixels(window.rem_size()));
+    assert_eq!(
+      line_height,
+      Some(expected),
+      "the viewport lays out at the designed line height, not gpui's default 161%"
+    );
+    let _ = bounds_h;
+  }
+
   /// A long single line, wide enough to overflow a narrow viewport.
   const LONG_LINE: &str = concat!(
     "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor ",

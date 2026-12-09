@@ -603,6 +603,15 @@ impl ControlsWindow {
           .item(PopupMenuItem::new("Open Project"))
           .separator()
           .item(PopupMenuItem::new("Settings"))
+          .separator()
+          // The gpui inspector: pick an element in the running app and read its
+          // resolved style, bounds and text style. The quickest way to answer
+          // "why is this box 1px taller than its neighbour".
+          .item(
+            PopupMenuItem::new("Open GPUI Inspector").on_click(|_, window, cx| {
+              window.toggle_inspector(cx);
+            }),
+          )
       })
       .theme_button(true)
       .language_button(true)
