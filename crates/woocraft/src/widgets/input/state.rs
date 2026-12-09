@@ -222,7 +222,7 @@ impl RenderOnce for Input {
       .tab_index(self.tab_index)
       .map(|this| crate::CodeEditor::bind_text_actions(this, &self.state, state_view, window))
       .size_full()
-      .component_size_with_line_height(self.size, self.size.text_line_height())
+      .component_size_with_line_height(self.size, self.size.text_line_height_at(window.rem_size()))
       .cursor_text()
       .when(self.appearance, |this| {
         this

@@ -1482,7 +1482,7 @@ where
 
   /// Render the row selector cell (when cell_selectable is enabled)
   fn render_row_selector_cell(
-    &self, row_ix: usize, is_head: bool, cx: &mut Context<Self>,
+    &self, row_ix: usize, is_head: bool, _window: &mut Window, cx: &mut Context<Self>,
   ) -> impl IntoElement {
     div()
       .id((
@@ -1635,7 +1635,7 @@ where
       .text_color(cx.theme().table_head_foreground())
       .refine_style(&style)
       .when(self.cell_selectable, |this| {
-        this.child(self.render_row_selector_cell(0, true, cx))
+        this.child(self.render_row_selector_cell(0, true, window, cx))
       })
       .when(left_columns_count > 0, |this| {
         let view = view.clone();
@@ -1760,7 +1760,7 @@ where
           }
         })
         .when(self.cell_selectable, |this| {
-          this.child(self.render_row_selector_cell(row_ix, false, cx))
+          this.child(self.render_row_selector_cell(row_ix, false, window, cx))
         })
         .when(left_columns_count > 0, |this| {
           // Left fixed columns

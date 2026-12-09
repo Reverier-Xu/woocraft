@@ -313,6 +313,19 @@ impl Size {
     if other < *self { other } else { *self }
   }
 
+  /// The border width a component declares: `0.0625rem`, one pixel at the
+  /// default root size.
+  ///
+  /// A `rem`, not an absolute pixel. The padding that gives the border back is
+  /// a `rem` subtraction, so the two cancel only while they share a unit:
+  /// `border_1()` is an absolute 1px, which equals `0.0625rem` at a 16px root
+  /// and nowhere else, leaving every component off `component_height` by up to
+  /// a quarter pixel per side at any other root size.
+  #[inline]
+  pub fn component_border(&self) -> Rems {
+    rems(0.0625)
+  }
+
   /// Horizontal component padding: `0.5em - 1px`, the same reservation as
   /// [`Self::component_py`] makes at the `1em` line height. The 1px border
   /// `component_size` declares is part of the box, so the padding gives it back
@@ -321,24 +334,41 @@ impl Size {
   /// height to follow.
   #[inline]
   pub fn component_px(&self) -> Rems {
-    rems(self.em(0.5).0 - 0.0625)
+    rems(self.em(0.5).0 - self.component_border().0)
   }
 
   /// The line height a text-bearing component uses: `1.5em`.
+  ///
+  /// See [`Self::text_line_height_at`] for the pixel-exact form.
   #[inline]
   pub fn text_line_height(&self) -> Rems {
     self.em(1.5)
   }
 
+  /// The line height in whole device pixels at `rem_size`.
+  ///
+  /// `1.5em` is a half pixel at every odd root size (19.5px at a 13px root,
+  /// 22.5 at 15, …) and gpui rounds it before laying text out. Deriving the
+  /// padding from the unrounded value therefore leaves the box half a pixel
+  /// short of `component_height` at exactly those sizes, which is what makes a
+  /// field and a button disagree by 0.5–1px in the same row. Rounding here
+  /// first keeps the padding, the border and the line height on one grid.
+  #[inline]
+  pub fn text_line_height_at(&self, rem_size: Pixels) -> Rems {
+    rems((self.text_line_height().0 * f32::from(rem_size)).round() / f32::from(rem_size))
+  }
+
   /// Vertical padding that makes the content box exactly `line_height` tall
-  /// inside a `component_height` border box: `(component_height - line_height)
-  /// / 2 - 1px`, floored at 0. The 1px gives back the border `component_size`
-  /// declares, so `line_height + 2 * py + 2px == component_height` — until the
-  /// line height reaches `component_height` itself, where the floor wins and
-  /// the box grows past the target instead of shrinking below its border.
+  /// inside a `component_height` border box, floored at 0.
+  ///
+  /// The border and this padding are both `rem`, so the padding pays back
+  /// exactly what the border costs at any root size; the invariant
+  /// `line_height + 2 * py + 2 * border == component_height` then holds in
+  /// `rem` arithmetic. Callers pass the *rounded* line height (see
+  /// [`Self::text_line_height_at`]) so the text itself fits the content box.
   #[inline]
   pub fn component_py_for_line_height(&self, line_height: Rems) -> Rems {
-    let py = (self.component_height().0 - line_height.0) / 2. - 0.0625;
+    let py = (self.component_height().0 - line_height.0) / 2. - self.component_border().0;
     rems(py.max(0.))
   }
 
@@ -456,6 +486,7 @@ pub trait StyleSized<T: Styled> {
   fn component_pr(self, size: Size) -> Self;
   fn component_px(self, size: Size) -> Self;
   fn component_py(self, size: Size) -> Self;
+  fn component_border(self, size: Size) -> Self;
   fn component_h(self, size: Size) -> Self;
   fn component_min_h(self, size: Size) -> Self;
   fn component_rounded(self, size: Size) -> Self;
@@ -496,7 +527,7 @@ impl<T: Styled> StyleSized<T> for T {
       .component_px(size)
       .py(size.component_py_for_line_height(line_height))
       .component_rounded(size)
-      .border_1()
+      .component_border(size)
       .line_height(line_height)
   }
 
@@ -518,6 +549,13 @@ impl<T: Styled> StyleSized<T> for T {
   #[inline]
   fn component_py(self, size: Size) -> Self {
     self.py(size.component_py())
+  }
+
+  #[inline]
+  fn component_border(self, size: Size) -> Self {
+    // `rem`, not `px`: the padding that pays the border back is a `rem`
+    // subtraction, so the two only cancel in the same unit.
+    self.border(size.component_border())
   }
 
   #[inline]
@@ -677,7 +715,7 @@ impl<E: Styled> CardStyle for E {}
 
 #[cfg(test)]
 mod tests {
-  use gpui::rems;
+  use gpui::{px, rems};
 
   use super::Size;
 
@@ -788,7 +826,7 @@ mod tests {
   fn test_component_py_closes_on_component_height() {
     // A component is a 1px border box, so the 2px is the top and bottom border:
     // `line_height + 2 * py + 2px == component_height`.
-    let border = rems(0.125);
+    let border = rems(2. * Size::Medium.component_border().0);
     for size in [Size::Small, Size::Medium, Size::Large] {
       for factor in [1., 1.5] {
         let line_height = size.em(factor);
@@ -810,6 +848,55 @@ mod tests {
         size.component_height() + border,
         "the floor wins at a 2em line height"
       );
+    }
+  }
+
+  /// The box closes on `component_height` at any root size, not just 16px.
+  ///
+  /// The padding pays the border back in `rem`, so the two cancel whatever the
+  /// root size is — provided the border is a `rem` too. With an absolute 1px
+  /// border the box missed by up to a quarter pixel per side at every root
+  /// other than 16, which is how a field and a button in one row ended up a
+  /// pixel apart.
+  #[test]
+  fn the_component_box_closes_at_every_root_size() {
+    for rem_size in [11., 12., 13., 14., 15., 16., 17., 18., 20., 24.] {
+      let rem_px = px(rem_size);
+      for size in [Size::Small, Size::Medium, Size::Large] {
+        // The rounded line height is what the text actually gets.
+        let line_height = size.text_line_height_at(rem_px);
+        let py = size.component_py_for_line_height(line_height);
+
+        // The border the component declares, pinned to a `rem` rather than to
+        // whatever `component_border` currently returns: asserting the helper
+        // against itself would pass no matter what it returns.
+        let border = size.component_border();
+        assert_eq!(
+          border,
+          rems(0.0625),
+          "the border is a rem, so the padding's rem subtraction cancels it"
+        );
+
+        let total = line_height.0 + 2. * py.0 + 2. * border.0;
+        assert!(
+          (total - size.component_height().0).abs() < 1e-6,
+          "root {rem_size}px, {size:?}: {total} != {}",
+          size.component_height().0
+        );
+
+        // And in whole pixels, whenever the target height itself is whole:
+        // `Small` and `Large` are `0.75em` / `1.25em` wide, so at an odd root
+        // their `2em` box is a half pixel by construction and no padding can
+        // change that.
+        let total_px = total * rem_size;
+        let target_px = size.component_height().0 * rem_size;
+        if (target_px - target_px.round()).abs() < 1e-4 {
+          assert!(
+            (total_px - total_px.round()).abs() < 1e-4,
+            "root {rem_size}px, {size:?}: {total_px}px is not a whole pixel"
+          );
+        }
+      }
     }
   }
 
