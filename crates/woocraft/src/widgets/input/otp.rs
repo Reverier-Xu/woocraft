@@ -254,6 +254,9 @@ impl RenderOnce for OtpInput {
 
     h_flex()
       .id(("otp-input", self.state.entity_id()))
+      // The same key context a text field carries: the actions bound below are
+      // declared in it, and without it none of them dispatch.
+      .key_context(crate::widgets::editor::TEXT_CONTEXT)
       .track_focus(&focus_handle)
       .when(!state.disabled, |this| {
         this.map(|this| crate::CodeEditor::bind_text_actions(this, &input_handle, input, window))
@@ -331,6 +334,31 @@ mod tests {
     cx.simulate_keystrokes("1 2");
 
     assert_eq!(cx.update(|_, cx| state.read(cx).value(cx)), "12");
+  }
+
+  /// The editing keys reach the kernel as actions, not only as text input.
+  ///
+  /// Typing goes through the platform input handler, but Backspace and Delete
+  /// are dispatched as actions from the key context — so a cell that installs
+  /// the handler and forgets the context types fine and cannot delete.
+  #[gpui::test]
+  fn the_editing_keys_reach_the_kernel(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, 6);
+    let value = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| state.read(cx).value(cx));
+
+    cx.simulate_keystrokes("1 2 3");
+    assert_eq!(value(cx), "123");
+
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(value(cx), "12", "backspace deletes the last digit");
+
+    cx.simulate_keystrokes("home");
+    cx.simulate_keystrokes("delete");
+    assert_eq!(value(cx), "2", "delete removes the digit after the caret");
+
+    cx.simulate_keystrokes("end");
+    cx.simulate_keystrokes("4");
+    assert_eq!(value(cx), "24", "typing still lands at the caret");
   }
 
   /// The field accepts digits and rejects everything else, through the kernel's
