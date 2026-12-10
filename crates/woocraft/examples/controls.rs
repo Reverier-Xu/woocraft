@@ -10,10 +10,10 @@ use woocraft::{
   DatePicker, DatePickerEvent, DatePickerState, DateRangePreset, Disableable, Divider, Icon,
   IconLabel, IndexPath, Input, InputState, Kbd, Label, Link, List, ListDelegate, ListItem,
   ListState, Matcher, Notification, NotificationCenter, NotificationPlacement, NotificationState,
-  NotificationType, NumberInput, OtpInput, OtpState, Pagination, Popover, PopupMenuItem, Progress,
-  ProgressCircle, Radio, RadioGroup, RadioOption, Scroll, Selectable, Sizable, Slider, SliderState,
-  Spinner, StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup, h_flex, init,
-  v_flex, window_border,
+  NotificationType, NumberInput, Pagination, Popover, PopupMenuItem, Progress, ProgressCircle,
+  Radio, RadioGroup, RadioOption, Scroll, Selectable, Sizable, Slider, SliderState, Spinner,
+  StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup, h_flex, init, v_flex,
+  window_border,
 };
 
 #[derive(Clone)]
@@ -367,7 +367,6 @@ struct ControlsWindow {
   input_state1: Entity<InputState>,
   input_state2: Entity<InputState>,
   number_input_state: Entity<InputState>,
-  otp_state: Entity<OtpState>,
   calendar_single_state: Entity<CalendarState>,
   calendar_range_state: Entity<CalendarState>,
   calendar_limited_state: Entity<CalendarState>,
@@ -421,7 +420,6 @@ impl ControlsWindow {
     let input_state1 = cx.new(|cx| InputState::text_field(cx).placeholder("Search package..."));
     let input_state2 = cx.new(|cx| InputState::text_field(cx).placeholder("Search package..."));
     let number_input_state = cx.new(|cx| InputState::text_field(cx).default_value("10"));
-    let otp_state = cx.new(|cx| OtpState::new(6, cx));
     let list_state = cx.new(|cx| {
       ListState::new(DemoListDelegate::new(), window, cx)
         .searchable(true)
@@ -540,7 +538,6 @@ impl ControlsWindow {
         input_state1,
         input_state2,
         number_input_state,
-        otp_state,
         calendar_single_state,
         calendar_range_state,
         calendar_limited_state,
@@ -845,7 +842,7 @@ impl ControlsWindow {
     v_flex().gap_4().child(
       v_flex()
         .gap_3()
-        .child(div().text_sm().child("Inputs (single / number / otp)"))
+        .child(div().text_sm().child("Inputs (single / number)"))
         .child(
           h_flex().items_center().gap_3().child(
             div()
@@ -862,12 +859,6 @@ impl ControlsWindow {
                 .max(99.0),
             ),
           ),
-        )
-        .child(
-          h_flex()
-            .items_center()
-            .gap_3()
-            .child(OtpInput::new(&self.otp_state).groups(3)),
         )
         .child(
           h_flex()

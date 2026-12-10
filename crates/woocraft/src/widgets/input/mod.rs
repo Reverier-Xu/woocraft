@@ -55,12 +55,10 @@
 //! editor.
 
 mod number_input;
-mod otp;
 mod state;
 
 use gpui::{App, ElementId, Styled as _};
 pub use number_input::*;
-pub use otp::*;
 pub use state::*;
 
 use crate::{ActiveTheme as _, Button, ButtonVariants as _, Icon, IconName, Sizable, Size};
