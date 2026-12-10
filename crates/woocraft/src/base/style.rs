@@ -363,8 +363,8 @@ impl Size {
   /// keeps a pixel of air above and below.
   ///
   /// Takes the line height the caller laid out with, rather than recomputing
-  /// one: the text field, the code editor and the OTP cells all sit in the same
-  /// box, so they must all pass the same number in. A caret sized to the font
+  /// one: the text field and the code editor sit in the same box, so they
+  /// must both pass the same number in. A caret sized to the font
   /// instead of to the line reads as too short next to its own text.
   #[inline]
   pub fn caret_height(&self, line_height: Pixels) -> Pixels {
@@ -495,7 +495,6 @@ pub trait Sizable: Sized {
 pub trait StyleSized<T: Styled> {
   fn component_size(self, size: Size) -> Self;
   fn component_size_with_line_height(self, size: Size, line_height: Rems) -> Self;
-  fn component_cell(self, size: Size, line_height: Rems) -> Self;
   fn component_pl(self, size: Size) -> Self;
   fn component_pr(self, size: Size) -> Self;
   fn component_px(self, size: Size) -> Self;
@@ -543,21 +542,6 @@ impl<T: Styled> StyleSized<T> for T {
       .component_rounded(size)
       .component_border(size)
       .line_height(line_height)
-  }
-
-  /// A square cell: the geometry of [`Self::component_size_with_line_height`],
-  /// with the width pinned to `component_height`.
-  ///
-  /// An OTP cell is a component that happens to be square. Sharing the
-  /// primitive rather than assembling `component_h` + `w` by hand is what keeps
-  /// its text, its padding and its caret on the same line box as a text
-  /// field's.
-  #[inline]
-  fn component_cell(self, size: Size, line_height: Rems) -> Self {
-    self
-      .component_size_with_line_height(size, line_height)
-      .component_h(size)
-      .w(size.component_height())
   }
 
   #[inline]

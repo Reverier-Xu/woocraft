@@ -166,7 +166,7 @@ pub struct ThemeColors {
   pub scrollbar: Hsla,
   pub transparent: Hsla,
   pub selection: Hsla,
-  /// The text-insertion caret, in an input, an OTP cell, the code editor and
+  /// The text-insertion caret, in an input, the code editor and
   /// the terminal alike. It is [`Self::primary`], so it belongs to the focus
   /// language rather than to the body text.
   pub caret: Hsla,
@@ -1269,7 +1269,7 @@ mod tests {
     }
   }
 
-  /// Every caret is [`ThemeColors::primary`]: the input, the OTP cells, the
+  /// Every caret is [`ThemeColors::primary`]: the input, the
   /// code editor and the terminal all draw the insertion point from `caret`,
   /// and it belongs to the focus language rather than to the body text.
   #[test]

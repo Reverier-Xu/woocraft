@@ -9,8 +9,8 @@ use crate::{
 
 pub(crate) const CURSOR_WIDTH: Pixels = CARET_THICKNESS;
 
-/// Caret blink controller shared by every text-editing widget (the input, the
-/// OTP cells and the code editor).
+/// Caret blink controller shared by every text-editing widget (the input and
+/// the code editor).
 ///
 /// The caret is painted from [`Self::opacity`] on the canvas, not animated
 /// with a repeating element animation: a text field re-renders the caret

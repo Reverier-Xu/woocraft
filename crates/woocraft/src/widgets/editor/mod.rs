@@ -3,7 +3,6 @@
 mod backend;
 mod buffer_backend;
 mod change;
-mod cursor;
 mod editor;
 pub mod highlighter;
 mod indent;
@@ -23,7 +22,6 @@ pub use backend::*;
 pub use buffer_backend::RopeBufferBackend;
 pub use editor::Editor as CodeEditor;
 mod marker;
-#[allow(unused_imports)]
 pub use highlighter::*;
 pub use indent::TabSize;
 pub use lsp::*;

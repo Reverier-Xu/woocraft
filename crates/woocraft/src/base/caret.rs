@@ -6,7 +6,7 @@
 //! transitions (and honours reduced motion by resolving to the target at
 //! once), while a blink has no target to settle on.
 //!
-//! Every caret in the library — the input, the OTP cells and the code editor —
+//! Every caret in the library — the input and the code editor —
 //! reads its opacity from that one clock and paints with [`paint_caret`] (or an
 //! equivalent overlay). A repeating element animation is deliberately not used:
 //! a text field rebuilds its caret element whenever the content changes, which
