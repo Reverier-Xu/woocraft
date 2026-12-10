@@ -2,7 +2,7 @@ use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::{
   App, AppContext, Bounds, Context, Entity, IntoElement, Menu, ParentElement, Render,
   ScrollStrategy, SharedString, Size as GpuiSize, Styled, Subscription, Task, Window, WindowBounds,
-  WindowOptions, div, px,
+  WindowOptions, div, prelude::FluentBuilder as _, px,
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, Avatar, AvatarGroup, Badge, Breadcrumb, BreadcrumbItem, Button,
@@ -603,12 +603,18 @@ impl ControlsWindow {
           .separator()
           // The gpui inspector: pick an element in the running app and read its
           // resolved style, bounds and text style. The quickest way to answer
-          // "why is this box 1px taller than its neighbour".
-          .item(
-            PopupMenuItem::new("Open GPUI Inspector").on_click(|_, window, cx| {
-              window.toggle_inspector(cx);
-            }),
-          )
+          // "why is this box 1px taller than its neighbour". It only exists in
+          // debug builds, so the item does too.
+          .when(cfg!(debug_assertions), |menu| {
+            menu.item(
+              PopupMenuItem::new("Open GPUI Inspector").on_click(|_, window, cx| {
+                #[cfg(debug_assertions)]
+                window.toggle_inspector(cx);
+                #[cfg(not(debug_assertions))]
+                let _ = (window, cx);
+              }),
+            )
+          })
       })
       .theme_button(true)
       .language_button(true)
