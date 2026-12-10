@@ -207,8 +207,6 @@ impl RenderOnce for Input {
       }
       rems(width + self.size.component_gap().0 * items)
     };
-    let placeholder = state_view.placeholder.clone();
-    let show_placeholder = state_view.text.len() == 0 && !focused;
     let state_focus_handle = state_view.focus_handle.clone();
 
     let input = div()
@@ -272,21 +270,10 @@ impl RenderOnce for Input {
           .min_w_0()
           .items_center()
           .overflow_x_hidden()
-          .child(self.state.clone())
-          .when(show_placeholder, |this| {
-            this.child(
-              div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(placeholder),
-            )
-          }),
+          // The kernel paints the placeholder itself while the buffer is empty,
+          // in the same muted colour and at the same inset as the text, so the
+          // element does not draw a second copy over it.
+          .child(self.state.clone()),
       )
       .when(has_suffix, |this| {
         this.pr(suffix_reserve).child(
@@ -515,8 +502,8 @@ mod tests {
     });
   }
 
-  /// The placeholder is the element's business: it is drawn only while the
-  /// field is empty and unfocused.
+  /// The placeholder is carried by the kernel and painted by its viewport
+  /// while the buffer is empty; the element only forwards it.
   #[gpui::test]
   fn the_placeholder_is_a_shared_string_the_kernel_carries(cx: &mut TestAppContext) {
     cx.update(crate::init);

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnyElement, App, Context, DefiniteLength, EdgesRefinement, Entity, Focusable, InteractiveElement,
-  IntoElement, MouseButton, ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div,
+  AnyElement, App, Context, DefiniteLength, Entity, Focusable, InteractiveElement, IntoElement,
+  MouseButton, ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div,
   prelude::FluentBuilder as _, relative,
 };
 
@@ -126,11 +126,10 @@ impl Editor {
     self
   }
 
-  /// This method must after the refine_style.
-  fn render_editor(
-    _paddings: EdgesRefinement<DefiniteLength>, input_state: &Entity<InputState>,
-    state: &InputState, _window: &Window, _cx: &App,
-  ) -> impl IntoElement {
+  /// The kernel's own chrome: the search panel above the text.
+  ///
+  /// Call it after `refine_style`, so the panel inherits the refined style.
+  fn render_editor(input_state: &Entity<InputState>, state: &InputState) -> impl IntoElement {
     v_flex()
       .size_full()
       .children(state.search_panel.clone())
@@ -169,7 +168,15 @@ impl Editor {
               .on_action(window.listener_for(state, InputState::indent_block))
               .on_action(window.listener_for(state, InputState::outdent_block))
           })
-          .on_action(window.listener_for(state, InputState::on_action_toggle_code_actions))
+          // Code actions, go-to-definition and the search panel are editor
+          // features: a single-line field has no language server and no room
+          // for a panel, and registering them there let the chords open an
+          // empty menu.
+          .when(snapshot.multi_line, |this| {
+            this
+              .on_action(window.listener_for(state, InputState::on_action_toggle_code_actions))
+              .on_action(window.listener_for(state, InputState::on_action_search))
+          })
       })
       .on_action(window.listener_for(state, InputState::left))
       .on_action(window.listener_for(state, InputState::right))
@@ -200,8 +207,10 @@ impl Editor {
       .on_action(window.listener_for(state, InputState::select_to_end))
       .on_action(window.listener_for(state, InputState::show_character_palette))
       .on_action(window.listener_for(state, InputState::copy))
-      .on_action(window.listener_for(state, InputState::on_action_search))
-      .on_action(window.listener_for(state, InputState::on_action_toggle_soft_wrap))
+      // Soft wrap is a line-layout choice; a single-line field never wraps.
+      .when(snapshot.multi_line, |this| {
+        this.on_action(window.listener_for(state, InputState::on_action_toggle_soft_wrap))
+      })
       .on_key_down(window.listener_for(state, InputState::on_key_down))
       .on_mouse_down(
         MouseButton::Left,
@@ -279,16 +288,7 @@ impl RenderOnce for Editor {
       .gap(gap_x)
       .refine_style(&self.style)
       .children(prefix)
-      .map(|mut this| {
-        let paddings = this.style().padding.clone();
-        this.child(Self::render_editor(
-          paddings,
-          &self.state,
-          state,
-          window,
-          cx,
-        ))
-      });
+      .map(|this| this.child(Self::render_editor(&self.state, state)));
 
     if !self.context_menu_enabled {
       return input.into_any_element();
