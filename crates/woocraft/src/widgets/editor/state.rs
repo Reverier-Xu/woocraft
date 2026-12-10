@@ -586,6 +586,12 @@ pub struct InputState {
   /// Whether to ignore the next completion event.
   pub(super) silent_replace_text: bool,
 
+  /// Whether the last edit attempt was applied. An edit can be refused because
+  /// the field is disabled or read-only, because a backend turned it down, or
+  /// because the result breaks a mask, a pattern or the validation callback.
+  /// Read it right after the edit; the next one overwrites it.
+  pub(super) last_edit_accepted: bool,
+
   /// The cursor's horizontal column, remembered so move up/down keeps it.
   ///
   /// The first element is the x-coordinate in pixels, preferred; the second is
@@ -690,6 +696,7 @@ impl InputState {
       hover_popover: None,
       hover_definition: HoverDefinition::default(),
       silent_replace_text: false,
+      last_edit_accepted: true,
       size: Size::default(),
       _subscriptions,
       _context_menu_task: Task::ready(Ok(())),
@@ -1727,12 +1734,23 @@ impl InputState {
   /// Set the text of the input field.
   ///
   /// The selection range is reset to `0..0`.
+  ///
+  /// The value goes through the field's constraints, like any other edit: a
+  /// value the mask, the pattern or the validation callback rejects leaves the
+  /// field unchanged, and `false` is returned so the caller can tell.
   pub fn set_value(
     &mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
-  ) {
+  ) -> bool {
     self.history.ignore = true;
     self.replace_text(value, window, cx);
     self.history.ignore = false;
+    let accepted = self.last_edit_accepted;
+
+    // A rejected value leaves the text as it was, so the caret and the scroll
+    // position should stay where they were too.
+    if !accepted {
+      return false;
+    }
 
     // Ensure cursor to start when set text; a single-line field has no lines
     // to start at, so the caret goes to the end of the value instead.
@@ -1757,6 +1775,7 @@ impl InputState {
     }
 
     cx.notify();
+    true
   }
 
   /// Insert text at the current cursor position, leaving the cursor after the
@@ -3270,6 +3289,7 @@ impl EntityInputHandler for InputState {
     &mut self, range_utf16: Option<Range<usize>>, new_text: &str, window: &mut Window,
     cx: &mut Context<Self>,
   ) {
+    self.last_edit_accepted = false;
     if self.disabled || self.read_only {
       return;
     }
@@ -3336,6 +3356,7 @@ impl EntityInputHandler for InputState {
       if !self.silent_replace_text {
         self.handle_completion_trigger(&range, new_text, window, cx);
       }
+      self.last_edit_accepted = true;
       cx.emit(InputEvent::Change);
       cx.notify();
       return;
@@ -3391,6 +3412,7 @@ impl EntityInputHandler for InputState {
     if !self.silent_replace_text {
       self.handle_completion_trigger(&range, new_text, window, cx);
     }
+    self.last_edit_accepted = true;
     cx.emit(InputEvent::Change);
     cx.notify();
   }
@@ -4415,6 +4437,31 @@ mod tests {
     });
 
     assert_eq!(cx.update(|_, cx| state.read(cx).cursor()), 5);
+  }
+
+  /// A value the field's constraints reject leaves the field untouched, and
+  /// `set_value` says so instead of failing silently.
+  #[gpui::test]
+  fn set_value_reports_a_rejected_value(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|_, cx| {
+      Host(cx.new(|cx| InputState::text_field(cx).mask_pattern("(999)999-999")))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.run_until_parked();
+
+    // A letter does not match a digit slot, so the value is refused.
+    let accepted = cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.set_value("(123)456-78x", window, cx))
+    });
+    assert!(!accepted, "a value that breaks the mask was rejected");
+    assert_eq!(text_of(&state, cx), "", "a rejected value changes nothing");
+
+    // The raw digits are accepted and take on the mask's separators.
+    let accepted = cx
+      .update(|window, cx| state.update(cx, |state, cx| state.set_value("123456789", window, cx)));
+    assert!(accepted);
+    assert_eq!(text_of(&state, cx), "(123)456-789");
   }
 
   /// Up and Down do not move the caret: there is no other line to reach.
