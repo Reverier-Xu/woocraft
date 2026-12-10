@@ -2719,6 +2719,14 @@ impl InputState {
     }
   }
 
+  /// Record an edit in the undo history.
+  ///
+  /// `text` is the buffer as it was before the edit and `range` the part of it
+  /// the edit replaced. `new_text` is what went in, except under a mask: the
+  /// buffer then holds the masked text, so the entry has to describe that
+  /// text or undo would splice a range that no longer lines up with the
+  /// buffer. Pass the masked text in `new_text` whenever the buffer ends up
+  /// holding something other than the raw edit.
   fn push_history(&mut self, text: &Rope, range: &Range<usize>, new_text: &str) {
     if self.history.ignore {
       return;
@@ -3339,6 +3347,16 @@ impl EntityInputHandler for InputState {
 
     let mut new_offset = (range.start + new_text.len()).min(self.text.len());
 
+    // Under a mask the buffer ends up holding the masked text, which is longer
+    // than the edit itself. The history entry has to describe the text that is
+    // really in the buffer, so undo removes exactly what the edit put there.
+    let history_text: std::borrow::Cow<'_, str> = if self.mask_pattern.is_none() {
+      std::borrow::Cow::Borrowed(new_text)
+    } else {
+      std::borrow::Cow::Owned(String::new())
+    };
+    let mut history_text = history_text;
+
     if self.needs_validation() {
       let pending_text = self.text.to_string();
       if !self.is_valid_input(&pending_text, cx) {
@@ -3352,15 +3370,17 @@ impl EntityInputHandler for InputState {
         self.text = Rope::from(mask_text.as_str());
         self.text_revision += 1;
         new_offset = (range.start + new_text.len()).min(self.text.len());
+        history_text =
+          std::borrow::Cow::Owned(self.text.slice(range.start..self.text.len()).to_string());
       }
     }
 
-    self.push_history(&old_text, &range, new_text);
+    self.push_history(&old_text, &range, &history_text);
     self.history.end_grouping();
     self.diagnostics.reset(&self.text);
     self
       .text_wrapper
-      .update(&self.text, &range, new_text, window, cx);
+      .update(&self.text, &range, &history_text, window, cx);
     self.lsp.update(&self.text, window, cx);
     self.selected_range = (new_offset..new_offset).into();
     self.ime_marked_range.take();
@@ -4474,6 +4494,39 @@ mod tests {
       state.update(cx, |state, cx| state.redo(&Redo, window, cx));
     });
     assert_eq!(text_of(&state, cx), "hello", "redo replays the same group");
+  }
+
+  /// Under a mask the buffer holds the masked text, so the history entry has
+  /// to describe that text: undo removes the masked characters the edit added,
+  /// separators included, and redo puts them back.
+  #[gpui::test]
+  fn undo_reverts_a_typed_change_under_a_mask(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (probe, cx) = cx.add_window_view(|_, cx| {
+      Host(cx.new(|cx| InputState::text_field(cx).mask_pattern("(999)999-999")))
+    });
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.focus(window, cx));
+    });
+    cx.run_until_parked();
+
+    cx.simulate_input("1");
+    assert_eq!(text_of(&state, cx), "(1");
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.undo(&Undo, window, cx));
+    });
+    assert_eq!(
+      text_of(&state, cx),
+      "",
+      "undo removed the digit and its separator"
+    );
+
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| state.redo(&Redo, window, cx));
+    });
+    assert_eq!(text_of(&state, cx), "(1", "redo restored the masked text");
   }
 
   /// Undo walks back through edits made in separate grouping intervals.

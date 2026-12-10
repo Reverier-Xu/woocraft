@@ -16,7 +16,6 @@ pub enum MaskToken {
   Any,
 }
 
-#[allow(unused)]
 impl MaskToken {
   /// Check if the token is any character.
   pub fn is_any(&self) -> bool {
@@ -128,7 +127,7 @@ impl MaskPattern {
     }
   }
 
-  #[allow(unused)]
+  #[cfg(test)]
   fn tokens(&self) -> Option<&Vec<MaskToken>> {
     match self {
       Self::Pattern { tokens, .. } => Some(tokens),
@@ -172,10 +171,14 @@ impl MaskPattern {
       return true;
     }
 
-    let mut text_index = 0;
     let mask_text_chars: Vec<char> = mask_text.chars().collect();
     match self {
       Self::Pattern { tokens, .. } => {
+        // Walk the tokens against the characters: a token that matches consumes
+        // one, a separator that does not is skipped. The text is valid when the
+        // walk consumes every character, so the comparison is between two
+        // character counts, never a count and a byte length.
+        let mut text_index = 0;
         for token in tokens {
           if text_index >= mask_text_chars.len() {
             break;
@@ -186,7 +189,7 @@ impl MaskPattern {
             text_index += 1;
           }
         }
-        text_index == mask_text.len()
+        text_index == mask_text_chars.len()
       }
       Self::Number { separator, .. } => {
         if mask_text.is_empty() {
@@ -534,6 +537,45 @@ mod tests {
     let unmasked_text = mask.unmask(&masked_text);
     assert_eq!(unmasked_text, "123456A(111)");
     assert!(mask.is_valid(&masked_text));
+  }
+
+  #[test]
+  fn a_masked_value_with_non_ascii_characters_is_valid() {
+    // `Any` accepts every character, so the value is valid however many bytes
+    // its characters take up.
+    let mask = MaskPattern::new("***");
+    assert!(mask.is_valid("日本語"));
+    assert_eq!(mask.mask("日本語"), "日本語");
+    assert_eq!(mask.unmask("日本語"), "日本語");
+
+    // A separator can be non-ASCII too.
+    let mask = MaskPattern::new("999·999");
+    assert!(mask.is_valid("123·456"));
+    assert_eq!(mask.mask("123456"), "123·456");
+
+    // The count still has to match: a character too many is invalid.
+    let mask = MaskPattern::new("***");
+    assert!(!mask.is_valid("日本語!"));
+  }
+
+  #[test]
+  fn a_partly_typed_value_keeps_the_separators_reached_so_far() {
+    let mask = MaskPattern::new("(999)999-999");
+
+    // A separator is only written once the value has grown past it, so an
+    // unfinished value ends with the last character typed.
+    assert_eq!(mask.mask(""), "");
+    assert_eq!(mask.mask("1"), "(1");
+    assert_eq!(mask.mask("123"), "(123");
+    assert_eq!(mask.mask("1234"), "(123)4");
+    assert_eq!(mask.mask("1234567"), "(123)456-7");
+    assert_eq!(mask.mask("123456789"), "(123)456-789");
+
+    // Every one of those states is a valid value, so typing never gets stuck
+    // part-way through the mask.
+    for value in ["", "(1", "(123", "(123)4", "(123)456-7", "(123)456-789"] {
+      assert!(mask.is_valid(value), "{value:?} should be a valid value");
+    }
   }
 
   #[test]
