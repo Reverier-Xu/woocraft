@@ -11,7 +11,7 @@ publish      = { workspace = true }
 readme       = { workspace = true }
 repository   = { workspace = true }
 rust-version = { workspace = true }
-version      = "0.10.2"
+version      = "0.10.3"
 
 [dependencies]
 aho-corasick                  = { workspace = true }

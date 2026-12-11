@@ -271,6 +271,10 @@ pub struct Player {
   mpv: Arc<Mpv>,
   options: PlayerOptions,
   state: PlayerState,
+  /// Whether the current entry completed its load handshake. This stays false
+  /// while a deferred composition load waits for its first surface, so the
+  /// view does not mistake "not attached yet" for "audio-only".
+  file_loaded: bool,
   metadata: BTreeMap<String, String>,
   video: Option<VideoOutput>,
   video_image: Option<Arc<RenderImage>>,
@@ -362,6 +366,7 @@ impl Player {
         error,
         ..Default::default()
       },
+      file_loaded: false,
       metadata: BTreeMap::new(),
       video: None,
       video_image: None,
@@ -419,6 +424,13 @@ impl Player {
     self.video_image.clone()
   }
 
+  /// Whether the current entry completed its load handshake. Audio-only
+  /// detection must wait for this: before `FileLoaded` a composition load is
+  /// still waiting for its first surface.
+  pub(crate) fn file_loaded(&self) -> bool {
+    self.file_loaded
+  }
+
   /// Whether video output is enabled for this player.
   pub fn video_enabled(&self) -> bool {
     self.options.video
@@ -460,6 +472,7 @@ impl Player {
 
   /// Loads `uri` (a path or URL) and starts playing it.
   pub fn load(&mut self, uri: &str) -> Result<()> {
+    self.file_loaded = false;
     // Only the composition transport defers, so the deferral path ships on
     // Linux and in test builds; elsewhere the software output can start on
     // the load itself.
@@ -880,6 +893,7 @@ impl Player {
         self.state.eof = false;
         self.refresh_media_info();
         self.sync_state_now();
+        self.file_loaded = true;
       }
       PlayerEvent::EndFile { .. } => {
         self.state.position = 0.0;

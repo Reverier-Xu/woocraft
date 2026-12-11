@@ -190,10 +190,15 @@ impl Render for PlayerView {
     let theme = cx.theme().clone();
     let size = self.size;
     let transport = self.player.read(cx).video_transport();
+    let file_loaded = self.player.read(cx).file_loaded();
 
     // Loading an audio-only entry after a video must not leave the old
-    // composition surface (and its last black frame) covering the stage.
-    if !snapshot.has_video && self.player.read(cx).composition_attached() {
+    // composition surface (and its last black frame) covering the stage. Wait
+    // for the load handshake: before `FileLoaded` a composition load is
+    // deferred until its first surface attaches, and hiding the stage here
+    // would deadlock that handshake.
+    let audio_only = file_loaded && !snapshot.has_video;
+    if audio_only && self.player.read(cx).composition_attached() {
       self.player.update(cx, |player, _| {
         player.detach_video_surface_in_window(window)
       });
@@ -209,6 +214,7 @@ impl Render for PlayerView {
           &theme,
           size,
           transport,
+          file_loaded,
           self.transparent_stage,
         )
       }
@@ -256,12 +262,12 @@ impl Render for PlayerView {
 /// whatever the player renders into the space it is given.
 fn default_stage(
   snapshot: &PlayerSnapshot, player: &Entity<Player>, theme: &Theme, size: Size,
-  transport: VideoTransport, transparent_stage: bool,
+  transport: VideoTransport, file_loaded: bool, transparent_stage: bool,
 ) -> AnyElement {
   // Audio-only entries have no picture: detach any composition host and let
   // the host's background show when the stage is transparent. Without that
   // option keep the track placeholder, as before.
-  if !snapshot.has_video {
+  if file_loaded && !snapshot.has_video {
     return if transparent_stage {
       div().size_full().into_any_element()
     } else {
