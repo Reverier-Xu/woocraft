@@ -50,6 +50,7 @@ pub struct PlayerView {
   transport_slot: Option<PlayerSlot>,
   controls_slots: Vec<PlayerSlot>,
   show_stage: bool,
+  transparent_stage: bool,
   size: Size,
   _subscriptions: Vec<Subscription>,
 }
@@ -113,6 +114,7 @@ impl PlayerView {
       transport_slot: None,
       controls_slots: Vec::new(),
       show_stage: player.read(cx).video_enabled(),
+      transparent_stage: false,
       size: Size::default(),
       _subscriptions: subscriptions,
     }
@@ -122,6 +124,17 @@ impl PlayerView {
   /// transport-only bar.
   pub fn compact(mut self) -> Self {
     self.show_stage = false;
+    self
+  }
+
+  /// Removes the default video stage's background fill.
+  ///
+  /// The default stage paints [`track_color`](crate::track_color) behind the
+  /// picture, which gives letterboxed video a recessed tone. A host that wants
+  /// the view's own background (or a transparent window surface) to show
+  /// through those bars calls this; the transport and controls are unaffected.
+  pub fn transparent_stage(mut self) -> Self {
+    self.transparent_stage = true;
     self
   }
 
@@ -182,7 +195,14 @@ impl Render for PlayerView {
       if let Some(build) = self.stage_slot.as_ref() {
         build(&snapshot, window, cx)
       } else {
-        default_stage(&snapshot, &self.player, &theme, size, transport)
+        default_stage(
+          &snapshot,
+          &self.player,
+          &theme,
+          size,
+          transport,
+          self.transparent_stage,
+        )
       }
     });
     // A stage that is not rendered must release its composition surface while
@@ -228,13 +248,13 @@ impl Render for PlayerView {
 /// whatever the player renders into the space it is given.
 fn default_stage(
   snapshot: &PlayerSnapshot, player: &Entity<Player>, theme: &Theme, size: Size,
-  transport: VideoTransport,
+  transport: VideoTransport, transparent_stage: bool,
 ) -> AnyElement {
   match transport {
     // Composition: the stage only hosts the surface; the composited child
     // window carries the picture, so there is no frame to paint here — not
     // even before the first attach, which `VideoStage` performs itself.
-    VideoTransport::Composition => video_stage_container(theme)
+    VideoTransport::Composition => video_stage_container(theme, transparent_stage)
       .child(VideoStage::new(
         ("video-stage", player.entity_id().as_u64()),
         player.clone(),
@@ -243,7 +263,7 @@ fn default_stage(
       .into_any_element(),
     VideoTransport::Software => {
       if let Some(image) = snapshot.frame() {
-        video_stage_container(theme)
+        video_stage_container(theme, transparent_stage)
           .child(VideoStage::new(
             ("video-stage", player.entity_id().as_u64()),
             player.clone(),
@@ -258,13 +278,13 @@ fn default_stage(
 }
 
 /// The box the video surface lives in, shared by both transports.
-fn video_stage_container(theme: &Theme) -> gpui::Div {
+fn video_stage_container(theme: &Theme, transparent: bool) -> gpui::Div {
   div()
     .w_full()
     .flex_1()
     .relative()
     .overflow_hidden()
-    .bg(crate::track_color(theme))
+    .when(!transparent, |this| this.bg(crate::track_color(theme)))
 }
 
 /// The track placeholder: icon plus title and artist, for players without a
