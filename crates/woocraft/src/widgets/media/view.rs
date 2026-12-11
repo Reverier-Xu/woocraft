@@ -191,6 +191,14 @@ impl Render for PlayerView {
     let size = self.size;
     let transport = self.player.read(cx).video_transport();
 
+    // Loading an audio-only entry after a video must not leave the old
+    // composition surface (and its last black frame) covering the stage.
+    if !snapshot.has_video && self.player.read(cx).composition_attached() {
+      self.player.update(cx, |player, _| {
+        player.detach_video_surface_in_window(window)
+      });
+    }
+
     let stage = self.show_stage.then(|| {
       if let Some(build) = self.stage_slot.as_ref() {
         build(&snapshot, window, cx)
@@ -250,6 +258,17 @@ fn default_stage(
   snapshot: &PlayerSnapshot, player: &Entity<Player>, theme: &Theme, size: Size,
   transport: VideoTransport, transparent_stage: bool,
 ) -> AnyElement {
+  // Audio-only entries have no picture: detach any composition host and let
+  // the host's background show when the stage is transparent. Without that
+  // option keep the track placeholder, as before.
+  if !snapshot.has_video {
+    return if transparent_stage {
+      div().size_full().into_any_element()
+    } else {
+      placeholder_stage(snapshot, player, theme, size)
+    };
+  }
+
   match transport {
     // Composition: the stage only hosts the surface; the composited child
     // window carries the picture, so there is no frame to paint here — not
