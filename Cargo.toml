@@ -157,10 +157,10 @@ woocraft-terminal = { path = "crates/terminal", version = "0.10.0" }
 # `http-client`/`bench-metrics`) are the `gpui-pre-*` 0.3.14 snapshots 0.1.19 is
 # built against, while `macros` and the scheduler moved to the `gpui-fast-*`
 # 0.1.19 line.
-gpui          = { version = "=0.1.20", package = "gpui-fast" }
-gpui-macros   = { version = "=0.1.20", package = "gpui-fast-macros" }
-gpui_platform = { version = "=0.1.20", package = "gpui-fast-platform" }
-gpui_sum_tree = { version = "=0.3.15", package = "gpui-pre-sum-tree" }
+gpui          = { version = "=0.1.22", package = "gpui-fast" }
+gpui-macros   = { version = "=0.1.22", package = "gpui-fast-macros" }
+gpui_platform = { version = "=0.1.22", package = "gpui-fast-platform" }
+gpui_sum_tree = { version = "=0.3.16", package = "gpui-pre-sum-tree" }
 
 rust-embed = { version = "8.14", features = [
   "interpolate-folder-path",
