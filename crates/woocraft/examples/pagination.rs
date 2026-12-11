@@ -125,26 +125,30 @@ fn main() {
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(680.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            #[cfg(target_os = "linux")]
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-          },
-          PaginationWindow::view,
-        )
-        .expect("open pagination demo window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              titlebar: Some(TitleBar::title_bar_options()),
+              #[cfg(target_os = "linux")]
+              window_background: gpui::WindowBackgroundAppearance::Transparent,
+              #[cfg(target_os = "linux")]
+              window_decorations: Some(gpui::WindowDecorations::Client),
+              ..Default::default()
+            },
+            PaginationWindow::view,
+          )
+          .await
+          .expect("open pagination demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Pagination Example");
-        })
-        .expect("update pagination demo window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Pagination Example");
+          })
+          .expect("update pagination demo window failed");
+      })
+      .detach();
     });
 }

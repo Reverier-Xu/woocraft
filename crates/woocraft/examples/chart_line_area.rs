@@ -153,21 +153,25 @@ fn main() {
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1080.), px(860.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-          },
-          |_window, cx| ChartWindow::view(cx),
-        )
-        .expect("open line+area chart demo window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              ..Default::default()
+            },
+            |_window, cx| ChartWindow::view(cx),
+          )
+          .await
+          .expect("open line+area chart demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Chart Example · Line + Area");
-        })
-        .expect("update line+area chart demo window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Chart Example · Line + Area");
+          })
+          .expect("update line+area chart demo window failed");
+      })
+      .detach();
     });
 }

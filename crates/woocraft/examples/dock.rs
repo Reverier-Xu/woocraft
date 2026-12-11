@@ -349,26 +349,30 @@ fn main() {
       ]);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1200.), px(820.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            #[cfg(target_os = "linux")]
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-          },
-          DockExample::view,
-        )
-        .expect("open dock example window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              titlebar: Some(TitleBar::title_bar_options()),
+              #[cfg(target_os = "linux")]
+              window_background: gpui::WindowBackgroundAppearance::Transparent,
+              #[cfg(target_os = "linux")]
+              window_decorations: Some(gpui::WindowDecorations::Client),
+              ..Default::default()
+            },
+            DockExample::view,
+          )
+          .await
+          .expect("open dock example window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Dock Example");
-        })
-        .expect("update dock example window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Dock Example");
+          })
+          .expect("update dock example window failed");
+      })
+      .detach();
     });
 }

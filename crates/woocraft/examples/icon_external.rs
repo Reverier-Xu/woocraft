@@ -87,21 +87,25 @@ fn main() {
       register_icon("external-star", "external/star.svg");
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(760.), px(420.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-          },
-          |_window, cx| ExternalIconWindow::view(cx),
-        )
-        .expect("open external icon demo window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              ..Default::default()
+            },
+            |_window, cx| ExternalIconWindow::view(cx),
+          )
+          .await
+          .expect("open external icon demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft External Icon Example");
-        })
-        .expect("update external icon demo window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft External Icon Example");
+          })
+          .expect("update external icon demo window failed");
+      })
+      .detach();
     });
 }

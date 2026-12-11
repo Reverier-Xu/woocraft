@@ -1190,6 +1190,7 @@ mod tests {
           cx.new(|cx| DockArea::new("test", None, window, cx))
         })
       })
+      .await
       .unwrap();
 
     window
@@ -1258,6 +1259,7 @@ mod tests {
 
     let window = cx
       .update(|app| app.open_window(Default::default(), |_, cx| cx.new(|_| TestRoot)))
+      .await
       .unwrap();
 
     // Build the dock area with panel A in the center placeholder group.

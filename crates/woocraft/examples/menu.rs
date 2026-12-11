@@ -140,21 +140,25 @@ fn main() {
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(920.), px(640.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-          },
-          |_window, cx| MenuWindow::view(cx),
-        )
-        .expect("open menu demo window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              ..Default::default()
+            },
+            |_window, cx| MenuWindow::view(cx),
+          )
+          .await
+          .expect("open menu demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Menu Example");
-        })
-        .expect("update menu demo window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Menu Example");
+          })
+          .expect("update menu demo window failed");
+      })
+      .detach();
     });
 }

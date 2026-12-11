@@ -160,21 +160,25 @@ fn main() {
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1080.), px(800.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-          },
-          |_window, cx| ChartWindow::view(cx),
-        )
-        .expect("open pie chart demo window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              ..Default::default()
+            },
+            |_window, cx| ChartWindow::view(cx),
+          )
+          .await
+          .expect("open pie chart demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Chart Example · Pie + Donut");
-        })
-        .expect("update pie chart demo window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Chart Example · Pie + Donut");
+          })
+          .expect("update pie chart demo window failed");
+      })
+      .detach();
     });
 }

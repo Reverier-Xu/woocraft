@@ -655,23 +655,27 @@ fn main() {
       Theme::set_mode(ThemeMode::Dark, cx);
 
       let bounds = Bounds::centered(None, gpui::Size::new(px(860.0), px(620.0)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            ..Default::default()
-          },
-          |_window, cx| cx.new(|_| MotionExample::new()),
-        )
-        .expect("open motion example window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              titlebar: Some(TitleBar::title_bar_options()),
+              ..Default::default()
+            },
+            |_window, cx| cx.new(|_| MotionExample::new()),
+          )
+          .await
+          .expect("open motion example window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Motion Example");
-        })
-        .expect("update motion example window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Motion Example");
+          })
+          .expect("update motion example window failed");
+      })
+      .detach();
     });
 }
 

@@ -270,26 +270,30 @@ fn main() {
       cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1000.), px(640.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            #[cfg(target_os = "linux")]
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-          },
-          TerminalDemo::view,
-        )
-        .expect("open terminal example window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              titlebar: Some(TitleBar::title_bar_options()),
+              #[cfg(target_os = "linux")]
+              window_background: gpui::WindowBackgroundAppearance::Transparent,
+              #[cfg(target_os = "linux")]
+              window_decorations: Some(gpui::WindowDecorations::Client),
+              ..Default::default()
+            },
+            TerminalDemo::view,
+          )
+          .await
+          .expect("open terminal example window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Terminal Example");
-        })
-        .expect("update terminal example window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Terminal Example");
+          })
+          .expect("update terminal example window failed");
+      })
+      .detach();
     });
 }

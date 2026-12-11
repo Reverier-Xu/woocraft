@@ -217,26 +217,30 @@ fn main() {
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(640.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            #[cfg(target_os = "linux")]
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-          },
-          |_window, cx| DialogWindow::view(cx),
-        )
-        .expect("open dialog demo window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              titlebar: Some(TitleBar::title_bar_options()),
+              #[cfg(target_os = "linux")]
+              window_background: gpui::WindowBackgroundAppearance::Transparent,
+              #[cfg(target_os = "linux")]
+              window_decorations: Some(gpui::WindowDecorations::Client),
+              ..Default::default()
+            },
+            |_window, cx| DialogWindow::view(cx),
+          )
+          .await
+          .expect("open dialog demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Dialog Example");
-        })
-        .expect("update dialog demo window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Dialog Example");
+          })
+          .expect("update dialog demo window failed");
+      })
+      .detach();
     });
 }

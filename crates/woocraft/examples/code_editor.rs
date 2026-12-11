@@ -888,26 +888,30 @@ fn main() {
       cx.set_menus(app_menus(true));
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1400.), px(900.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            #[cfg(target_os = "linux")]
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-          },
-          CodeEditorApp::view,
-        )
-        .expect("open code editor window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              titlebar: Some(TitleBar::title_bar_options()),
+              #[cfg(target_os = "linux")]
+              window_background: gpui::WindowBackgroundAppearance::Transparent,
+              #[cfg(target_os = "linux")]
+              window_decorations: Some(gpui::WindowDecorations::Client),
+              ..Default::default()
+            },
+            CodeEditorApp::view,
+          )
+          .await
+          .expect("open code editor window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Code Editor");
-        })
-        .expect("update code editor window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Code Editor");
+          })
+          .expect("update code editor window failed");
+      })
+      .detach();
     });
 }

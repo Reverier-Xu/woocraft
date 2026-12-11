@@ -187,21 +187,25 @@ fn main() {
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1060.), px(840.)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-          },
-          |_window, cx| ChartWindow::view(cx),
-        )
-        .expect("open bar+candlestick chart demo window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              ..Default::default()
+            },
+            |_window, cx| ChartWindow::view(cx),
+          )
+          .await
+          .expect("open bar+candlestick chart demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Chart Example · Bar + Candlestick");
-        })
-        .expect("update bar+candlestick chart demo window failed");
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Chart Example · Bar + Candlestick");
+          })
+          .expect("update bar+candlestick chart demo window failed");
+      })
+      .detach();
     });
 }

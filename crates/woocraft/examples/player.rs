@@ -2567,17 +2567,21 @@ fn main() {
 
       let bounds = Bounds::centered(None, gpui::Size::new(px(960.0), px(640.0)), cx);
       let launch = launch.clone();
-      cx.open_window(
-        WindowOptions {
-          window_bounds: Some(WindowBounds::Windowed(bounds)),
-          ..TitleBar::window_options()
-        },
-        move |_window, cx| {
-          let launch = launch.clone();
-          cx.new(|cx| PlayerApp::new(launch, cx))
-        },
-      )
-      .expect("open player example window failed");
+      cx.spawn(async move |cx| {
+        cx.open_window(
+          WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..TitleBar::window_options()
+          },
+          move |_window, cx| {
+            let launch = launch.clone();
+            cx.new(|cx| PlayerApp::new(launch, cx))
+          },
+        )
+        .await
+        .expect("open player example window failed");
+      })
+      .detach();
     });
 }
 

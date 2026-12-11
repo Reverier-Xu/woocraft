@@ -303,18 +303,22 @@ fn main() {
       cx.activate(true);
 
       let bounds = gpui::Bounds::centered(None, gpui::Size::new(px(1180.), px(760.)), cx);
-      cx.open_window(
-        WindowOptions {
-          window_bounds: Some(WindowBounds::Windowed(bounds)),
-          titlebar: Some(TitleBar::title_bar_options()),
-          #[cfg(target_os = "linux")]
-          window_background: gpui::WindowBackgroundAppearance::Transparent,
-          #[cfg(target_os = "linux")]
-          window_decorations: Some(gpui::WindowDecorations::Client),
-          ..Default::default()
-        },
-        TerminalDockDemo::view,
-      )
-      .expect("open terminal dock example window failed");
+      cx.spawn(async move |cx| {
+        cx.open_window(
+          WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitleBar::title_bar_options()),
+            #[cfg(target_os = "linux")]
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            ..Default::default()
+          },
+          TerminalDockDemo::view,
+        )
+        .await
+        .expect("open terminal dock example window failed");
+      })
+      .detach();
     });
 }

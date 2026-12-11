@@ -229,21 +229,25 @@ fn main() {
       Theme::set_mode(ThemeMode::Dark, cx);
 
       let bounds = Bounds::centered(None, gpui::Size::new(gpui::px(720.0), gpui::px(520.0)), cx);
-      let window = cx
-        .open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..TitleBar::window_options()
-          },
-          |_window, cx| cx.new(SliderDemo::new),
-        )
-        .expect("open slider example window failed");
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(
+            WindowOptions {
+              window_bounds: Some(WindowBounds::Windowed(bounds)),
+              ..TitleBar::window_options()
+            },
+            |_window, cx| cx.new(SliderDemo::new),
+          )
+          .await
+          .expect("open slider example window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Slider Example");
-        })
-        .ok();
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Slider Example");
+          })
+          .ok();
+      })
+      .detach();
     });
 }
