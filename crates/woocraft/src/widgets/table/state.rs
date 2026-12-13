@@ -1887,7 +1887,7 @@ where
   ) -> Option<impl IntoElement> {
     Some(
       div()
-        .occlude()
+        .block_mouse_except_scroll()
         .absolute()
         .top(self.options.size.table_row_height())
         .right_0()
@@ -1901,7 +1901,7 @@ where
     &mut self, _: &mut Window, _: &mut Context<Self>,
   ) -> impl IntoElement {
     div()
-      .occlude()
+      .block_mouse_except_scroll()
       .absolute()
       .left(self.fixed_head_cols_bounds.size.width)
       .right_0()

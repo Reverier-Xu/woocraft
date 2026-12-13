@@ -10,8 +10,8 @@ use gpui::{
   App, Axis, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Edges, Element,
   ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IsZero, LayoutId,
   ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Position,
-  Rems, ScrollEvent, ScrollHandle, Size, Style, UniformListScrollHandle, Window, fill, point, px,
-  relative, rems, size,
+  Rems, ScrollHandle, Size, Style, UniformListScrollHandle, Window, fill, point, px, relative,
+  rems, size,
 };
 
 use crate::{ActiveTheme, ScrollbarShow};
@@ -283,6 +283,12 @@ impl ScrollbarAxis {
 /// [`on_scroll`](gpui::InteractiveElement::on_scroll) to that region and move
 /// the handle yourself; see `TableState::on_body_scroll` for an example that
 /// takes only the axis it owns.
+///
+/// The bar drags the handle, but it does not own wheel input. Wheel events
+/// belong to the scrolling viewport; a bar in a separate lane must leave the
+/// viewport underneath reachable (for example with
+/// [`block_mouse_except_scroll`](gpui::InteractiveElement::block_mouse_except_scroll)),
+/// so the wheel reaches the region that actually scrolls.
 pub struct Scrollbar {
   pub(crate) id: ElementId,
   axis: ScrollbarAxis,
@@ -707,11 +713,16 @@ impl Element for Scrollbar {
     /// A tiny `Copy` snapshot avoids deep-copying the full `AxisPrepaintState`
     /// into every closure; the shared `Rc<[AxisEventData]>` is cloned per
     /// closure by reference count only.
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     struct AxisEventData {
       axis: Axis,
       bounds: Bounds<Pixels>,
       thumb_bounds: Bounds<Pixels>,
+      /// The bar's own narrow hitbox. Press and hover handling must go
+      /// through this rather than `bounds.contains`: the bar is an absolute
+      /// overlay, so a covered bar must not keep claiming events for the
+      /// region underneath it.
+      bar_hitbox: gpui::Hitbox,
       scroll_size: Pixels,
       container_size: Pixels,
       thumb_size: Pixels,
@@ -731,6 +742,7 @@ impl Element for Scrollbar {
         axis: state.axis,
         bounds: state.bounds,
         thumb_bounds: state.thumb_bounds,
+        bar_hitbox: state.bar_hitbox.clone(),
         scroll_size: state.scroll_size,
         container_size: state.container_size,
         thumb_size: state.thumb_size,
@@ -773,63 +785,19 @@ impl Element for Scrollbar {
           });
         }
 
-        let line_height = window.line_height();
-
-        window.on_mouse_event({
-          let scrollbar_state = scrollbar_state.clone();
-          let scroll_handle = self.scroll_handle.clone();
-          let axis_data = axis_data.clone();
-
-          move |event: &ScrollEvent, phase, _, cx| {
-            if !(phase.capture() && hitbox_bounds.contains(&event.position)) {
-              return;
-            }
-
-            let mut delta = event.delta.pixel_delta(line_height);
-            if !delta.x.is_zero() && !delta.y.is_zero() {
-              if delta.x.abs() > delta.y.abs() {
-                delta.y = px(0.);
-              } else {
-                delta.x = px(0.);
-              }
-            }
-
-            for data in axis_data.iter() {
-              let safe_range = (-data.scroll_size + data.container_size).min(px(0.))..px(0.);
-              let mut offset = scroll_handle.offset();
-              if data.vertical() {
-                offset.y = (offset.y + delta.y).clamp(safe_range.start, safe_range.end);
-              } else {
-                offset.x = (offset.x + delta.x).clamp(safe_range.start, safe_range.end);
-              }
-
-              if offset != scroll_handle.offset() {
-                scroll_handle.set_offset(offset);
-                scrollbar_state.set(
-                  scrollbar_state
-                    .get()
-                    .with_last_scroll(scroll_handle.offset(), Some(Instant::now())),
-                );
-                cx.notify(view_id);
-                cx.stop_propagation();
-              }
-            }
-          }
-        });
-
         if is_hover_to_show || is_visible {
           window.on_mouse_event({
             let scrollbar_state = scrollbar_state.clone();
             let scroll_handle = self.scroll_handle.clone();
             let axis_data = axis_data.clone();
 
-            move |event: &MouseDownEvent, phase, _, cx| {
+            move |event: &MouseDownEvent, phase, window, cx| {
               if !phase.bubble() {
                 return;
               }
 
               for data in axis_data.iter() {
-                if !data.bounds.contains(&event.position) {
+                if !data.bar_hitbox.is_hovered_at(event.position, window) {
                   continue;
                 }
 
@@ -879,7 +847,7 @@ impl Element for Scrollbar {
           let scroll_handle = self.scroll_handle.clone();
           let axis_data = axis_data.clone();
 
-          move |event: &MouseMoveEvent, phase, _, cx| {
+          move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
               return;
             }
@@ -887,7 +855,8 @@ impl Element for Scrollbar {
             let need_hover_to_update = is_hover_to_show || is_visible;
 
             for data in axis_data.iter() {
-              if data.bounds.contains(&event.position) && need_hover_to_update {
+              let over_bar = data.bar_hitbox.is_hovered_at(event.position, window);
+              if over_bar && need_hover_to_update {
                 scrollbar_state.set(scrollbar_state.get().with_hovered(Some(data.axis)));
                 if scrollbar_state.get().hovered_axis != Some(data.axis) {
                   notify = true;
@@ -899,7 +868,7 @@ impl Element for Scrollbar {
                 notify = true;
               }
 
-              if data.thumb_bounds.contains(&event.position) {
+              if over_bar && data.thumb_bounds.contains(&event.position) {
                 if scrollbar_state.get().hovered_on_thumb != Some(data.axis) {
                   scrollbar_state.set(scrollbar_state.get().with_hovered_on_thumb(Some(data.axis)));
                   notify = true;
@@ -971,5 +940,272 @@ impl Element for Scrollbar {
         });
       },
     );
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui::{
+    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    PlatformInput, Render, ScrollDelta, ScrollEvent, ScrollHandle, Styled as _, TestAppContext,
+    TouchPhase, Window, div, point, px, size,
+  };
+
+  use crate::Scroll;
+
+  const WIDTH: f32 = 200.;
+  const HEIGHT: f32 = 100.;
+  const CONTENT: f32 = 400.;
+  const WHEEL: f32 = -20.;
+
+  fn wheel_at(
+    cx: &mut TestAppContext, window: gpui::WindowHandle<impl Render>,
+    position: gpui::Point<gpui::Pixels>,
+  ) {
+    cx.update_window(window.into(), |_, window, cx| {
+      window.dispatch_event(
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+          position,
+          pressed_button: None,
+          modifiers: Default::default(),
+        }),
+        cx,
+      );
+      window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+          position,
+          delta: ScrollDelta::Pixels(point(px(0.), px(WHEEL))),
+          modifiers: Default::default(),
+          touch_phase: TouchPhase::Moved,
+          ..Default::default()
+        }),
+        cx,
+      );
+      window.draw(cx).clear(cx);
+    })
+    .unwrap();
+  }
+
+  fn scroll(cx: &mut TestAppContext, window: gpui::WindowHandle<impl Render>) {
+    wheel_at(cx, window, point(px(WIDTH / 2.), px(HEIGHT / 2.)));
+  }
+
+  struct Single {
+    handle: ScrollHandle,
+  }
+
+  impl Render for Single {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().size_full().child(
+        Scroll::vertical()
+          .id("single-scroll")
+          .scroll_handle(&self.handle)
+          .size_full()
+          .child(
+            div()
+              .flex_shrink_0()
+              .w_full()
+              .h(px(CONTENT))
+              .bg(gpui::rgb(0x111111)),
+          ),
+      )
+    }
+  }
+
+  #[test]
+  fn a_wheel_over_the_viewport_scrolls_once() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init);
+    let handle = ScrollHandle::new();
+    let owned = handle.clone();
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Single {
+      handle: owned,
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    scroll(&mut cx, window);
+    assert_eq!(handle.offset().y, px(WHEEL));
+  }
+
+  #[test]
+  fn a_press_on_the_bar_still_jumps_the_track() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init);
+    let handle = ScrollHandle::new();
+    let owned = handle.clone();
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Single {
+      handle: owned,
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+      window.draw(cx).clear(cx);
+      window.dispatch_event(
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+          position: point(px(WIDTH - 0.5), px(HEIGHT / 2.)),
+          pressed_button: None,
+          modifiers: Default::default(),
+        }),
+        cx,
+      );
+      window.draw(cx).clear(cx);
+      window.dispatch_event(
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+          button: gpui::MouseButton::Left,
+          position: point(px(WIDTH - 0.5), px(HEIGHT / 2.)),
+          modifiers: Default::default(),
+          click_count: 1,
+          ..Default::default()
+        }),
+        cx,
+      );
+      window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    assert!(
+      handle.offset().y < px(0.),
+      "the visible bar accepted the press"
+    );
+  }
+
+  #[test]
+  fn a_wheel_over_the_bar_reaches_the_viewport() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init);
+    let handle = ScrollHandle::new();
+    let owned = handle.clone();
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Single {
+      handle: owned,
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    wheel_at(&mut cx, window, point(px(WIDTH - 0.5), px(HEIGHT / 2.)));
+    assert_eq!(handle.offset().y, px(WHEEL));
+  }
+
+  struct Covered {
+    page: ScrollHandle,
+    drawer: ScrollHandle,
+  }
+
+  impl Render for Covered {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      let page = div().absolute().top_0().left_0().size_full().child(
+        Scroll::vertical()
+          .id("covered-page")
+          .scroll_handle(&self.page)
+          .size_full()
+          .child(
+            div()
+              .flex_shrink_0()
+              .w_full()
+              .h(px(CONTENT))
+              .bg(gpui::rgb(0x111111)),
+          ),
+      );
+      let drawer = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .bg(gpui::rgb(0x222222))
+        .occlude()
+        .child(
+          Scroll::vertical()
+            .id("covered-drawer")
+            .scroll_handle(&self.drawer)
+            .size_full()
+            .child(
+              div()
+                .flex_shrink_0()
+                .w_full()
+                .h(px(CONTENT))
+                .bg(gpui::rgb(0x333333)),
+            ),
+        );
+      div().relative().size_full().child(page).child(drawer)
+    }
+  }
+
+  #[test]
+  fn a_covered_scroll_does_not_claim_the_wheel() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init);
+    let page = ScrollHandle::new();
+    let drawer = ScrollHandle::new();
+    let owned = (page.clone(), drawer.clone());
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Covered {
+      page: owned.0,
+      drawer: owned.1,
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    scroll(&mut cx, window);
+    assert_eq!(page.offset().y, px(0.), "the page stayed put");
+    assert_eq!(drawer.offset().y, px(WHEEL), "the drawer scrolled");
+  }
+
+  struct CoveredBar {
+    page: ScrollHandle,
+  }
+
+  impl Render for CoveredBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      let page = div().absolute().top_0().left_0().size_full().child(
+        Scroll::vertical()
+          .id("covered-bar-page")
+          .scroll_handle(&self.page)
+          .size_full()
+          .child(
+            div()
+              .flex_shrink_0()
+              .w_full()
+              .h(px(CONTENT))
+              .bg(gpui::rgb(0x111111)),
+          ),
+      );
+      let drawer = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .bg(gpui::rgb(0x222222))
+        .occlude();
+      div().relative().size_full().child(page).child(drawer)
+    }
+  }
+
+  #[test]
+  fn a_covered_scrollbar_does_not_take_a_press() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init);
+    let page = ScrollHandle::new();
+    let owned = page.clone();
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| CoveredBar {
+      page: owned,
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+      window.draw(cx).clear(cx);
+      window.dispatch_event(
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+          position: point(px(WIDTH - 0.5), px(HEIGHT / 2.)),
+          pressed_button: None,
+          modifiers: Default::default(),
+        }),
+        cx,
+      );
+      window.draw(cx).clear(cx);
+      window.dispatch_event(
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+          button: gpui::MouseButton::Left,
+          position: point(px(WIDTH - 0.5), px(HEIGHT / 2.)),
+          modifiers: Default::default(),
+          click_count: 1,
+          ..Default::default()
+        }),
+        cx,
+      );
+      window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    assert_eq!(page.offset().y, px(0.), "the covered bar ignored the press");
   }
 }
