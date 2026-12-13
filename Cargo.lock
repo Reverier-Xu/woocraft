@@ -8326,14 +8326,14 @@ dependencies = [
 
 [[package]]
 name = "woocraft-colors"
-version = "0.10.0"
+version = "0.10.4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "woocraft-terminal"
-version = "0.10.0"
+version = "0.10.4"
 dependencies = [
  "anyhow",
  "async-channel",
