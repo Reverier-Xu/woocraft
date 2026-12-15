@@ -8,14 +8,10 @@ use super::Tray;
 
 /// Errors that can occur when working with the system tray.
 #[derive(Error, Debug)]
-pub enum Error {
+pub enum TrayError {
   /// The tray was not found (not set up yet).
   #[error("Tray not found")]
   NotFound,
-
-  /// The tray runtime has already been initialized.
-  #[error("Tray runtime already initialized")]
-  AlreadyInitialized,
 
   /// The current platform does not support tray integration.
   #[error("Current platform is not supported yet")]
@@ -27,7 +23,7 @@ pub enum Error {
 
   /// Backend-specific error.
   #[error(transparent)]
-  Backend(#[from] BackendError),
+  Backend(#[from] TrayBackendError),
 
   /// The provided icon data is invalid or unsupported.
   #[error("Invalid icon data")]
@@ -36,7 +32,7 @@ pub enum Error {
 
 /// Errors raised from platform backend implementations.
 #[derive(Error, Debug)]
-pub enum BackendError {
+pub enum TrayBackendError {
   /// Failed to send a command to the backend worker.
   #[error("Failed to send command to backend worker")]
   ChannelSend,
@@ -53,7 +49,7 @@ pub enum BackendError {
   },
 }
 
-impl BackendError {
+impl TrayBackendError {
   pub fn platform(operation: &'static str, message: impl Into<String>) -> Self {
     Self::Platform {
       operation,
@@ -63,7 +59,7 @@ impl BackendError {
 }
 
 /// A specialized Result type for tray operations.
-pub type Result<T> = std::result::Result<T, Error>;
+pub type TrayResult<T> = std::result::Result<T, TrayError>;
 
 /// Platform-specific tray backend.
 ///
@@ -71,11 +67,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// tray snapshots and an event channel.
 pub trait PlatformTray: Send + Sync {
   /// Applies the latest tray snapshot.
-  fn set_tray(&self, tray: &Tray) -> Result<()>;
+  fn set_tray(&self, tray: &Tray) -> TrayResult<()>;
 
   /// Removes the tray icon.
-  fn remove_tray(&self) -> Result<()>;
+  fn remove_tray(&self) -> TrayResult<()>;
 
   /// Requests graceful shutdown of the backend runtime.
-  fn shutdown(&self) -> Result<()>;
+  fn shutdown(&self) -> TrayResult<()>;
 }

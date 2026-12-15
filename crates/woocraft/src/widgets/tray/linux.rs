@@ -27,7 +27,7 @@ use tracing::{debug, error};
 
 use super::{
   Tray, TrayEvent as RuntimeTrayEvent, TrayMenuItem, TrayMouseButton,
-  platform::{BackendError, Error, PlatformTray, Result},
+  platform::{PlatformTray, TrayBackendError, TrayError, TrayResult},
 };
 
 enum BackendCommand {
@@ -43,23 +43,23 @@ pub(crate) struct LinuxBackend {
 impl PlatformTray for LinuxBackend {
   /// Fire-and-forget: the worker thread applies the snapshot in the
   /// background so the D-Bus setup never blocks the caller.
-  fn set_tray(&self, tray: &Tray) -> Result<()> {
+  fn set_tray(&self, tray: &Tray) -> TrayResult<()> {
     self
       .command_tx
       .send(BackendCommand::SetTray { tray: tray.clone() })
-      .map_err(|_| Error::Backend(BackendError::ChannelSend))
+      .map_err(|_| TrayError::Backend(TrayBackendError::ChannelSend))
   }
 
-  fn remove_tray(&self) -> Result<()> {
+  fn remove_tray(&self) -> TrayResult<()> {
     self
       .command_tx
       .send(BackendCommand::RemoveTray)
-      .map_err(|_| Error::Backend(BackendError::ChannelSend))
+      .map_err(|_| TrayError::Backend(TrayBackendError::ChannelSend))
   }
 
-  fn shutdown(&self) -> Result<()> {
+  fn shutdown(&self) -> TrayResult<()> {
     if self.command_tx.send(BackendCommand::Shutdown).is_err() {
-      return Err(Error::RuntimeClosed);
+      return Err(TrayError::RuntimeClosed);
     }
     Ok(())
   }
@@ -86,7 +86,7 @@ impl WorkerState {
     }
   }
 
-  fn apply_set_tray(&mut self, tray: Tray) -> Result<()> {
+  fn apply_set_tray(&mut self, tray: Tray) -> TrayResult<()> {
     self.current_tray = Some(tray.clone());
 
     if !tray.visible {
@@ -101,9 +101,9 @@ impl WorkerState {
     self.ensure_service()?;
 
     if had_service {
-      let service = self.service.as_ref().ok_or(Error::RuntimeClosed)?;
+      let service = self.service.as_ref().ok_or(TrayError::RuntimeClosed)?;
       service.notify_updated(menu_revision).map_err(|err| {
-        Error::Backend(BackendError::platform(
+        TrayError::Backend(TrayBackendError::platform(
           "DbusService::notify_updated",
           err.to_string(),
         ))
@@ -113,9 +113,9 @@ impl WorkerState {
     Ok(())
   }
 
-  fn apply_remove_tray(&mut self) -> Result<()> {
+  fn apply_remove_tray(&mut self) -> TrayResult<()> {
     if self.current_tray.is_none() {
-      return Err(Error::NotFound);
+      return Err(TrayError::NotFound);
     }
 
     self.current_tray = None;
@@ -136,7 +136,7 @@ impl WorkerState {
     }
   }
 
-  fn ensure_service(&mut self) -> Result<()> {
+  fn ensure_service(&mut self) -> TrayResult<()> {
     if self.service.is_some() {
       return Ok(());
     }
@@ -146,12 +146,17 @@ impl WorkerState {
       self.menu_state.clone(),
       self.tray_event_tx.clone(),
     )
-    .map_err(|err| Error::Backend(BackendError::platform("DbusService::new", err.to_string())))?;
+    .map_err(|err| {
+      TrayError::Backend(TrayBackendError::platform(
+        "DbusService::new",
+        err.to_string(),
+      ))
+    })?;
     self.service = Some(service);
     Ok(())
   }
 
-  fn update_item_state(&mut self, tray: &Tray) -> Result<()> {
+  fn update_item_state(&mut self, tray: &Tray) -> TrayResult<()> {
     let mut state = lock_mutex(&self.item_state)?;
 
     state.tooltip = tray
@@ -171,7 +176,7 @@ impl WorkerState {
           Some(state.tooltip.clone())
         }
       })
-      .unwrap_or_else(|| "wsrx".to_string());
+      .unwrap_or_else(|| "woocraft".to_string());
 
     state.icon = match tray.icon_bytes.as_ref() {
       Some(bytes) => Some(Icon::from_bytes(bytes)?.as_pixmaps().to_vec()),
@@ -188,7 +193,7 @@ impl WorkerState {
     Ok(())
   }
 
-  fn rebuild_menu(&mut self, tray: &Tray) -> Result<u32> {
+  fn rebuild_menu(&mut self, tray: &Tray) -> TrayResult<u32> {
     let mut menu_ids = HashMap::new();
     let revision;
     {
@@ -213,21 +218,21 @@ impl WorkerState {
   }
 }
 
-pub(crate) fn create() -> Result<(Box<dyn PlatformTray>, Receiver<RuntimeTrayEvent>)> {
+pub(crate) fn create() -> TrayResult<(Box<dyn PlatformTray>, Receiver<RuntimeTrayEvent>)> {
   let (command_tx, command_rx) = std::sync::mpsc::channel::<BackendCommand>();
   let (event_tx, event_rx) = crossbeam_channel::unbounded::<RuntimeTrayEvent>();
-  let (boot_tx, boot_rx) = std::sync::mpsc::channel::<Result<()>>();
+  let (boot_tx, boot_rx) = std::sync::mpsc::channel::<TrayResult<()>>();
 
   thread::Builder::new()
     .name("woocraft-tray-linux".to_string())
     .spawn(move || {
       backend_thread_main(command_rx, event_tx, boot_tx);
     })
-    .map_err(|err| Error::Backend(BackendError::platform("spawn", err.to_string())))?;
+    .map_err(|err| TrayError::Backend(TrayBackendError::platform("spawn", err.to_string())))?;
 
   boot_rx
     .recv()
-    .map_err(|_| Error::Backend(BackendError::ChannelReceive))??;
+    .map_err(|_| TrayError::Backend(TrayBackendError::ChannelReceive))??;
 
   Ok((Box::new(LinuxBackend { command_tx }), event_rx))
 }
@@ -235,7 +240,7 @@ pub(crate) fn create() -> Result<(Box<dyn PlatformTray>, Receiver<RuntimeTrayEve
 fn backend_thread_main(
   command_rx: std::sync::mpsc::Receiver<BackendCommand>,
   runtime_event_tx: crossbeam_channel::Sender<RuntimeTrayEvent>,
-  boot_tx: std::sync::mpsc::Sender<Result<()>>,
+  boot_tx: std::sync::mpsc::Sender<TrayResult<()>>,
 ) {
   let (tray_event_tx, tray_event_rx) = std::sync::mpsc::channel::<dbus::TrayEvent>();
   let mut state = WorkerState::new(tray_event_tx);
@@ -346,8 +351,8 @@ fn add_menu_item(
   }
 }
 
-fn lock_mutex<'a, T>(mutex: &'a Mutex<T>) -> Result<MutexGuard<'a, T>> {
-  mutex.lock().map_err(|_| Error::RuntimeClosed)
+fn lock_mutex<'a, T>(mutex: &'a Mutex<T>) -> TrayResult<MutexGuard<'a, T>> {
+  mutex.lock().map_err(|_| TrayError::RuntimeClosed)
 }
 
 /// Decodes tray icon bytes into a set of ARGB pixmaps at common tray sizes.
@@ -360,8 +365,8 @@ struct Icon {
 }
 
 impl Icon {
-  fn from_bytes(bytes: &[u8]) -> Result<Self> {
-    let img = image::load_from_memory(bytes).map_err(|_| Error::InvalidIcon)?;
+  fn from_bytes(bytes: &[u8]) -> TrayResult<Self> {
+    let img = image::load_from_memory(bytes).map_err(|_| TrayError::InvalidIcon)?;
 
     let mut pixmaps = Vec::with_capacity(ICON_SIZES.len());
     for size in ICON_SIZES {

@@ -27,7 +27,7 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(target_os = "macos")]
 mod macos;
 mod platform;
 mod runtime;
@@ -36,7 +36,7 @@ mod windows;
 
 use std::fmt;
 
-pub use platform::{BackendError, Error, Result};
+pub use platform::{TrayBackendError, TrayError, TrayResult};
 pub use runtime::TrayAppContext;
 
 /// Mouse button used in a tray click event.
@@ -45,13 +45,6 @@ pub enum TrayMouseButton {
   Left,
   Middle,
   Right,
-}
-
-/// A click on the tray icon.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TrayClickEvent {
-  pub button: TrayMouseButton,
-  pub position: (f32, f32),
 }
 
 /// A context-menu entry.
@@ -109,7 +102,7 @@ pub enum TrayEvent {
 }
 
 /// Configuration for a system tray icon.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Tray {
   pub tooltip: Option<gpui::SharedString>,
   pub title: Option<gpui::SharedString>,
@@ -155,6 +148,12 @@ impl Tray {
   }
 }
 
+impl Default for Tray {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
 impl fmt::Debug for Tray {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Tray")
@@ -172,7 +171,7 @@ pub fn tray_events(cx: &gpui::App) -> Option<crossbeam_channel::Receiver<TrayEve
   runtime::TrayRuntime::events(cx)
 }
 
-pub(crate) fn create_platform_tray() -> Result<(
+pub(crate) fn create_platform_tray() -> TrayResult<(
   Box<dyn platform::PlatformTray>,
   crossbeam_channel::Receiver<TrayEvent>,
 )> {
@@ -184,8 +183,28 @@ pub(crate) fn create_platform_tray() -> Result<(
   {
     windows::create()
   }
-  #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+  #[cfg(target_os = "macos")]
   {
     macos::create()
+  }
+  #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+  {
+    Err(TrayError::UnsupportedPlatform)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn tray_default_matches_new() {
+    let default = Tray::default();
+    let fresh = Tray::new();
+    assert!(default.visible);
+    assert_eq!(default.tooltip, fresh.tooltip);
+    assert_eq!(default.title, fresh.title);
+    assert_eq!(default.icon_bytes, fresh.icon_bytes);
+    assert_eq!(default.menu.len(), fresh.menu.len());
   }
 }

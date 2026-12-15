@@ -34,12 +34,12 @@ use windows::{
       WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
-        GetWindowLongPtrW, HICON, HMENU, HWND_MESSAGE, ICONINFO, MF_POPUP, MF_SEPARATOR, MF_STRING,
-        MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-        SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu,
-        TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
-        WNDCLASSW,
+        GetWindowLongPtrW, HICON, HMENU, HWND_MESSAGE, ICONINFO, MF_DISABLED, MF_GRAYED, MF_POPUP,
+        MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
+        RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN,
+        TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP,
+        WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
       },
     },
   },
@@ -48,7 +48,7 @@ use windows::{
 
 use super::{
   Tray, TrayEvent, TrayMenuItem, TrayMouseButton,
-  platform::{BackendError, Error, PlatformTray, Result},
+  platform::{PlatformTray, TrayBackendError, TrayError, TrayResult},
 };
 
 const WM_TRAYICON: u32 = WM_APP + 71;
@@ -63,7 +63,7 @@ enum BackendCommand {
   IconDecoded {
     revision: u64,
     icon_key: u64,
-    decoded: Result<DecodedIcon>,
+    decoded: TrayResult<DecodedIcon>,
   },
   Shutdown,
 }
@@ -125,32 +125,32 @@ pub(crate) struct WindowsBackend {
 impl PlatformTray for WindowsBackend {
   /// Fire-and-forget: the message-loop thread applies the snapshot in the
   /// background so the caller is never blocked.
-  fn set_tray(&self, tray: &Tray) -> Result<()> {
+  fn set_tray(&self, tray: &Tray) -> TrayResult<()> {
     self
       .command_tx
       .send(BackendCommand::SetTray { tray: tray.clone() })
-      .map_err(|_| Error::Backend(BackendError::ChannelSend))
+      .map_err(|_| TrayError::Backend(TrayBackendError::ChannelSend))
   }
 
-  fn remove_tray(&self) -> Result<()> {
+  fn remove_tray(&self) -> TrayResult<()> {
     self
       .command_tx
       .send(BackendCommand::RemoveTray)
-      .map_err(|_| Error::Backend(BackendError::ChannelSend))
+      .map_err(|_| TrayError::Backend(TrayBackendError::ChannelSend))
   }
 
-  fn shutdown(&self) -> Result<()> {
+  fn shutdown(&self) -> TrayResult<()> {
     if self.command_tx.send(BackendCommand::Shutdown).is_err() {
-      return Err(Error::RuntimeClosed);
+      return Err(TrayError::RuntimeClosed);
     }
     Ok(())
   }
 }
 
-pub(crate) fn create() -> Result<(Box<dyn PlatformTray>, Receiver<TrayEvent>)> {
+pub(crate) fn create() -> TrayResult<(Box<dyn PlatformTray>, Receiver<TrayEvent>)> {
   let (command_tx, command_rx) = std::sync::mpsc::channel::<BackendCommand>();
   let (event_tx, event_rx) = crossbeam_channel::unbounded::<TrayEvent>();
-  let (boot_tx, boot_rx) = std::sync::mpsc::channel::<Result<()>>();
+  let (boot_tx, boot_rx) = std::sync::mpsc::channel::<TrayResult<()>>();
 
   let thread_command_tx = command_tx.clone();
   thread::Builder::new()
@@ -158,11 +158,11 @@ pub(crate) fn create() -> Result<(Box<dyn PlatformTray>, Receiver<TrayEvent>)> {
     .spawn(move || {
       backend_thread_main(command_rx, thread_command_tx, event_tx, boot_tx);
     })
-    .map_err(|err| Error::Backend(BackendError::platform("spawn", err.to_string())))?;
+    .map_err(|err| TrayError::Backend(TrayBackendError::platform("spawn", err.to_string())))?;
 
   boot_rx
     .recv()
-    .map_err(|_| Error::Backend(BackendError::ChannelReceive))??;
+    .map_err(|_| TrayError::Backend(TrayBackendError::ChannelReceive))??;
 
   Ok((Box::new(WindowsBackend { command_tx }), event_rx))
 }
@@ -170,7 +170,7 @@ pub(crate) fn create() -> Result<(Box<dyn PlatformTray>, Receiver<TrayEvent>)> {
 fn backend_thread_main(
   command_rx: std::sync::mpsc::Receiver<BackendCommand>,
   command_tx: std::sync::mpsc::Sender<BackendCommand>,
-  event_tx: crossbeam_channel::Sender<TrayEvent>, boot_tx: std::sync::mpsc::Sender<Result<()>>,
+  event_tx: crossbeam_channel::Sender<TrayEvent>, boot_tx: std::sync::mpsc::Sender<TrayResult<()>>,
 ) {
   let class_name = encode_wide(TRAY_CLASS_NAME);
   let wc = WNDCLASSW {
@@ -182,7 +182,7 @@ fn backend_thread_main(
   let atom = unsafe { RegisterClassW(&wc) };
   if atom == 0 {
     let _ = boot_tx.send(Err(
-      BackendError::platform("RegisterClassW", "returned atom=0").into(),
+      TrayBackendError::platform("RegisterClassW", "returned atom=0").into(),
     ));
     return;
   }
@@ -210,7 +210,7 @@ fn backend_thread_main(
     Err(err) => {
       debug!("CreateWindowExW failed: {err:?}");
       let _ = boot_tx.send(Err(
-        BackendError::platform("CreateWindowExW", format!("{err:?}")).into(),
+        TrayBackendError::platform("CreateWindowExW", format!("{err:?}")).into(),
       ));
       unsafe {
         let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), None);
@@ -340,7 +340,7 @@ fn schedule_icon_decode(state: &mut TrayWindowState, tray: Tray) {
   }
 }
 
-fn apply_tray_snapshot(hwnd: HWND, state: &mut TrayWindowState, tray: Tray) -> Result<()> {
+fn apply_tray_snapshot(hwnd: HWND, state: &mut TrayWindowState, tray: Tray) -> TrayResult<()> {
   state.current_tray = Some(tray.clone());
   state.clear_menu();
 
@@ -360,9 +360,9 @@ fn apply_tray_snapshot(hwnd: HWND, state: &mut TrayWindowState, tray: Tray) -> R
   Ok(())
 }
 
-fn add_or_update_icon(hwnd: HWND, state: &mut TrayWindowState, force_add: bool) -> Result<()> {
+fn add_or_update_icon(hwnd: HWND, state: &mut TrayWindowState, force_add: bool) -> TrayResult<()> {
   let Some(tray) = state.current_tray.as_ref() else {
-    return Err(Error::NotFound);
+    return Err(TrayError::NotFound);
   };
 
   let mut tip = [0u16; 128];
@@ -402,7 +402,7 @@ fn add_or_update_icon(hwnd: HWND, state: &mut TrayWindowState, force_add: bool) 
   let result = unsafe { Shell_NotifyIconW(op, &nid) };
   if result != TRUE {
     return Err(
-      BackendError::platform("Shell_NotifyIconW", format!("operation {op:?} failed")).into(),
+      TrayBackendError::platform("Shell_NotifyIconW", format!("operation {op:?} failed")).into(),
     );
   }
 
@@ -544,13 +544,18 @@ fn build_menu(
       TrayMenuItem::Separator => unsafe {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
       },
-      TrayMenuItem::Action { id, label, .. } => {
+      TrayMenuItem::Action { id, label, enabled } => {
         *next_id = next_id.saturating_add(1);
         let menu_id = *next_id;
         let wide = encode_wide(label.as_str());
-        let result =
-          unsafe { AppendMenuW(menu, MF_STRING, menu_id as usize, PCWSTR(wide.as_ptr())) };
-        if result.is_ok() {
+        // Disabled actions are rendered greyed-out and never emit a click;
+        // only enabled actions get a menu id mapping.
+        let mut flags = MF_STRING;
+        if !*enabled {
+          flags |= MF_GRAYED | MF_DISABLED;
+        }
+        let result = unsafe { AppendMenuW(menu, flags, menu_id as usize, PCWSTR(wide.as_ptr())) };
+        if result.is_ok() && *enabled {
           menu_ids.insert(menu_id, id.clone());
         }
       }
@@ -598,8 +603,8 @@ impl Drop for OwnedIcon {
   }
 }
 
-fn decode_icon(bytes: &[u8]) -> Result<DecodedIcon> {
-  let decoded = image::load_from_memory(bytes).map_err(|_| Error::InvalidIcon)?;
+fn decode_icon(bytes: &[u8]) -> TrayResult<DecodedIcon> {
+  let decoded = image::load_from_memory(bytes).map_err(|_| TrayError::InvalidIcon)?;
   let resized = decoded.resize_to_fill(32, 32, image::imageops::FilterType::Lanczos3);
   let rgba = resized.to_rgba8().into_raw();
   Ok(DecodedIcon {
@@ -609,7 +614,7 @@ fn decode_icon(bytes: &[u8]) -> Result<DecodedIcon> {
   })
 }
 
-fn create_hicon(decoded: &DecodedIcon) -> Result<OwnedIcon> {
+fn create_hicon(decoded: &DecodedIcon) -> TrayResult<OwnedIcon> {
   use windows::{
     Win32::Graphics::Gdi::{
       BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
@@ -621,7 +626,7 @@ fn create_hicon(decoded: &DecodedIcon) -> Result<OwnedIcon> {
   unsafe {
     let hdc = GetDC(None);
     if hdc.is_invalid() {
-      return Err(BackendError::platform("GetDC", "invalid device context").into());
+      return Err(TrayBackendError::platform("GetDC", "invalid device context").into());
     }
 
     let bmi = BITMAPINFO {
@@ -650,7 +655,7 @@ fn create_hicon(decoded: &DecodedIcon) -> Result<OwnedIcon> {
       None,
       0,
     )
-    .map_err(|err| BackendError::platform("CreateDIBSection", format!("{err:?}")))?;
+    .map_err(|err| TrayBackendError::platform("CreateDIBSection", format!("{err:?}")))?;
 
     let bgra: Vec<u8> = decoded
       .rgba
@@ -683,7 +688,9 @@ fn create_hicon(decoded: &DecodedIcon) -> Result<OwnedIcon> {
 
     if hmask.is_invalid() {
       let _ = DeleteObject(hbitmap.into());
-      return Err(BackendError::platform("CreateBitmap", "failed to create mask bitmap").into());
+      return Err(
+        TrayBackendError::platform("CreateBitmap", "failed to create mask bitmap").into(),
+      );
     }
 
     let icon_info = ICONINFO {
@@ -695,13 +702,13 @@ fn create_hicon(decoded: &DecodedIcon) -> Result<OwnedIcon> {
     };
 
     let hicon = CreateIconIndirect(&icon_info)
-      .map_err(|err| BackendError::platform("CreateIconIndirect", format!("{err:?}")))?;
+      .map_err(|err| TrayBackendError::platform("CreateIconIndirect", format!("{err:?}")))?;
 
     let _ = DeleteObject(hbitmap.into());
     let _ = DeleteObject(hmask.into());
 
     if hicon.is_invalid() {
-      return Err(Error::InvalidIcon);
+      return Err(TrayError::InvalidIcon);
     }
 
     Ok(OwnedIcon(hicon))

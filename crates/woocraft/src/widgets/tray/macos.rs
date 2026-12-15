@@ -23,8 +23,8 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSData, NSString};
 
 use super::{
-  Error, Result, Tray, TrayEvent, TrayMenuItem,
-  platform::{BackendError, PlatformTray},
+  Tray, TrayError, TrayEvent, TrayMenuItem, TrayResult,
+  platform::{PlatformTray, TrayBackendError},
 };
 
 /// Objective-C target shared by all menu items: reads the item's
@@ -81,7 +81,7 @@ pub(crate) struct MacTrayBackend {
   sender: Sender<TrayEvent>,
 }
 
-pub(crate) fn create() -> Result<(Box<dyn PlatformTray>, Receiver<TrayEvent>)> {
+pub(crate) fn create() -> TrayResult<(Box<dyn PlatformTray>, Receiver<TrayEvent>)> {
   let (sender, receiver) = crossbeam_channel::unbounded();
   Ok((
     Box::new(MacTrayBackend {
@@ -96,9 +96,9 @@ impl MacTrayBackend {
   /// Runs `f` on the main thread with access to the current tray state.
   fn with_main_thread<R>(
     &self, f: impl FnOnce(&mut Option<MacTrayState>, MainThreadMarker) -> R,
-  ) -> Result<R> {
+  ) -> TrayResult<R> {
     let mtm = MainThreadMarker::new().ok_or_else(|| {
-      Error::Backend(BackendError::platform(
+      TrayError::Backend(TrayBackendError::platform(
         "main thread",
         "AppKit requires the main thread",
       ))
@@ -177,7 +177,7 @@ fn build_menu(
 }
 
 impl PlatformTray for MacTrayBackend {
-  fn set_tray(&self, tray: &Tray) -> Result<()> {
+  fn set_tray(&self, tray: &Tray) -> TrayResult<()> {
     self.with_main_thread(|state, mtm| {
       if let Some(state) = state.as_mut() {
         // Update the existing status item in place.
@@ -202,14 +202,14 @@ impl PlatformTray for MacTrayBackend {
     })
   }
 
-  fn remove_tray(&self) -> Result<()> {
+  fn remove_tray(&self) -> TrayResult<()> {
     self.with_main_thread(|state, _mtm| {
       // Dropping the status item removes it from the system status bar.
       *state = None;
     })
   }
 
-  fn shutdown(&self) -> Result<()> {
+  fn shutdown(&self) -> TrayResult<()> {
     self.remove_tray()
   }
 }
