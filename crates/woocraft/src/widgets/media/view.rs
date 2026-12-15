@@ -230,11 +230,14 @@ impl Render for PlayerView {
     let transport = if let Some(build) = self.transport_slot.as_ref() {
       build(&snapshot, window, cx)
     } else {
-      // Thread the view's tier into the default bar every render, so a host
-      // resizing the view resizes the bar with it.
-      self
-        .transport
-        .update(cx, |transport, _| transport.set_size(size));
+      // Thread the view's tier into the default bar only when it changed, so a
+      // steady-state render does not notify the transport (and everything that
+      // observes it) every frame.
+      if self.transport.read(cx).size() != size {
+        self
+          .transport
+          .update(cx, |transport, _| transport.set_size(size));
+      }
       self.transport.clone().into_any_element()
     };
 

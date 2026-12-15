@@ -1611,7 +1611,13 @@ where
       // anchoring.
       .on_prepaint({
         let view = cx.entity().clone();
-        move |bounds, _, cx| view.update(cx, |r, _| r.col_groups[col_ix].bounds = bounds)
+        move |bounds, _, cx| {
+          view.update(cx, |r, _| {
+            if r.col_groups[col_ix].bounds != bounds {
+              r.col_groups[col_ix].bounds = bounds;
+            }
+          })
+        }
       })
   }
 
@@ -1666,7 +1672,11 @@ where
                 .bg(cx.theme().border),
             )
             .on_prepaint(move |bounds, _, cx| {
-              view.update(cx, |r, _| r.fixed_head_cols_bounds = bounds)
+              view.update(cx, |r, _| {
+                if r.fixed_head_cols_bounds != bounds {
+                  r.fixed_head_cols_bounds = bounds;
+                }
+              })
             }),
         )
       })
@@ -1795,8 +1805,13 @@ where
             .h_full()
             .overflow_hidden()
             .relative()
-            .child(
-              crate::h_virtual_list(view, row_ix, col_sizes, {
+            .child(crate::virtual_list_with_handle(
+              view,
+              row_ix,
+              Axis::Horizontal,
+              col_sizes,
+              &self.horizontal_scroll_handle,
+              {
                 move |table, visible_range: Range<usize>, window, cx| {
                   table.update_visible_range_if_need(
                     visible_range.clone(),
@@ -1814,9 +1829,8 @@ where
 
                   items
                 }
-              })
-              .with_scroll_handle(&self.horizontal_scroll_handle),
-            )
+              },
+            ))
             .child(self.delegate.render_last_empty_col(window, cx)),
         )
         // Row selected style. A cell selection suppresses the row highlight.
@@ -2175,7 +2189,13 @@ where
       })
       .on_prepaint({
         let state = cx.entity();
-        move |bounds, _, cx| state.update(cx, |state, _| state.bounds = bounds)
+        move |bounds, _, cx| {
+          state.update(cx, |state, _| {
+            if state.bounds != bounds {
+              state.bounds = bounds;
+            }
+          })
+        }
       })
       .when(!window.is_inspector_picking(cx), |this| {
         this.child(

@@ -236,10 +236,19 @@ impl_styled!(Editor);
 
 impl RenderOnce for Editor {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    self.state.update(cx, |state, _| {
-      state.disabled = self.disabled;
-      state.size = self.size;
-    });
+    // Write the runtime-updatable fields only when they changed: calling
+    // `update` (which notifies the entity) every frame invalidates the
+    // retained-render dependency and forces a repaint for no visible change.
+    let needs_update = {
+      let state = self.state.read(cx);
+      state.disabled != self.disabled || state.size != self.size
+    };
+    if needs_update {
+      self.state.update(cx, |state, _| {
+        state.disabled = self.disabled;
+        state.size = self.size;
+      });
+    }
 
     let state = self.state.read(cx);
     let focused = state.focus_handle.is_focused(window) && !state.disabled;

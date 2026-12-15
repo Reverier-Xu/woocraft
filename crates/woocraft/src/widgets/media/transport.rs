@@ -501,6 +501,12 @@ impl PlayerTransport {
     self.size = size;
   }
 
+  /// The current size tier, so a caller can avoid a notifying `set_size` when
+  /// the tier is unchanged.
+  pub(crate) fn size(&self) -> Size {
+    self.size
+  }
+
   /// The action a control runs: the host override when there is one, else the
   /// built-in behavior.
   fn handler(
