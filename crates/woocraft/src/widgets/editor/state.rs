@@ -16,7 +16,12 @@
 //!
 //! Based on the `Input` example from the `gpui` crate:
 //! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
-use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
+use std::{
+  cell::{Cell, RefCell},
+  ops::Range,
+  rc::Rc,
+  sync::Arc,
+};
 
 use anyhow::Result;
 use gpui::{
@@ -475,6 +480,9 @@ pub struct InputState {
   /// Monotonic revision of `text`, bumped on every mutation, so cache keys can
   /// detect text changes without cloning the whole Rope per frame.
   pub(super) text_revision: u64,
+  /// Cached masked copy of `text` (`*` for every non-newline character),
+  /// rebuilt lazily against `text_revision` (see [`Self::masked_text`]).
+  masked_text: RefCell<Option<(u64, Rope)>>,
   /// Monotonic revision of the LSP document colors, bumped when the data is
   /// replaced or cleared.
   pub(super) document_colors_revision: u64,
@@ -630,6 +638,7 @@ impl InputState {
       highlighter: None,
       highlighter_revision: 0,
       text_revision: 0,
+      masked_text: RefCell::new(None),
       document_colors_revision: 0,
       hover_locations_revision: 0,
       language: None,
@@ -1898,6 +1907,32 @@ impl InputState {
   pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
     self.masked = masked;
     cx.notify();
+  }
+
+  /// The masked rendering of `text`: every non-newline character becomes `*`,
+  /// newlines (`\n`/`\r`) are preserved.
+  ///
+  /// The result is cached against `text_revision` so a prepaint only re-masks
+  /// the buffer when the text actually changed, instead of walking every
+  /// character on every frame.
+  pub(super) fn masked_text(&self) -> Rope {
+    let cached = self.masked_text.borrow();
+    if let Some((revision, rope)) = cached.as_ref()
+      && *revision == self.text_revision
+    {
+      return rope.clone();
+    }
+    drop(cached);
+
+    let masked = Rope::from(
+      self
+        .text
+        .chars()
+        .map(|ch| if matches!(ch, '\n' | '\r') { ch } else { '*' })
+        .collect::<String>(),
+    );
+    *self.masked_text.borrow_mut() = Some((self.text_revision, masked.clone()));
+    masked
   }
 
   /// Set true to clear the input by pressing Escape key.
@@ -4547,6 +4582,41 @@ mod tests {
       state.update(cx, |state, cx| state.redo(&Redo, window, cx));
     });
     assert_eq!(text_of(&state, cx), "(1", "redo restored the masked text");
+  }
+
+  /// The masked buffer is rebuilt lazily and cached against `text_revision`, so
+  /// a prepaint does not re-mask the whole document on every frame.
+  #[gpui::test]
+  fn masked_text_is_cached_and_rebuilds_on_revision_change(cx: &mut TestAppContext) {
+    let (state, cx) = open_editor(cx, "ab\ncd");
+    cx.update(|_, cx| {
+      state.update(cx, |state, cx| state.set_masked(true, cx));
+    });
+
+    let masked = cx.update(|_, cx| state.read(cx).masked_text());
+    assert_eq!(masked.to_string(), "**\n**");
+
+    // The cache field holds the result keyed on the current text revision.
+    let (cached_revision, cached_rope) = cx.update(|_, cx| {
+      let state = state.read(cx);
+      state
+        .masked_text
+        .borrow()
+        .clone()
+        .expect("masked cache populated")
+    });
+    let revision = cx.update(|_, cx| state.read(cx).text_revision);
+    assert_eq!(cached_revision, revision);
+    assert_eq!(cached_rope.to_string(), "**\n**");
+
+    // A text mutation bumps the revision; the next masked_text rebuilds.
+    cx.update(|window, cx| {
+      state.update(cx, |state, cx| {
+        state.set_value("zab\ncd", window, cx);
+      });
+    });
+    let rebuilt = cx.update(|_, cx| state.read(cx).masked_text());
+    assert_eq!(rebuilt.to_string(), "***\n**");
   }
 
   /// Undo walks back through edits made in separate grouping intervals.

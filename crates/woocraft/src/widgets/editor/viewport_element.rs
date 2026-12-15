@@ -17,9 +17,7 @@ use super::{
   text_wrapper::LineLayout,
   viewport,
 };
-use crate::{
-  ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, ThemeMode, ThemeTokens, paint_caret,
-};
+use crate::{ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, paint_caret};
 
 const OVERSCAN_ROWS: usize = 2;
 
@@ -89,6 +87,10 @@ struct ContentCacheKey {
   document_colors_revision: u64,
   search_matched_ranges_revision: u64,
   highlighter_revision: u64,
+  /// The theme revision the cached content was shaped/coloured against, so a
+  /// mode/token/syntax change invalidates the cached runs (line-number colours,
+  /// highlight colours, gutter tint).
+  theme_revision: u64,
 }
 
 /// The subset of the window text style that affects cached content (shaped
@@ -117,39 +119,6 @@ impl ContentTextStyleKey {
   }
 }
 
-/// Copyable identity of the theme inputs a [`HighlightTheme`] is built from,
-/// so the element can reuse the built theme until the tokens really change
-/// (`ThemeTokens` holds plain `f32` fields and has no `PartialEq`).
-#[derive(Clone, Copy)]
-struct HighlightThemeSource {
-  mode: ThemeMode,
-  tokens: ThemeTokens,
-}
-
-impl HighlightThemeSource {
-  fn new(theme: &crate::Theme) -> Self {
-    Self {
-      mode: theme.mode(),
-      tokens: *theme.tokens(),
-    }
-  }
-}
-
-impl PartialEq for HighlightThemeSource {
-  fn eq(&self, other: &Self) -> bool {
-    self.mode == other.mode
-      && self.tokens.primary == other.tokens.primary
-      && self.tokens.error == other.tokens.error
-      && self.tokens.warning == other.tokens.warning
-      && self.tokens.success == other.tokens.success
-      && self.tokens.info == other.tokens.info
-      && self.tokens.accent == other.tokens.accent
-      && self.tokens.chroma == other.tokens.chroma
-      && self.tokens.light_bg_tone == other.tokens.light_bg_tone
-      && self.tokens.dark_bg_tone == other.tokens.dark_bg_tone
-  }
-}
-
 /// Cached content, independent of bounds.
 #[derive(Clone)]
 struct Content {
@@ -167,10 +136,6 @@ struct Content {
 struct ContentCache {
   key: ContentCacheKey,
   content: Content,
-  /// Highlight theme built for `highlight_theme_source`; reused across
-  /// content rebuilds while the theme source is unchanged.
-  highlight_theme: HighlightTheme,
-  highlight_theme_source: HighlightThemeSource,
 }
 
 struct LayoutLinesParams<'a> {
@@ -819,16 +784,7 @@ impl Element for ViewportElement {
         cx.theme().muted_foreground,
       )
     } else if state.masked {
-      (
-        Rope::from(
-          state
-            .text
-            .chars()
-            .map(|ch| if matches!(ch, '\n' | '\r') { ch } else { '*' })
-            .collect::<String>(),
-        ),
-        cx.theme().foreground,
-      )
+      (state.masked_text(), cx.theme().foreground)
     } else {
       (state.text.clone(), cx.theme().foreground)
     };
@@ -884,8 +840,11 @@ impl Element for ViewportElement {
     // the caret's line", so one flag turns both off.
     let highlight_active_line = state.highlight_active_line;
     let text_style_key = ContentTextStyleKey::new(&text_style, text_size);
-    // Copyable theme identity for the highlight-theme cache below.
-    let highlight_theme_source = HighlightThemeSource::new(cx.theme());
+    // Theme revision and the derived highlight theme: the revision invalidates
+    // the cached content on any visible theme mutation, and the theme itself is
+    // an `Arc` clone from the global revision-keyed cache.
+    let theme_revision = cx.theme().revision();
+    let highlight_theme = HighlightTheme::from_theme(cx.theme());
     let content_key = ContentCacheKey {
       top_row: state.top_row,
       visible_range_offset: visible_start_offset..visible_end_offset,
@@ -903,6 +862,7 @@ impl Element for ViewportElement {
       document_colors_revision,
       search_matched_ranges_revision,
       highlighter_revision: state.highlighter_revision,
+      theme_revision,
     };
     let run = TextRun {
       len: display_text.len(),
@@ -1065,17 +1025,6 @@ impl Element for ViewportElement {
 
     let content = if let Some(id) = id {
       window.with_element_state(id, |cache: Option<ContentCache>, window| {
-        // Reuse the highlight theme while the theme source is unchanged, and
-        // rebuild it only when the active theme really changed.
-        let highlight_theme = match &cache {
-          Some(cache) if cache.highlight_theme_source == highlight_theme_source => {
-            cache.highlight_theme.clone()
-          }
-          _ => HighlightTheme::from_tokens_with_mode(
-            highlight_theme_source.tokens,
-            highlight_theme_source.mode,
-          ),
-        };
         if let Some(cache) = cache
           && cache.key == content_key
         {
@@ -1087,16 +1036,10 @@ impl Element for ViewportElement {
           ContentCache {
             key: content_key,
             content,
-            highlight_theme,
-            highlight_theme_source,
           },
         )
       })
     } else {
-      let highlight_theme = HighlightTheme::from_tokens_with_mode(
-        highlight_theme_source.tokens,
-        highlight_theme_source.mode,
-      );
       compute_content(window, &highlight_theme)
     };
 
