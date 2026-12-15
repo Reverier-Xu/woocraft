@@ -243,6 +243,11 @@ impl Tiles {
     if let Some(ix) = self.index_of(&panel.entity_id(cx)) {
       self.panels.remove(ix);
 
+      // Removing a panel shifts every later index and invalidates any history
+      // entry that references an order or the removed tile, so drop the whole
+      // branch rather than risk a stale insert on undo/redo.
+      self.history.clear();
+
       cx.emit(PanelEvent::LayoutChanged);
     }
   }
@@ -567,7 +572,9 @@ impl Tiles {
           }
           if let Some(old_order) = change.old_order {
             let item = self.panels.remove(index);
-            self.panels.insert(old_order, item);
+            // Clamp: a removal since the entry was recorded can make the
+            // stored index exceed the current panel count.
+            self.panels.insert(old_order.min(self.panels.len()), item);
             self.normalize_z_order();
           }
         }
@@ -595,7 +602,9 @@ impl Tiles {
           }
           if let Some(new_order) = change.new_order {
             let item = self.panels.remove(index);
-            self.panels.insert(new_order, item);
+            // Clamp: a removal since the entry was recorded can make the
+            // stored index exceed the current panel count.
+            self.panels.insert(new_order.min(self.panels.len()), item);
             self.normalize_z_order();
           }
         }
@@ -1069,5 +1078,157 @@ impl Render for Tiles {
           }),
       )
       .size_full()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use gpui::{
+    App, Bounds, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, Point, Render,
+    TestAppContext, Window, WindowHandle, px, size,
+  };
+
+  use super::*;
+
+  struct TestPanel {
+    focus_handle: FocusHandle,
+  }
+
+  impl EventEmitter<PanelEvent> for TestPanel {}
+
+  impl Focusable for TestPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+      self.focus_handle.clone()
+    }
+  }
+
+  impl Render for TestPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      Empty
+    }
+  }
+
+  impl Panel for TestPanel {
+    fn panel_name(&self) -> &'static str {
+      "test_panel"
+    }
+  }
+
+  /// A host that never draws the `Tiles` view (its render would require icon
+  /// assets); the tests only exercise the panel/history bookkeeping.
+  struct TestRoot;
+
+  impl Render for TestRoot {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      Empty
+    }
+  }
+
+  fn tile(panel: &Entity<TestPanel>) -> TileItem {
+    TileItem::new(
+      Arc::new(panel.clone()),
+      Bounds {
+        origin: Point::new(px(0.), px(0.)),
+        size: size(px(100.), px(100.)),
+      },
+    )
+  }
+
+  fn tiles_entity(cx: &mut TestAppContext) -> (WindowHandle<TestRoot>, Entity<Tiles>) {
+    let window = cx.open_window(size(px(480.), px(320.)), |_, _| TestRoot);
+    let tiles = window
+      .update(cx, |_, window, cx| cx.new(|cx| Tiles::new(window, cx)))
+      .unwrap();
+    (window, tiles)
+  }
+
+  /// Removing a panel invalidates the history: order entries reference panel
+  /// indices, so a removal must not leave stale entries behind for undo/redo.
+  #[gpui::test]
+  fn remove_panel_clears_history(cx: &mut TestAppContext) {
+    let panel_a = cx.new(|cx| TestPanel {
+      focus_handle: cx.focus_handle(),
+    });
+    let panel_b = cx.new(|cx| TestPanel {
+      focus_handle: cx.focus_handle(),
+    });
+
+    let (window, tiles) = tiles_entity(cx);
+    window
+      .update(cx, |_, window, cx| {
+        tiles.update(cx, |tiles, cx| {
+          tiles.panels.push(tile(&panel_a));
+          tiles.panels.push(tile(&panel_b));
+          tiles.history.push(TileChange {
+            tile_id: panel_a.entity_id(),
+            old_bounds: None,
+            new_bounds: None,
+            old_order: Some(0),
+            new_order: Some(1),
+            version: 0,
+          });
+          assert_eq!(tiles.history.undos().len(), 1);
+
+          tiles.remove(Arc::new(panel_a.clone()), window, cx);
+
+          assert_eq!(tiles.panels.len(), 1);
+          assert!(tiles.history.undos().is_empty());
+          assert!(tiles.history.redos().is_empty());
+        });
+      })
+      .unwrap();
+  }
+
+  /// Replaying an order entry whose index points past the end of `panels` must
+  /// clamp instead of panicking on `insert`.
+  #[gpui::test]
+  fn undo_redo_clamp_stale_order_index(cx: &mut TestAppContext) {
+    let panel_a = cx.new(|cx| TestPanel {
+      focus_handle: cx.focus_handle(),
+    });
+    let tile_id = panel_a.entity_id();
+
+    let (window, tiles) = tiles_entity(cx);
+    window
+      .update(cx, |_, window, cx| {
+        tiles.update(cx, |tiles, cx| {
+          tiles.panels.push(tile(&panel_a));
+
+          tiles.history.push(TileChange {
+            tile_id,
+            old_bounds: None,
+            new_bounds: None,
+            old_order: Some(10),
+            new_order: Some(10),
+            version: 0,
+          });
+          tiles.undo(window, cx);
+          assert_eq!(
+            tiles.panels.len(),
+            1,
+            "undo must not panic on a stale index"
+          );
+
+          // A redo-only entry pointing past the end clamps the same way.
+          tiles.history.push(TileChange {
+            tile_id,
+            old_bounds: None,
+            new_bounds: None,
+            old_order: None,
+            new_order: Some(10),
+            version: 0,
+          });
+          tiles.undo(window, cx);
+          tiles.redo(window, cx);
+          assert_eq!(
+            tiles.panels.len(),
+            1,
+            "redo must not panic on a stale index"
+          );
+        });
+      })
+      .unwrap();
   }
 }
