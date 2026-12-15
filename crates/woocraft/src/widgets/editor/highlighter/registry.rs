@@ -657,13 +657,22 @@ impl LanguageRegistry {
     self
       .languages
       .write()
-      .unwrap()
+      // A poisoned lock here means a prior write panicked mid-insert; the map
+      // is still usable, so recover the guard and keep the registry coherent.
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
       .insert(lang.to_string().into(), config.clone());
   }
 
   /// Returns a list of all registered language names.
   pub fn languages(&self) -> Vec<SharedString> {
-    self.languages.read().unwrap().keys().cloned().collect()
+    self
+      .languages
+      .read()
+      // Same rationale as `register`: the inner map is valid after a poison.
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+      .keys()
+      .cloned()
+      .collect()
   }
 
   /// Returns the language configuration for the given language name.
@@ -671,7 +680,11 @@ impl LanguageRegistry {
     // Try to get by name first, there may have a custom language registered
     // Then try to get built-in language to support short language names, e.g.
     // "js" for "javascript"
-    let languages = self.languages.read().unwrap();
+    let languages = self
+      .languages
+      .read()
+      // Same rationale as `register`: the inner map is valid after a poison.
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     languages
       .get(name)
       .or_else(|| languages.get(Language::from_name(name).name()))

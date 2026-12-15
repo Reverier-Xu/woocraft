@@ -131,7 +131,11 @@ impl StatusNotifierItem {
 
   #[zbus(property, name = "ToolTip")]
   fn tooltip(&self) -> Tooltip {
-    let state = self.state.lock().unwrap();
+    // Recover a poisoned lock: the item state is still valid after a panic.
+    let state = self
+      .state
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     (
       String::new(),
       Vec::new(),
@@ -366,7 +370,11 @@ impl DBusMenu {
   ) -> LayoutResult {
     debug!("DBusMenu::get_layout called: parent_id={parent_id}, recursion_depth={recursion_depth}");
 
-    let state = self.state.lock().unwrap();
+    // Recover a poisoned lock: the menu state is still valid after a panic.
+    let state = self
+      .state
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     let layout = state.build_layout(parent_id, recursion_depth, &property_names);
     debug!("DBusMenu::get_layout returning children={}", layout.2.len());
     (state.revision(), layout)
@@ -375,7 +383,11 @@ impl DBusMenu {
   fn get_group_properties(
     &self, ids: Vec<i32>, property_names: Vec<String>,
   ) -> Vec<(i32, HashMap<String, Variant<'static>>)> {
-    let state = self.state.lock().unwrap();
+    // Recover a poisoned lock: the menu state is still valid after a panic.
+    let state = self
+      .state
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     ids
       .into_iter()
       .filter_map(|id| {
@@ -388,7 +400,11 @@ impl DBusMenu {
   }
 
   fn get_property(&self, id: i32, name: String) -> Variant<'_> {
-    let state = self.state.lock().unwrap();
+    // Recover a poisoned lock: the menu state is still valid after a panic.
+    let state = self
+      .state
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     state
       .items
       .get(&id)
