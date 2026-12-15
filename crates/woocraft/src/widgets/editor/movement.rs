@@ -1,4 +1,5 @@
 use gpui::{Context, Window};
+use gpui_sum_tree::Bias;
 
 use crate::widgets::editor::{
   EditorUserAction, InputState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp,
@@ -79,7 +80,11 @@ impl InputState {
       .map(|(_, column)| column)
       .unwrap_or(point.column);
 
-    Some(line_start_offset + preferred_column.min(max_line_len))
+    // The preferred column is a byte offset measured on the source row; on the
+    // destination row it may land inside a multi-byte character, so snap it to
+    // a character boundary before it becomes a slice/copy offset.
+    let target = line_start_offset + preferred_column.min(max_line_len);
+    Some(self.text.clip_offset(target, Bias::Left))
   }
 
   /// Move the cursor vertically by one line (up or down) while preserving the
@@ -164,14 +169,13 @@ impl InputState {
       return;
     }
 
+    // With an active selection, Up only collapses it to the selection start;
+    // it must not also move a whole line further up.
     if !self.selected_range.is_empty() {
-      self.move_to(
-        self.previous_boundary(self.selected_range.start.saturating_sub(1)),
-        Some(MoveDirection::Up),
-        cx,
-      );
+      self.move_to(self.selected_range.start, Some(MoveDirection::Up), cx);
+      return;
     }
-    self.pause_blink_cursor(cx);
+
     self.move_vertical(-1, window, cx);
   }
 
@@ -180,15 +184,13 @@ impl InputState {
       return;
     }
 
+    // With an active selection, Down only collapses it to the selection end;
+    // it must not also move a whole line further down.
     if !self.selected_range.is_empty() {
-      self.move_to(
-        self.next_boundary(self.selected_range.end.saturating_sub(1)),
-        Some(MoveDirection::Down),
-        cx,
-      );
+      self.move_to(self.selected_range.end, Some(MoveDirection::Down), cx);
+      return;
     }
 
-    self.pause_blink_cursor(cx);
     self.move_vertical(1, window, cx);
   }
 
@@ -341,5 +343,67 @@ mod tests {
 
     cx.simulate_keystrokes("down");
     assert_eq!(cursor(&state, cx), 7, "row 2, column 2");
+  }
+
+  /// With a selection, Down collapses to the selection end without also moving
+  /// a whole line further down.
+  #[gpui::test]
+  fn down_collapses_selection_without_extra_move(cx: &mut TestAppContext) {
+    // "abc\ndef\nghi": select "c\nde" (2..6), cursor at the selection end.
+    let (state, cx) = open(cx, "abc\ndef\nghi", 2);
+    cx.simulate_keystrokes("shift-down");
+    assert_eq!(selection(&state, cx), "c\nde");
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+      cursor(&state, cx),
+      6,
+      "Down collapses to the selection end instead of moving another line"
+    );
+  }
+
+  /// With a selection, Up collapses to the selection start without also moving
+  /// a whole line further up (and without double-subtracting the offset).
+  #[gpui::test]
+  fn up_collapses_selection_without_extra_move(cx: &mut TestAppContext) {
+    let (state, cx) = open(cx, "abc\ndef\nghi", 2);
+    cx.simulate_keystrokes("shift-down");
+    assert_eq!(selection(&state, cx), "c\nde");
+
+    cx.simulate_keystrokes("up");
+    assert_eq!(
+      cursor(&state, cx),
+      2,
+      "Up collapses to the selection start instead of moving another line"
+    );
+  }
+
+  /// Moving down from an ASCII row into a multi-byte row must land on a
+  /// character boundary, not inside the UTF-8 sequence.
+  #[gpui::test]
+  fn move_down_clips_to_char_boundary(cx: &mut TestAppContext) {
+    // "abc\n你好": row 1 is "你好" (你 = bytes 4..7, 好 = bytes 7..10).
+    let (state, cx) = open(cx, "abc\n你好", 2);
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+      cursor(&state, cx),
+      4,
+      "lands at the start of 你, not inside its 3-byte sequence"
+    );
+  }
+
+  /// Moving up into a multi-byte row must land on a character boundary.
+  #[gpui::test]
+  fn move_up_clips_to_char_boundary(cx: &mut TestAppContext) {
+    // "你好\nabc": row 0 is "你好", cursor on row 1 between 'b' and 'c'.
+    let (state, cx) = open(cx, "你好\nabc", 9);
+
+    cx.simulate_keystrokes("up");
+    assert_eq!(
+      cursor(&state, cx),
+      0,
+      "lands at the start of 你, not inside its 3-byte sequence"
+    );
   }
 }
