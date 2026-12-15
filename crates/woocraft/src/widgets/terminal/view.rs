@@ -14,6 +14,7 @@ use woocraft_terminal::{
 };
 
 use super::{
+  CONTEXT,
   colors::TerminalPalette,
   element::{CellMetricsCache, GridLayoutCache, LinkColumnsCache, TerminalElement},
   input::to_esc_str,
@@ -24,9 +25,6 @@ use super::{
   },
 };
 use crate::ActiveTheme as _;
-
-/// The key context used for terminal keybindings.
-pub const CONTEXT: &str = "TerminalView";
 
 /// Interval between cursor blink toggles while blinking is active.
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -73,7 +71,7 @@ pub enum TerminalViewEvent {
 ///
 /// These configure how the view renders and interacts; process and emulator
 /// semantics live in `SpawnOptions`.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TerminalViewOptions {
   /// Overrides the rendered cursor shape. `None` follows the application
@@ -84,6 +82,16 @@ pub struct TerminalViewOptions {
   /// Whether registered providers' links are underlined at all times (the
   /// hover cursor and click behavior are always active). Default: true.
   pub link_annotation: bool,
+}
+
+impl Default for TerminalViewOptions {
+  fn default() -> Self {
+    Self {
+      cursor_shape: None,
+      cursor_blink_interval: None,
+      link_annotation: true,
+    }
+  }
 }
 
 impl TerminalViewOptions {
@@ -561,6 +569,12 @@ impl TerminalView {
   pub(crate) fn process_keystroke(
     &mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>,
   ) -> bool {
+    // A platform-modified chord (macOS Cmd, Linux/Windows Super) has no
+    // terminal meaning. Consume it without writing anything so an unbound
+    // chord never reaches the PTY as its unmodified key.
+    if keystroke.modifiers.platform {
+      return true;
+    }
     let Some(esc) = to_esc_str(keystroke, self.content.mode, false) else {
       return false;
     };

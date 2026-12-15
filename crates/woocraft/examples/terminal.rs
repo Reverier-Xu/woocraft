@@ -224,24 +224,12 @@ impl Render for TerminalDemo {
       )
       // Exit banner shown once the child process is gone.
       .when_some(exit_status, |this, status| {
-        let signal_suffix = {
-          #[cfg(unix)]
-          {
-            status
-              .signal
-              .map(|signal| format!(" (terminated by signal {signal})"))
-              .unwrap_or_default()
-          }
-          #[cfg(not(unix))]
-          {
-            let _ = &status;
-            String::new()
-          }
+        let status_label = match status {
+          ChildStatus::Exited(code) => format!("Shell exited with code {code}"),
+          ChildStatus::Signaled(signal) => format!("Shell terminated by signal {signal}"),
+          ChildStatus::Unavailable => "Shell exited (status unavailable)".to_string(),
         };
-        let message = format!(
-          "Shell exited with code {}{signal_suffix} — press Ctrl+Q to close.",
-          status.code()
-        );
+        let message = format!("{status_label} — press Ctrl+Q to close.");
         this.child(
           h_flex()
             .flex_none()

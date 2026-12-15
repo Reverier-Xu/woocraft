@@ -22,6 +22,12 @@ enum TerminalModifiers {
 
 impl TerminalModifiers {
   fn new(keystroke: &Keystroke) -> Self {
+    // The platform modifier (macOS Cmd, Linux/Windows Super) has no terminal
+    // equivalent. Treat it as an unhandled combination so a Cmd/Super chord
+    // never produces a terminal escape sequence.
+    if keystroke.modifiers.platform {
+      return Self::Other;
+    }
     match (
       keystroke.modifiers.alt,
       keystroke.modifiers.control,
@@ -48,6 +54,14 @@ impl TerminalModifiers {
 pub fn to_esc_str(
   keystroke: &Keystroke, mode: Modes, option_as_meta: bool,
 ) -> Option<Cow<'static, str>> {
+  // A platform-modified chord (macOS Cmd, Linux/Windows Super) never maps to
+  // a terminal escape sequence. Return `None` before the generated bindings
+  // so the caller can consume the keystroke without writing its unmodified
+  // key to the PTY.
+  if keystroke.modifiers.platform {
+    return None;
+  }
+
   let modifiers = TerminalModifiers::new(keystroke);
 
   // Manual bindings, including modifier-specific ones.
@@ -353,6 +367,29 @@ mod tests {
     // Non-ASCII keys are untouched.
     assert_eq!(esc("alt-键盘"), None);
     assert_eq!(esc_with("alt-键盘", true), None);
+  }
+
+  #[test]
+  fn platform_chords_are_never_terminal_input() {
+    // Cmd/Super/Win chords have no terminal meaning; they never map to an
+    // escape sequence, so unbound chords are consumed (see
+    // `process_keystroke`) instead of leaking to the PTY as unmodified text.
+    for key in ["c", "v", "a", "x", "up", "down", "enter", "tab", "space"] {
+      assert_eq!(esc(&format!("cmd-{key}")), None, "cmd-{key}");
+    }
+    assert_eq!(esc("super-c"), None);
+    assert_eq!(esc("win-c"), None);
+    // Platform combined with other modifiers is still unhandled.
+    assert_eq!(esc("cmd-shift-c"), None);
+    assert_eq!(esc("cmd-ctrl-c"), None);
+    assert_eq!(esc("cmd-alt-c"), None);
+  }
+
+  #[test]
+  fn ctrl_and_alt_chords_keep_their_escapes() {
+    assert_eq!(esc("ctrl-c").as_deref(), Some("\x03"));
+    assert_eq!(esc("ctrl-shift-up").as_deref(), Some("\x1b[1;6A"));
+    assert_eq!(esc("shift-up").as_deref(), Some("\x1b[1;2A"));
   }
 
   #[test]

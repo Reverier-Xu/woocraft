@@ -73,4 +73,16 @@ mod tests {
   fn context_is_stable() {
     assert_eq!(CONTEXT, "TerminalView");
   }
+
+  #[test]
+  fn view_options_default_link_annotation() {
+    // The doc promise: link annotation is enabled unless explicitly turned
+    // off via `without_link_annotation`.
+    assert!(TerminalViewOptions::default().link_annotation);
+    assert!(
+      !TerminalViewOptions::default()
+        .without_link_annotation()
+        .link_annotation
+    );
+  }
 }

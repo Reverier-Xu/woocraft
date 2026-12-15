@@ -20,7 +20,7 @@
 use std::{thread, time::Duration};
 
 use anyhow::{Result, bail};
-use woocraft_terminal::{TerminalEvent, TerminalSession};
+use woocraft_terminal::{ChildStatus, TerminalEvent, TerminalSession};
 
 /// Timeout for the waits below.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,8 +94,12 @@ fn main() -> Result<()> {
 
   // Leave the shell and collect its exit code.
   session.input_str("exit\r");
-  let code = woocraft_terminal::control::wait_for_exit_blocking(&events, &session, WAIT_TIMEOUT)?;
-  println!("shell exited with code {code}");
+  let status = woocraft_terminal::control::wait_for_exit_blocking(&events, &session, WAIT_TIMEOUT)?;
+  match status {
+    ChildStatus::Exited(code) => println!("shell exited with code {code}"),
+    ChildStatus::Signaled(signal) => println!("shell terminated by signal {signal}"),
+    ChildStatus::Unavailable => println!("shell exited (status unavailable)"),
+  }
 
   // `kill` is idempotent and safe to call even after a normal exit; it
   // releases the PTY and stops the session's background threads.
