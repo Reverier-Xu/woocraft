@@ -47,8 +47,10 @@ pub struct VideoFrame {
   pub width: u32,
   /// Frame height in pixels.
   pub height: u32,
-  /// `width * height * 4` bytes of RGBA.
-  pub rgba: Vec<u8>,
+  /// `width * height * 4` bytes of RGBA. Shared as an `Arc` so the render
+  /// thread hands the buffer off and the UI thread takes it back without
+  /// either side copying a full frame per frame.
+  pub rgba: Arc<Vec<u8>>,
 }
 
 impl std::fmt::Debug for VideoFrame {
@@ -96,7 +98,9 @@ impl VideoOutput {
           // window-less way to learn the thread died, so the stage would
           // stay on its placeholder forever with no report. Report once
           // through the same channel every other player error flows through.
-          let _ = events.send_blocking(PlayerEvent::Error(format!(
+          // Best-effort: the channel is bounded and the UI may already be
+          // gone, so this must not block the render thread at teardown.
+          let _ = events.try_send(PlayerEvent::Error(format!(
             "the software video output stopped: {error:#}"
           )));
         }
@@ -248,11 +252,20 @@ fn render_loop(
     }
 
     // A window that is not drawing must not stall playback: drop the frame.
-    let _ = frames.try_send(Arc::new(VideoFrame {
+    // The freshly rendered buffer is moved into the frame's `Arc` (no copy)
+    // and a replacement buffer is allocated for the next render, so the UI
+    // thread can later recover the very same allocation via
+    // `Arc::try_unwrap` — one buffer allocation per frame, never a second
+    // full-frame copy.
+    let frame = VideoFrame {
       width,
       height,
-      rgba: buffer.clone(),
-    }));
+      rgba: Arc::new(std::mem::replace(
+        &mut buffer,
+        vec![0u8; stride_bytes * height as usize],
+      )),
+    };
+    let _ = frames.try_send(Arc::new(frame));
   }
 
   if render_failures > 0 {

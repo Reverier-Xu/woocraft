@@ -310,6 +310,7 @@ impl PlayerApp {
         cx,
         options_for(launch.video, launch.transport, launch.decoder),
       )
+      .expect("failed to initialize libmpv (is libmpv installed?)")
     });
     let initial_volume = player.read(cx).state().volume as f32;
     let volume = cx.new(|_| {
@@ -757,7 +758,9 @@ impl PlayerApp {
   /// player starts fresh: paused=false, from the beginning.
   fn rebuild_player(&mut self, cx: &mut Context<Self>) {
     let options = options_for(!self.audio_only, self.transport, self.hwdec);
-    let player = cx.new(|cx| Player::new(cx, options));
+    let player = cx.new(|cx| {
+      Player::new(cx, options).expect("failed to initialize libmpv (is libmpv installed?)")
+    });
     let view = mount_player_view(&player, self.size, cx);
     let transport_bar = mount_transport(&player, self.size, cx);
     // Replace the view and the bar first: releasing the view detaches its
@@ -2347,8 +2350,9 @@ fn subtitle_tracks(player: &Entity<Player>, cx: &App) -> (Vec<Track>, Option<i64
   let tracks = player
     .read(cx)
     .tracks()
-    .into_iter()
+    .iter()
     .filter(|track| track.kind == TrackKind::Subtitle)
+    .cloned()
     .collect::<Vec<_>>();
   let selected = tracks
     .iter()

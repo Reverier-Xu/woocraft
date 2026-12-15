@@ -276,6 +276,12 @@ pub struct Player {
   /// view does not mistake "not attached yet" for "audio-only".
   file_loaded: bool,
   metadata: BTreeMap<String, String>,
+  /// Cached track list of the current entry, refreshed on mpv track/selection
+  /// events. Shared as an `Arc` so views clone the handle instead of re-reading
+  /// mpv synchronously per render (or cloning the whole list per row).
+  tracks: Arc<Vec<Track>>,
+  /// Cached playlist snapshot, refreshed on mpv playlist events; see `tracks`.
+  playlist: Arc<Vec<PlaylistEntry>>,
   video: Option<VideoOutput>,
   video_image: Option<Arc<RenderImage>>,
   /// The frame channel every software output of this player publishes to. It
@@ -326,35 +332,22 @@ pub struct Player {
 impl EventEmitter<PlayerEvent> for Player {}
 
 impl Player {
-  /// Creates a player. mpv is initialized on the calling thread; a failure is
-  /// reported through [`PlayerState::error`] instead of failing construction,
-  /// so views can be built unconditionally.
+  /// Creates a player. mpv is initialized on the calling thread, and an mpv
+  /// initialization failure is returned as `Err` — the sound error path —
+  /// rather than turned into a placeholder that could itself fail (and panic)
+  /// or an entity that can never play.
   ///
   /// The transport is negotiated here: a composition request that this
   /// platform cannot run is downgraded to software and logged once. A
   /// composition request that Linux *can* run stays pending until the first
   /// [`Self::attach_video_surface`]; only that call proves the window's
   /// compositor, EGL and the mpv render context can actually work together.
-  pub fn new(cx: &mut Context<Self>, options: PlayerOptions) -> Self {
+  pub fn new(cx: &mut Context<Self>, options: PlayerOptions) -> Result<Self> {
     let (transport, fallback) = negotiate(options.video_transport, options.video);
     let (frame_tx, frame_rx) = async_channel::bounded::<Arc<VideoFrame>>(2);
     let (event_tx, event_rx) = async_channel::bounded::<PlayerEvent>(256);
 
-    // The mpv core first, so an mpv failure stays a report in
-    // [`PlayerState::error`] instead of a constructor panic. On success this
-    // is the one and only core; on failure an idle placeholder keeps the
-    // public `mpv()` non-nullable while nothing ever plays. The `expect` on
-    // the placeholder cannot fire in practice: a bare `Mpv::new()` — create
-    // and initialize, no options — fails only on OOM or a client-API version
-    // mismatch, and both would have failed `create_mpv` above; an options
-    // problem, the realistic failure, reaches the `Err` arm instead.
-    let (mpv, error) = match create_mpv(&options) {
-      Ok(mpv) => (Arc::new(mpv), None),
-      Err(error) => (
-        Arc::new(Mpv::new().expect("creating an idle mpv placeholder failed")),
-        Some(error.to_string()),
-      ),
-    };
+    let mpv = Arc::new(create_mpv(&options)?);
 
     let mut player = Self {
       mpv,
@@ -363,11 +356,12 @@ impl Player {
         volume: options.volume,
         muted: options.muted,
         speed: options.speed,
-        error,
         ..Default::default()
       },
       file_loaded: false,
       metadata: BTreeMap::new(),
+      tracks: Arc::new(Vec::new()),
+      playlist: Arc::new(Vec::new()),
       video: None,
       video_image: None,
       frame_tx,
@@ -388,9 +382,6 @@ impl Player {
       frame_task: None,
     };
 
-    if player.state.error.is_some() {
-      return player;
-    }
     player.observe_default_properties();
     player.start_event_pump(cx, event_rx);
     if options.video {
@@ -405,7 +396,7 @@ impl Player {
       }
     }
 
-    player
+    Ok(player)
   }
 
   /// The current state, for views.
@@ -651,8 +642,33 @@ impl Player {
     id.map_err(|error| anyhow!("failed to observe `{name}`: {error}"))
   }
 
-  /// The tracks of the current entry.
-  pub fn tracks(&self) -> Vec<Track> {
+  /// The tracks of the current entry, from the cached snapshot. The snapshot
+  /// is refreshed on mpv track/selection events (see [`Self::refresh_tracks`]),
+  /// so a render clones the `Arc` instead of reading mpv synchronously.
+  pub fn tracks(&self) -> Arc<Vec<Track>> {
+    Arc::clone(&self.tracks)
+  }
+
+  /// The playlist, as mpv sees it, from the cached snapshot; see
+  /// [`Self::tracks`].
+  pub fn playlist(&self) -> Arc<Vec<PlaylistEntry>> {
+    Arc::clone(&self.playlist)
+  }
+
+  /// Re-reads the current entry's tracks into the cache. Called on mpv
+  /// track-list/selection events, not per render.
+  fn refresh_tracks(&mut self) {
+    self.tracks = Arc::new(self.read_tracks());
+  }
+
+  /// Re-reads the playlist into the cache. Called on mpv playlist events, not
+  /// per render.
+  fn refresh_playlist(&mut self) {
+    self.playlist = Arc::new(self.read_playlist());
+  }
+
+  /// A synchronous track-list read; the cached variant is [`Self::tracks`].
+  fn read_tracks(&self) -> Vec<Track> {
     let count = self.get_property::<i64>("track-list/count").unwrap_or(0);
     (0..count)
       .filter_map(|index| {
@@ -686,8 +702,8 @@ impl Player {
       .collect()
   }
 
-  /// The playlist, as mpv sees it.
-  pub fn playlist(&self) -> Vec<PlaylistEntry> {
+  /// A synchronous playlist read; the cached variant is [`Self::playlist`].
+  fn read_playlist(&self) -> Vec<PlaylistEntry> {
     let count = self.get_property::<i64>("playlist/count").unwrap_or(0);
     let current = self.get_property::<i64>("playlist-pos").unwrap_or(-1);
     (0..count)
@@ -771,6 +787,16 @@ impl Player {
       ("height", Format::Int64),
       ("eof-reached", Format::Flag),
       ("idle-active", Format::Flag),
+      // Track and playlist structure/selection, observed so the cached
+      // `tracks`/`playlist` snapshots refresh only when they actually change.
+      ("track-list/count", Format::Int64),
+      ("aid", Format::Int64),
+      ("sid", Format::Int64),
+      ("secondary-sid", Format::Int64),
+      ("vid", Format::Int64),
+      ("playlist/count", Format::Int64),
+      ("playlist-pos", Format::Int64),
+      ("media-title", Format::String),
     ] {
       let _ = self.mpv.observe_property(name, format, 0);
     }
@@ -797,10 +823,19 @@ impl Player {
             Ok(event) => translate_event(&event),
             Err(error) => Some(PlayerEvent::Error(error.to_string())),
           };
-          if let Some(event) = event
-            && tx.send_blocking(event).is_err()
-          {
-            break;
+          let Some(event) = event else {
+            continue;
+          };
+          match tx.try_send(event) {
+            Ok(()) => {}
+            // The bounded channel is full because the UI task is not draining
+            // it (a hidden window, or teardown). Drop the event rather than
+            // block: `send_blocking` here would make `Player::drop`'s
+            // `thread.join()` hang forever. mpv keeps the authoritative
+            // state, so the next property change catches the UI up.
+            Err(async_channel::TrySendError::Full(_)) => {}
+            // The UI task is gone; there is nobody left to deliver to.
+            Err(async_channel::TrySendError::Closed(_)) => break,
           }
         }
       });
@@ -832,7 +867,7 @@ impl Player {
   ) {
     let task = cx.spawn(async move |this, cx| {
       while let Ok(frame) = frames.recv().await {
-        let image = render_image(&frame);
+        let image = render_image(frame);
         let updated = this.update(cx, |player, cx| {
           player.video_image = Some(image);
           cx.notify();
@@ -867,6 +902,15 @@ impl Player {
   }
 
   fn apply(&mut self, event: PlayerEvent, cx: &mut Context<Self>) {
+    // Whether the event changed state [`PlayerView`](super::PlayerView)
+    // actually renders — the stage and the snapshot handed to slot closures.
+    // Position, pause, volume, mute, speed and the like are reflected only by
+    // the transport bar, which subscribes separately and re-renders from the
+    // `emit` below; notifying the player for them would rebuild the whole
+    // stage (and any playlist/track controls) every tick for nothing.
+    let stage_changed = renders_stage_change(&event);
+    let mut refresh_structure = false;
+
     match &event {
       PlayerEvent::PropertyChanged { name, value } => match (name.as_str(), value) {
         ("pause", PropertyValue::Flag(paused)) => self.state.paused = *paused,
@@ -887,6 +931,14 @@ impl Player {
         }
         ("eof-reached", PropertyValue::Flag(eof)) => self.state.eof = *eof,
         ("idle-active", PropertyValue::Flag(idle)) => self.state.idle = *idle,
+        // Track/playlist structure or selection changed: refresh the cached
+        // snapshots so the menus highlight from fresh data without per-render
+        // mpv reads.
+        ("track-list/count", _) | ("aid", _) | ("sid", _) | ("secondary-sid", _) | ("vid", _) => {
+          refresh_structure = true;
+        }
+        ("playlist/count", _) | ("playlist-pos", _) => self.refresh_playlist(),
+        ("media-title", _) => self.refresh_media_info(),
         _ => {}
       },
       PlayerEvent::FileLoaded => {
@@ -894,15 +946,24 @@ impl Player {
         self.refresh_media_info();
         self.sync_state_now();
         self.file_loaded = true;
+        refresh_structure = true;
       }
       PlayerEvent::EndFile { .. } => {
         self.state.position = 0.0;
+        refresh_structure = true;
       }
       _ => {}
     }
 
+    if refresh_structure {
+      self.refresh_tracks();
+      self.refresh_playlist();
+    }
+
     cx.emit(event);
-    cx.notify();
+    if stage_changed {
+      cx.notify();
+    }
   }
 
   fn sync_state_now(&mut self) {
@@ -1468,9 +1529,49 @@ fn translate_event(event: &libmpv2::events::Event<'_>) -> Option<PlayerEvent> {
   }
 }
 
-fn render_image(frame: &VideoFrame) -> Arc<RenderImage> {
-  let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
-    .unwrap_or_else(|| image::RgbaImage::new(1, 1));
+/// Whether a player event changes state [`PlayerView`](super::PlayerView)
+/// actually renders — the stage and the snapshot handed to its slot closures.
+///
+/// Transport-only state (position, pause, volume, mute, speed, eof, idle) is
+/// excluded: the transport bar subscribes separately and re-renders from the
+/// emitted event, so notifying the player for those would rebuild the stage and
+/// any playlist/track controls on every tick for nothing. The frame pump owns
+/// the video-frame notification separately.
+pub(crate) fn renders_stage_change(event: &PlayerEvent) -> bool {
+  match event {
+    PlayerEvent::FileLoaded
+    | PlayerEvent::EndFile { .. }
+    | PlayerEvent::VideoReconfig
+    | PlayerEvent::AudioReconfig
+    | PlayerEvent::Error(_) => true,
+    PlayerEvent::PropertyChanged { name, .. } => {
+      matches!(name.as_str(), "width" | "height" | "media-title")
+    }
+  }
+}
+
+/// Converts a decoded frame into the gpui image the software stage paints.
+///
+/// The frame's `Arc<[u8]>` buffer is recovered in place (`Arc::try_unwrap`)
+/// rather than copied: the render thread already dropped its reference, so the
+/// UI thread is the sole owner and `image::RgbaImage::from_raw` adopts the same
+/// allocation. The copy fallback exists only for the impossible case of a
+/// second frame reference surviving to this point.
+fn render_image(frame: Arc<VideoFrame>) -> Arc<RenderImage> {
+  let (width, height, rgba) = match Arc::try_unwrap(frame) {
+    Ok(VideoFrame {
+      width,
+      height,
+      rgba,
+    }) => (
+      width,
+      height,
+      Arc::try_unwrap(rgba).unwrap_or_else(|shared| shared.to_vec()),
+    ),
+    Err(shared) => (shared.width, shared.height, shared.rgba.to_vec()),
+  };
+  let buffer =
+    image::RgbaImage::from_raw(width, height, rgba).unwrap_or_else(|| image::RgbaImage::new(1, 1));
   Arc::new(RenderImage::new([image::Frame::new(buffer)]))
 }
 
@@ -1807,6 +1908,63 @@ mod tests {
     assert_eq!(
       property_value(&PropertyData::OsdStr("0:12")),
       Some(PropertyValue::String("0:12".into()))
+    );
+  }
+
+  #[test]
+  fn stage_change_detection_excludes_transport_only_state() {
+    // Position, pause and volume are reflected only by the transport bar, so
+    // they must not re-render the stage (and any playlist/track controls).
+    let change = |name: &str, value: PropertyValue| PlayerEvent::PropertyChanged {
+      name: name.into(),
+      value,
+    };
+    assert!(!renders_stage_change(&change(
+      "time-pos",
+      PropertyValue::Double(1.0)
+    )));
+    assert!(!renders_stage_change(&change(
+      "pause",
+      PropertyValue::Flag(true)
+    )));
+    assert!(!renders_stage_change(&change(
+      "volume",
+      PropertyValue::Double(50.0)
+    )));
+    assert!(!renders_stage_change(&change(
+      "playlist-pos",
+      PropertyValue::Int64(2)
+    )));
+    // Video geometry, the title and structural events change the stage.
+    assert!(renders_stage_change(&change(
+      "width",
+      PropertyValue::Int64(1920)
+    )));
+    assert!(renders_stage_change(&change(
+      "height",
+      PropertyValue::Int64(1080)
+    )));
+    assert!(renders_stage_change(&change(
+      "media-title",
+      PropertyValue::String("t".into())
+    )));
+    assert!(renders_stage_change(&PlayerEvent::FileLoaded));
+    assert!(renders_stage_change(&PlayerEvent::Error("boom".into())));
+  }
+
+  #[test]
+  fn software_frame_buffer_is_adopted_not_copied() {
+    // `render_image` recovers the frame's `Arc<Vec<u8>>` in place and adopts
+    // the very same allocation; the painted bytes are those handed over.
+    let bytes: Arc<Vec<u8>> = Arc::new(vec![10, 20, 30, 255, 40, 50, 60, 255]);
+    let image = render_image(Arc::new(VideoFrame {
+      width: 2,
+      height: 1,
+      rgba: bytes,
+    }));
+    assert_eq!(
+      image.as_bytes(0),
+      Some(&[10u8, 20, 30, 255, 40, 50, 60, 255][..])
     );
   }
 }

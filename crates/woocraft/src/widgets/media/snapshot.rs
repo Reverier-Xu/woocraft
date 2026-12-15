@@ -18,11 +18,9 @@ use super::player::{Player, PlayerState, PlaylistEntry, Track};
 /// either.
 ///
 /// Keeping the snapshot cheap rules out eagerly copying `tracks()` or
-/// `playlist()`: each is a burst of synchronous mpv property reads, and the
-/// view re-renders on every position tick. They stay one call away through
-/// the player handle the snapshot carries ([`PlayerSnapshot::tracks`],
-/// [`PlayerSnapshot::playlist`]), read on demand so track menus highlight
-/// from fresh data without taxing every frame.
+/// `playlist()`: the player already caches them as an `Arc`, so
+/// [`PlayerSnapshot::tracks`]/[`PlayerSnapshot::playlist`] hand that `Arc`
+/// through with no synchronous mpv read on the render path.
 pub struct PlayerSnapshot {
   player: Entity<Player>,
   state: PlayerState,
@@ -62,15 +60,14 @@ impl PlayerSnapshot {
     self.video_enabled
   }
 
-  /// The current entry's tracks, read from mpv on call. Track lists change
-  /// rarely but go stale cheaply (selecting a track only flips a flag), so
-  /// they are queried rather than cached in the snapshot.
-  pub fn tracks(&self, cx: &App) -> Vec<Track> {
+  /// The current entry's tracks, from the player's cached snapshot (an `Arc`
+  /// clone; the player refreshes it on mpv track/selection events).
+  pub fn tracks(&self, cx: &App) -> Arc<Vec<Track>> {
     self.player.read(cx).tracks()
   }
 
-  /// The playlist, read from mpv on call; see [`Self::tracks`].
-  pub fn playlist(&self, cx: &App) -> Vec<PlaylistEntry> {
+  /// The playlist, from the player's cached snapshot; see [`Self::tracks`].
+  pub fn playlist(&self, cx: &App) -> Arc<Vec<PlaylistEntry>> {
     self.player.read(cx).playlist()
   }
 }

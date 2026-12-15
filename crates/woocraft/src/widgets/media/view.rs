@@ -18,7 +18,7 @@ use gpui::{
 
 use super::{
   event::PlayerEvent,
-  player::{Player, VideoTransport},
+  player::{Player, VideoTransport, renders_stage_change},
   snapshot::PlayerSnapshot,
   transport::PlayerTransport,
   video::MIN_RENDER_SIZE,
@@ -87,10 +87,15 @@ impl PlayerView {
     let transport = cx.new(|cx| config(PlayerTransport::new(player, cx)));
     // Any player report re-renders the view, so slot content (a custom stage,
     // custom controls) follows position ticks and track changes without each
-    // host wiring its own subscription.
+    // host wiring its own subscription. Transport-only reports (position,
+    // pause, volume, …) are excluded: they reach the transport through its own
+    // subscription, so re-rendering the view for them would rebuild the stage
+    // and any playlist/track controls every frame for nothing.
     let subscriptions = vec![
-      cx.subscribe(player, |_: &mut Self, _, _: &PlayerEvent, cx| {
-        cx.notify();
+      cx.subscribe(player, |_: &mut Self, _, event: &PlayerEvent, cx| {
+        if renders_stage_change(event) {
+          cx.notify();
+        }
       }),
     ];
     // A view the host removes must not leave its composition surface mapped
@@ -186,7 +191,10 @@ impl_sizable!(PlayerView);
 impl Render for PlayerView {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let snapshot = PlayerSnapshot::new(&self.player, cx);
-    let theme = cx.theme().clone();
+    // Only the stage's background fill is needed up front; `cx.theme()` is
+    // re-borrowed where `default_stage` needs the full theme, so the whole
+    // [`Theme`] is not cloned per render.
+    let background = cx.theme().background;
     let size = self.size;
     let transport = self.player.read(cx).video_transport();
     let file_loaded = self.player.read(cx).file_loaded();
@@ -210,7 +218,7 @@ impl Render for PlayerView {
         default_stage(
           &snapshot,
           &self.player,
-          &theme,
+          cx.theme(),
           size,
           transport,
           file_loaded,
@@ -249,7 +257,7 @@ impl Render for PlayerView {
 
     v_flex()
       .size_full()
-      .bg(theme.background)
+      .bg(background)
       .children(stage)
       .child(transport)
       .children(controls)

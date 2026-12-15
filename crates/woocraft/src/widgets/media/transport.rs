@@ -50,8 +50,8 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
-  Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, IntoElement,
-  ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+  Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Hsla,
+  IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
   prelude::FluentBuilder as _,
 };
 
@@ -62,8 +62,8 @@ use super::{
 };
 use crate::{
   ActiveTheme as _, Button, ButtonVariants as _, Icon, IconLabel, IconName, PopupMenu,
-  PopupMenuItem, ShadowLevel, Sizable, Size, Slider, SliderEvent, SliderState, StyleSized, Theme,
-  Tooltip, h_flex, t, v_flex,
+  PopupMenuItem, ShadowLevel, Sizable, Size, Slider, SliderEvent, SliderState, StyleSized, Tooltip,
+  h_flex, t, v_flex,
 };
 
 /// Playback speeds the default settings menu offers, ascending.
@@ -721,7 +721,13 @@ impl_sizable!(PlayerTransport);
 impl Render for PlayerTransport {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let size = self.size;
-    let theme = cx.theme().clone();
+    // The handful of palette values the bar paints, read as `Copy` so the
+    // whole [`Theme`] is not cloned per render; `box_shadow` is re-derived at
+    // the end where the bar's surface is built.
+    let card = cx.theme().card;
+    let card_foreground = cx.theme().card_foreground;
+    let border = cx.theme().border;
+    let muted_foreground = cx.theme().muted_foreground;
     let id = self.player.entity_id().as_u64();
     let (paused, muted, position, duration) = {
       let state = self.player.read(cx).state();
@@ -756,9 +762,19 @@ impl Render for PlayerTransport {
       .w_full()
       .items_center()
       .container_gap(size)
-      .child(time_label(("player-position", id), size, &theme, position))
+      .child(time_label(
+        ("player-position", id),
+        size,
+        muted_foreground,
+        position,
+      ))
       .child(div().min_w_0().flex_1().child(seek))
-      .child(time_label(("player-duration", id), size, &theme, duration));
+      .child(time_label(
+        ("player-duration", id),
+        size,
+        muted_foreground,
+        duration,
+      ));
 
     let mut rows = vec![timeline.into_any_element()];
 
@@ -818,16 +834,15 @@ impl Render for PlayerTransport {
       .container_py(size)
       .container_gap_y(size)
       .container_rounded(size)
-      .bg(theme.card)
-      .text_color(theme.card_foreground)
+      .bg(card)
+      .text_color(card_foreground)
       // A floating bar reads as an elevated surface: the hairline keeps it
       // apart from a bright frame behind it, the shadow lifts it off the
       // picture. A docked bar needs neither.
       .when(self.floating, |this| {
-        this
-          .border_1()
-          .border_color(theme.border)
-          .shadow(vec![theme.box_shadow(ShadowLevel::Md, window.rem_size())])
+        this.border_1().border_color(border).shadow(vec![
+          cx.theme().box_shadow(ShadowLevel::Md, window.rem_size()),
+        ])
       })
       .children(rows)
   }
@@ -880,12 +895,12 @@ fn speed_menu(mut menu: PopupMenu, player: &Entity<Player>, cx: &mut App) -> Pop
 /// reads as a gap between the time and the slider; the seek slider's `flex_1`
 /// absorbs the shift instead.
 fn time_label(
-  element_id: impl Into<ElementId>, size: Size, theme: &Theme, seconds: f64,
+  element_id: impl Into<ElementId>, size: Size, muted_foreground: Hsla, seconds: f64,
 ) -> IconLabel {
   IconLabel::new(element_id)
     .with_size(size)
     .label(format_time(Duration::from_secs_f64(seconds.max(0.0))))
-    .text_color(theme.muted_foreground)
+    .text_color(muted_foreground)
 }
 
 /// Whether a seek-slider change should seek the player.
