@@ -20,7 +20,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, DockArea, IconName, Panel, PanelEvent, Placement, StyledExt as _,
-  TerminalView, TerminalViewEvent, TitleBar, init, v_flex, window_border,
+  TerminalView, TerminalViewEvent, TitleBar, WindowBorder, init, v_flex,
 };
 use woocraft_terminal::{SpawnOptions, TerminalBounds, TerminalSession};
 
@@ -208,7 +208,7 @@ impl TerminalDockDemo {
     self.bottom_dock_terminals.push(panel.clone());
 
     self.dock_area.update(cx, |dock, cx| {
-      dock.add_to_bottom_dock(Arc::new(panel.clone()), window, cx);
+      dock.add_panel(Arc::new(panel.clone()), Placement::Bottom, window, cx);
       dock.set_dock_collapsed(Placement::Bottom, false, window, cx);
     });
   }
@@ -254,7 +254,7 @@ impl TerminalDockDemo {
       let editor = cx.new(|cx| PlaceholderPanel::new("editor:/workspace/main.rs", "Editor", cx));
 
       dock_area.update(cx, |dock, cx| {
-        dock.add_to_left_dock(Arc::new(explorer.clone()), window, cx);
+        dock.add_panel(Arc::new(explorer.clone()), Placement::Left, window, cx);
         dock.add_to_center(Arc::new(editor.clone()), window, cx);
         dock.set_dock_size(Placement::Left, px(240.), window, cx);
         dock.set_dock_size(Placement::Bottom, px(260.), window, cx);
@@ -277,7 +277,7 @@ impl TerminalDockDemo {
 
 impl Render for TerminalDockDemo {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

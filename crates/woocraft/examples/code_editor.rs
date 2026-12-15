@@ -7,8 +7,8 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, CodeEditor, DockArea, EditorEvent, EditorState, IconName, Panel,
-  PanelEvent, Placement, PopupMenuItem, Size, StyleSized, TitleBar, TreeEvent, TreeItem, TreeState,
-  h_flex, init, tree, v_flex, window_border,
+  PanelEvent, Placement, PopupMenuItem, Size, StyleSized, TitleBar, Tree, TreeEvent, TreeItem,
+  TreeState, WindowBorder, h_flex, init, v_flex,
 };
 #[cfg(debug_assertions)]
 use woocraft::{Scroll, StyledExt};
@@ -359,7 +359,7 @@ impl Render for FileExplorerPanel {
   fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
     let tree_state_for_menu = self.tree_state.clone();
 
-    tree(&self.tree_state)
+    Tree::new(&self.tree_state)
       .min_w_0()
       .overflow_hidden()
       .container_padding(Size::Medium)
@@ -598,7 +598,7 @@ impl CodeEditorApp {
     );
 
     dock_area.update(cx, |dock, cx| {
-      dock.add_to_left_dock(Arc::new(explorer.clone()), window, cx);
+      dock.add_panel(Arc::new(explorer.clone()), Placement::Left, window, cx);
       dock.add_to_center(Arc::new(main_rs_panel.clone()), window, cx);
       dock.add_to_center(Arc::new(lib_rs_panel.clone()), window, cx);
 
@@ -778,7 +778,7 @@ impl CodeEditorApp {
 
 impl Render for CodeEditorApp {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

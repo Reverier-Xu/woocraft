@@ -11,7 +11,6 @@ mod tiles;
 
 use std::{collections::HashSet, sync::Arc};
 
-use anyhow::Result;
 pub use dock::*;
 use gpui::{
   AnyElement, AnyView, App, AppContext, Bounds, Context, Edges, Empty, Entity, EntityId,
@@ -258,64 +257,13 @@ impl DockArea {
   }
 
   /// Add a panel to the center area.
+  ///
+  /// An ergonomic alias for [`DockArea::add_panel`] with
+  /// [`Placement::Center`].
   pub fn add_to_center(
     &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    let panel_id = PanelId::from(panel.view().entity_id());
-    self.center_region.registry.insert(panel_id, panel);
-    if let Some(node) = self.center_region.first_tab_group() {
-      self.edit_region(RegionKind::Center, window, cx, |tree| {
-        tree.insert_panel(
-          panel_id,
-          InsertTarget::Tabs {
-            node,
-            ix: None,
-            activate: true,
-          },
-        )
-      });
-    } else {
-      cx.notify();
-    }
-  }
-
-  /// Add a panel to the left dock.
-  pub fn add_to_left_dock(
-    &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
-  ) {
-    self.left_dock.update(cx, |dock, cx| {
-      dock.add_panel(panel, window, cx);
-    });
-  }
-
-  /// Add a panel to the right dock.
-  pub fn add_to_right_dock(
-    &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
-  ) {
-    self.right_dock.update(cx, |dock, cx| {
-      dock.add_panel(panel, window, cx);
-    });
-  }
-
-  /// Add a panel to the bottom dock.
-  pub fn add_to_bottom_dock(
-    &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
-  ) {
-    self.bottom_dock.update(cx, |dock, cx| {
-      dock.add_panel(panel, window, cx);
-    });
-  }
-
-  /// Enable the center area.
-  pub fn enable_center(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-    self.center_enabled = true;
-    cx.notify();
-  }
-
-  /// Disable the center area.
-  pub fn disable_center(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-    self.center_enabled = false;
-    cx.notify();
+    self.add_panel(panel, Placement::Center, window, cx);
   }
 
   /// Set whether the center area is enabled.
@@ -361,21 +309,15 @@ impl DockArea {
 
   /// Set locked state of the dock area, if locked, the dock area cannot be
   /// split or move, but allows to resize panels.
-  pub fn set_locked(&mut self, locked: bool, _window: &mut Window, _cx: &mut App) {
+  pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
     self.locked = locked;
+    cx.notify();
   }
 
   /// Determine if the dock area is locked.
   #[inline]
   pub fn is_locked(&self) -> bool {
     self.locked
-  }
-
-  /// Determine if the dock area has a dock at the given placement.
-  ///
-  /// Always returns true since all docks are permanently present.
-  pub fn has_dock(&self, _placement: Placement) -> bool {
-    true
   }
 
   /// Determine if the dock at the given placement is collapsed.
@@ -402,37 +344,49 @@ impl DockArea {
   }
 
   /// Set the visibility of the toggle button.
-  pub fn set_toggle_button_visible(&mut self, visible: bool, _: &mut Context<Self>) {
+  pub fn set_toggle_button_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
     self.toggle_button_visible = visible;
+    cx.notify();
+  }
+
+  /// Returns whether the toggle button is visible.
+  pub fn is_toggle_button_visible(&self) -> bool {
+    self.toggle_button_visible
   }
 
   /// Add a panel item to the dock area at the given placement.
-  /// Add a panel item to the dock area at the given placement.
   ///
-  /// `bounds` only applies to tiles containers, which stay entity-managed.
+  /// [`Placement::Center`] (and [`Placement::Top`], which has no dock slot)
+  /// adds to the center area; [`Placement::Left`], [`Placement::Right`] and
+  /// [`Placement::Bottom`] add to the matching side dock. The panel lands in
+  /// the region's first tab group and does not expand a collapsed dock.
   pub fn add_panel(
-    &mut self, panel: Arc<dyn PanelView>, placement: Placement, bounds: Option<Bounds<Pixels>>,
-    window: &mut Window, cx: &mut Context<Self>,
+    &mut self, panel: Arc<dyn PanelView>, placement: Placement, window: &mut Window,
+    cx: &mut Context<Self>,
   ) {
-    let _ = bounds;
-    match placement {
-      Placement::Center => self.add_to_center(panel, window, cx),
-      _ => {
-        let region = Self::region_of_placement(placement);
-        let node = self.dock(region).read(cx).region.first_tab_group();
-        if let Some(node) = node {
-          self.place_panel(
-            panel,
-            region,
-            InsertTarget::Tabs {
-              node,
-              ix: None,
-              activate: true,
-            },
-            window,
-            cx,
-          );
+    match Self::region_of_placement(placement) {
+      RegionKind::Center => {
+        let panel_id = PanelId::from(panel.view().entity_id());
+        self.center_region.registry.insert(panel_id, panel);
+        if let Some(node) = self.center_region.first_tab_group() {
+          self.edit_region(RegionKind::Center, window, cx, |tree| {
+            tree.insert_panel(
+              panel_id,
+              InsertTarget::Tabs {
+                node,
+                ix: None,
+                activate: true,
+              },
+            )
+          });
+        } else {
+          cx.notify();
         }
+      }
+      region => {
+        self.dock(region).update(cx, |dock, cx| {
+          dock.add_panel(panel, window, cx);
+        });
       }
     }
   }
@@ -691,10 +645,8 @@ impl DockArea {
 
   /// Load the state of the DockArea from the DockAreaState.
   ///
-  /// See also [DockeArea::dump].
-  pub fn load(
-    &mut self, state: DockAreaState, window: &mut Window, cx: &mut Context<Self>,
-  ) -> Result<()> {
+  /// See also [DockArea::dump].
+  pub fn load(&mut self, state: DockAreaState, window: &mut Window, cx: &mut Context<Self>) {
     self._subscriptions.clear();
     self.subscribed_panel_ids.clear();
     self.version = state.version;
@@ -721,7 +673,6 @@ impl DockArea {
     self.subscribe_created(created, window, cx);
 
     self.update_toggle_button_tab_panels(window, cx);
-    Ok(())
   }
 
   /// Dump the dock panels layout to PanelState.
@@ -1159,6 +1110,8 @@ impl Render for DockArea {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
   use gpui::{FocusHandle, Focusable, TestAppContext};
 
   use super::*;
@@ -1189,7 +1142,6 @@ mod tests {
   }
 
   #[gpui::test]
-  #[ignore = "gpui 0.2 TestAppContext cannot configure an asset source, so rendering panics on missing icons"]
   async fn test_pending_layout_change_prevents_reentrant_update(cx: &mut TestAppContext) {
     cx.set_global(Theme::default());
     cx.update(PanelRegistry::init);
@@ -1198,23 +1150,29 @@ mod tests {
       focus_handle: cx.focus_handle(),
     });
 
+    // Host a bare root so the DockArea is never rendered (the test asset source
+    // is empty); only its construction and event flow need a `Window` handle.
     let window = cx
-      .update(|app| {
-        app.open_window(Default::default(), |window, cx| {
-          cx.new(|cx| DockArea::new("test", None, window, cx))
-        })
-      })
+      .update(|app| app.open_window(Default::default(), |_, cx| cx.new(|_| TestRoot)))
       .await
       .unwrap();
+    let dock_area = window
+      .update(cx, |_, window, cx| {
+        cx.new(|cx| DockArea::new("test", None, window, cx))
+      })
+      .unwrap();
+    let _keep_alive = &dock_area;
 
     window
-      .update(cx, |this, window, cx| {
-        this.subscribe_panel(&panel, window, cx);
+      .update(cx, |_, window, cx| {
+        dock_area.update(cx, |dock, cx| {
+          dock.subscribe_panel(&panel, window, cx);
+        });
       })
       .unwrap();
 
     let initial = window
-      .read_with(cx, |dock, _| dock.pending_layout_change)
+      .update(cx, |_, _, cx| dock_area.read(cx).pending_layout_change)
       .unwrap();
     assert!(!initial, "pending_layout_change should be false initially");
 
@@ -1223,7 +1181,7 @@ mod tests {
     });
 
     let after = window
-      .read_with(cx, |dock, _| dock.pending_layout_change)
+      .update(cx, |_, _, cx| dock_area.read(cx).pending_layout_change)
       .unwrap();
     assert!(
       after,
@@ -1233,7 +1191,7 @@ mod tests {
     cx.run_until_parked();
 
     let after_parked = window
-      .read_with(cx, |dock, _| dock.pending_layout_change)
+      .update(cx, |_, _, cx| dock_area.read(cx).pending_layout_change)
       .unwrap();
     assert!(
       !after_parked,
@@ -1446,5 +1404,153 @@ mod tests {
         assert!(mirror.read(cx).allows_split_drop());
       })
       .unwrap();
+  }
+
+  /// `set_center_enabled`, `set_locked` and `set_toggle_button_visible` persist
+  /// their values and are readable through their getters.
+  #[gpui::test]
+  async fn dock_setters_persist_state(cx: &mut TestAppContext) {
+    cx.set_global(Theme::default());
+    cx.update(PanelRegistry::init);
+
+    let window = cx
+      .update(|app| app.open_window(Default::default(), |_, cx| cx.new(|_| TestRoot)))
+      .await
+      .unwrap();
+    let dock_area = window
+      .update(cx, |_, window, cx| {
+        cx.new(|cx| DockArea::new("test", None, window, cx))
+      })
+      .unwrap();
+    let _keep_alive = &dock_area;
+
+    window
+      .update(cx, |_, window, cx| {
+        dock_area.update(cx, |dock, cx| {
+          dock.set_center_enabled(false, window, cx);
+          dock.set_locked(true, cx);
+          dock.set_toggle_button_visible(false, cx);
+        });
+      })
+      .unwrap();
+
+    window
+      .update(cx, |_, _, cx| {
+        let dock = dock_area.read(cx);
+        assert!(!dock.is_center_enabled(), "center setter must persist");
+        assert!(dock.is_locked(), "lock setter must persist");
+        assert!(
+          !dock.is_toggle_button_visible(),
+          "toggle-button setter must persist"
+        );
+      })
+      .unwrap();
+  }
+
+  /// `set_locked` and `set_toggle_button_visible` notify the dock area so the
+  /// window re-renders the change.
+  #[gpui::test]
+  async fn dock_setters_notify(cx: &mut TestAppContext) {
+    cx.set_global(Theme::default());
+    cx.update(PanelRegistry::init);
+
+    let window = cx
+      .update(|app| app.open_window(Default::default(), |_, cx| cx.new(|_| TestRoot)))
+      .await
+      .unwrap();
+    let dock_area = window
+      .update(cx, |_, window, cx| {
+        cx.new(|cx| DockArea::new("test", None, window, cx))
+      })
+      .unwrap();
+    let _keep_alive = &dock_area;
+
+    let notifications = Arc::new(AtomicUsize::new(0));
+    cx.update(|app| {
+      let counter = notifications.clone();
+      app
+        .observe(&dock_area, move |_, _| {
+          counter.fetch_add(1, Ordering::SeqCst);
+        })
+        .detach();
+    });
+
+    window
+      .update(cx, |_, _, cx| {
+        dock_area.update(cx, |dock, cx| dock.set_locked(true, cx));
+      })
+      .unwrap();
+    window
+      .update(cx, |_, _, cx| {
+        dock_area.update(cx, |dock, cx| dock.set_toggle_button_visible(false, cx));
+      })
+      .unwrap();
+
+    assert_eq!(
+      notifications.load(Ordering::SeqCst),
+      2,
+      "set_locked and set_toggle_button_visible must each notify once"
+    );
+  }
+
+  /// `dump` produces a state that `load` reconstructs faithfully, including the
+  /// center-enabled flag and side-dock collapsed state.
+  #[gpui::test]
+  async fn dump_load_round_trip(cx: &mut TestAppContext) {
+    cx.set_global(Theme::default());
+    cx.update(PanelRegistry::init);
+
+    let window = cx
+      .update(|app| app.open_window(Default::default(), |_, cx| cx.new(|_| TestRoot)))
+      .await
+      .unwrap();
+    let dock_area = window
+      .update(cx, |_, window, cx| {
+        cx.new(|cx| DockArea::new("test", Some(3), window, cx))
+      })
+      .unwrap();
+    let _keep_alive = &dock_area;
+
+    window
+      .update(cx, |_, window, cx| {
+        dock_area.update(cx, |dock, cx| {
+          dock.set_center_enabled(false, window, cx);
+          dock.set_dock_collapsed(Placement::Left, false, window, cx);
+          // Give every dock an explicit, above-minimum size so the rem-based
+          // minimum clamp in `Dock::from_state` does not rewrite them on load.
+          dock.set_dock_size(Placement::Left, px(300.), window, cx);
+          dock.set_dock_size(Placement::Right, px(280.), window, cx);
+          dock.set_dock_size(Placement::Bottom, px(260.), window, cx);
+        });
+      })
+      .unwrap();
+    cx.run_until_parked();
+
+    let dumped = window
+      .update(cx, |_, _, cx| dock_area.read(cx).dump(cx))
+      .unwrap();
+    assert!(!dumped.center_enabled);
+
+    // Rebuild a fresh area from the dumped state and confirm it round-trips.
+    let dock_area2 = window
+      .update(cx, |_, window, cx| {
+        cx.new(|cx| DockArea::new("test2", None, window, cx))
+      })
+      .unwrap();
+    let _keep_alive2 = &dock_area2;
+    window
+      .update(cx, |_, window, cx| {
+        dock_area2.update(cx, |dock, cx| dock.load(dumped.clone(), window, cx));
+      })
+      .unwrap();
+    cx.run_until_parked();
+
+    let re_dumped = window
+      .update(cx, |_, _, cx| dock_area2.read(cx).dump(cx))
+      .unwrap();
+    assert_eq!(
+      dumped, re_dumped,
+      "dump -> load -> dump must reconstruct the same DockAreaState"
+    );
   }
 }

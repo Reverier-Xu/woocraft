@@ -7,7 +7,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, DockArea, IconName, Panel, PanelEvent, Placement, PopupMenuItem,
-  StyledExt as _, TitleBar, v_flex, window_border,
+  StyledExt as _, TitleBar, WindowBorder, v_flex,
 };
 
 actions!(
@@ -137,11 +137,11 @@ impl DockExample {
       dock.add_to_center(Arc::new(inspector.clone()), window, cx);
 
       // Add panels to side docks
-      dock.add_to_left_dock(Arc::new(explorer.clone()), window, cx);
-      dock.add_to_left_dock(Arc::new(outline.clone()), window, cx);
-      dock.add_to_bottom_dock(Arc::new(terminal.clone()), window, cx);
-      dock.add_to_bottom_dock(Arc::new(problems.clone()), window, cx);
-      dock.add_to_right_dock(Arc::new(references.clone()), window, cx);
+      dock.add_panel(Arc::new(explorer.clone()), Placement::Left, window, cx);
+      dock.add_panel(Arc::new(outline.clone()), Placement::Left, window, cx);
+      dock.add_panel(Arc::new(terminal.clone()), Placement::Bottom, window, cx);
+      dock.add_panel(Arc::new(problems.clone()), Placement::Bottom, window, cx);
+      dock.add_panel(Arc::new(references.clone()), Placement::Right, window, cx);
 
       // Configure dock sizes
       dock.set_dock_size(Placement::Left, px(260.), window, cx);
@@ -249,7 +249,7 @@ impl DockExample {
 
 impl Render for DockExample {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

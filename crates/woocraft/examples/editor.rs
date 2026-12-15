@@ -11,7 +11,7 @@ use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, CodeEditor, DockArea, EditorActionSink, EditorBackend,
   EditorBackendCapabilities, EditorContextMenuProvider, EditorHighlighterProvider, EditorSnapshot,
   EditorState, IconName, Panel, PanelEvent, Placement, Rope, RopeEditorSnapshot, RopeExt, Sizable,
-  Theme, ThemeMode, TitleBar, h_flex, v_flex, window_border,
+  Theme, ThemeMode, TitleBar, WindowBorder, h_flex, v_flex,
 };
 
 const RUST_SAMPLE: &str = r#"use std::collections::HashMap;
@@ -492,12 +492,12 @@ impl EditorDockExample {
       dock.add_to_center(Arc::new(markdown.clone()), window, cx);
 
       // Add panels to side docks
-      dock.add_to_left_dock(Arc::new(python.clone()), window, cx);
-      dock.add_to_left_dock(Arc::new(toml.clone()), window, cx);
-      dock.add_to_bottom_dock(Arc::new(live_log.clone()), window, cx);
-      dock.add_to_bottom_dock(Arc::new(json.clone()), window, cx);
-      dock.add_to_bottom_dock(Arc::new(bash.clone()), window, cx);
-      dock.add_to_right_dock(Arc::new(yaml.clone()), window, cx);
+      dock.add_panel(Arc::new(python.clone()), Placement::Left, window, cx);
+      dock.add_panel(Arc::new(toml.clone()), Placement::Left, window, cx);
+      dock.add_panel(Arc::new(live_log.clone()), Placement::Bottom, window, cx);
+      dock.add_panel(Arc::new(json.clone()), Placement::Bottom, window, cx);
+      dock.add_panel(Arc::new(bash.clone()), Placement::Bottom, window, cx);
+      dock.add_panel(Arc::new(yaml.clone()), Placement::Right, window, cx);
 
       // Configure dock sizes
       dock.set_dock_size(Placement::Left, px(320.), window, cx);
@@ -513,7 +513,7 @@ impl Render for EditorDockExample {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let view = cx.entity().clone();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()
