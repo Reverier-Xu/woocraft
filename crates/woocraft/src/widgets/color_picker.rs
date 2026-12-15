@@ -309,6 +309,10 @@ pub struct ColorPickerState {
   /// every time a drag moved to a different slider, which is exactly when the
   /// user is looking at it.
   plane_cache: [Option<(PlaneKey, Arc<Plane>)>; 3],
+  /// Per-slot key currently being sampled off-thread; a repeat request for the
+  /// same key returns the placeholder instead of spawning a duplicate task, and
+  /// the task that wins the slot is the one allowed to commit its result.
+  pending_plane: [Option<PlaneKey>; 3],
   hex_input: Option<Entity<InputState>>,
   hex_input_dirty: bool,
   _hex_input_subscription: Option<Subscription>,
@@ -334,6 +338,7 @@ impl ColorPickerState {
       plane_kind: PlaneKind::HueChroma,
       gradient_cache: [None, None, None, None],
       plane_cache: [None, None, None],
+      pending_plane: [None, None, None],
       hex_input: None,
       hex_input_dirty: false,
       _hex_input_subscription: None,
@@ -453,35 +458,16 @@ impl ColorPickerState {
   /// for the axis the user is currently moving. Between drags it falls back to
   /// hue/chroma, which is the pair a colour picker is usually asked about.
   ///
-  /// Sampling costs one conversion per drawn pixel, so the result is cached
+  /// Sampling costs one conversion per sampled pixel, so the result is cached
   /// against everything it depends on. A drag only changes one axis, and that
   /// axis is one the plane holds fixed — so the cache survives the whole
-  /// gesture and the bitmap is built once.
-  ///
-  /// `width`/`height` are the plot's device pixels: the bitmap is sampled 1:1
-  /// with what is painted, so the gamut boundary is as sharp as the display
-  /// allows instead of a fixed resolution stretched to fit.
+  /// gesture and the bitmap is built once. The bitmap is capped to
+  /// [`MAX_PLANE_SIDE`] per axis and upscaled by paint, so a 2×/3× display
+  /// never forces a device-pixel-resolution sweep on the calling thread.
+  #[cfg(test)]
   fn plane_at(&mut self, kind: PlaneKind, width: usize, height: usize) -> Arc<Plane> {
-    // The bitmap is a slice through the colour space, so it depends only on the
-    // axis the plane holds *fixed*: that is the axis a drag would move which
-    // must invalidate it. The two drawn axes are swept by the plane itself, so
-    // dragging either of them reuses the bitmap.
-    let fixed = kind.fixed_axis();
-    let fixed_value = match fixed {
-      PlaneAxis::Hue => self.value.hue,
-      PlaneAxis::Chroma => self.value.chroma,
-      PlaneAxis::Tone => self.value.tone,
-    };
-    let key = PlaneKey {
-      fixed_value: fixed_value.to_bits(),
-      width,
-      height,
-    };
-    let slot = match kind {
-      PlaneKind::HueChroma => 0,
-      PlaneKind::HueTone => 1,
-      PlaneKind::ChromaTone => 2,
-    };
+    let (width, height) = capped_plane_size(width, height);
+    let (key, slot) = plane_key(kind, &self.value, width, height);
 
     match &self.plane_cache[slot] {
       Some((cached, plane)) if *cached == key => plane.clone(),
@@ -491,6 +477,53 @@ impl ColorPickerState {
         plane
       }
     }
+  }
+
+  /// The plane to show, generated off the UI thread on a cache miss.
+  ///
+  /// The render path calls this instead of [`Self::plane_at`] so a first open
+  /// or a resize never runs the whole colour sweep on the UI thread. A cache
+  /// hit returns the existing bitmap; a miss returns a transparent placeholder
+  /// immediately and schedules the real sampling on the background executor.
+  /// Only the request still pending for its slot commits, so a superseding
+  /// request's stale result is dropped instead of replacing a newer plane.
+  fn request_plane(
+    &mut self, kind: PlaneKind, width: usize, height: usize, cx: &mut Context<Self>,
+  ) -> Arc<Plane> {
+    let (width, height) = capped_plane_size(width, height);
+    let (key, slot) = plane_key(kind, &self.value, width, height);
+
+    if let Some((cached, plane)) = &self.plane_cache[slot]
+      && *cached == key
+    {
+      return plane.clone();
+    }
+
+    // A transparent bitmap keeps the box filled (axes and marker still paint)
+    // while the real plane is being sampled.
+    let placeholder = Arc::new(Plane::empty(width, height));
+    if self.pending_plane[slot].as_ref() == Some(&key) {
+      return placeholder;
+    }
+    self.pending_plane[slot] = Some(key);
+
+    let current = self.value;
+    cx.spawn(async move |this, cx| {
+      let plane = cx
+        .background_executor()
+        .spawn(async move { Arc::new(Plane::sample(kind, current, width, height)) })
+        .await;
+      let _ = this.update(cx, |state, cx| {
+        if state.pending_plane[slot].as_ref() == Some(&key) {
+          state.pending_plane[slot] = None;
+          state.plane_cache[slot] = Some((key, plane));
+          cx.notify();
+        }
+      });
+    })
+    .detach();
+
+    placeholder
   }
 
   /// Which plane is shown right now.
@@ -838,6 +871,51 @@ struct PlaneKey {
   height: usize,
 }
 
+/// Upper bound for one plane axis, in pixels. A plane is a smooth gradient, so
+/// sampling beyond this buys nothing visually while a 2×/3× display would turn
+/// it into hundreds of thousands of CAM16 inverses. The bitmap is upscaled to
+/// the plot by paint.
+const MAX_PLANE_SIDE: usize = 256;
+
+/// Caps a requested plane resolution to [`MAX_PLANE_SIDE`] per axis, preserving
+/// the aspect ratio by scaling the larger axis down.
+fn capped_plane_size(width: usize, height: usize) -> (usize, usize) {
+  let (width, height) = (width.max(1), height.max(1));
+  let largest = width.max(height);
+  if largest <= MAX_PLANE_SIDE {
+    return (width, height);
+  }
+  let scale = MAX_PLANE_SIDE as f64 / largest as f64;
+  (
+    ((width as f64 * scale).round().max(1.0)) as usize,
+    ((height as f64 * scale).round().max(1.0)) as usize,
+  )
+}
+
+/// The cache key and slot for a plane. The key depends only on the axis the
+/// plane holds *fixed* — sweeping a drawn axis reuses the bitmap — plus the
+/// (capped) bitmap size.
+fn plane_key(
+  kind: PlaneKind, current: &ColorPickerHct, width: usize, height: usize,
+) -> (PlaneKey, usize) {
+  let fixed_value = match kind.fixed_axis() {
+    PlaneAxis::Hue => current.hue,
+    PlaneAxis::Chroma => current.chroma,
+    PlaneAxis::Tone => current.tone,
+  };
+  let key = PlaneKey {
+    fixed_value: fixed_value.to_bits(),
+    width,
+    height,
+  };
+  let slot = match kind {
+    PlaneKind::HueChroma => 0,
+    PlaneKind::HueTone => 1,
+    PlaneKind::ChromaTone => 2,
+  };
+  (key, slot)
+}
+
 struct Plane {
   width: usize,
   height: usize,
@@ -884,6 +962,19 @@ const SLIDERS_HEIGHT_EM: f32 = 4.0 * (LABEL_LINE_EM + ROW_GAP_EM + TRACK_EM) + 3
 const PLANE_SIDE: Rems = rems(SLIDERS_HEIGHT_EM - LABEL_LINE_EM - ROW_GAP_EM);
 
 impl Plane {
+  /// A fully transparent plane of the given size, shown while the real one is
+  /// sampled off-thread.
+  fn empty(width: usize, height: usize) -> Self {
+    let (width, height) = (width.max(1), height.max(1));
+    Self {
+      width,
+      height,
+      rgba: vec![0u8; width * height * 4],
+      outside_srgb: vec![0u8; width * height],
+      outside_p3: vec![0u8; width * height],
+    }
+  }
+
   /// Samples the plane at the picker's current position.
   ///
   /// `current` fills the axes this plane does not show, so the bitmap is a
@@ -1188,7 +1279,8 @@ fn render_plane(
               let scale = f64::from(window.scale_factor());
               let width = (f64::from(plot.width) * scale).ceil().max(1.0) as usize;
               let height = (f64::from(plot.height) * scale).ceil().max(1.0) as usize;
-              state_for_prepaint.update(cx, |state, _| state.plane_at(kind, width, height))
+              state_for_prepaint
+                .update(cx, |state, cx| state.request_plane(kind, width, height, cx))
             },
             move |bounds, plane, window, cx| {
               paint_plane(&plane, kind, current, size, bounds, window, cx);
@@ -1853,6 +1945,50 @@ mod tests {
     // A later drag of another slider moves the view again.
     state.dragging = Some(PickerChannel::Chroma);
     assert_eq!(state.shown_plane(), PlaneKind::HueTone);
+  }
+
+  #[test]
+  fn plane_resolution_is_capped_for_high_dpi_displays() {
+    // A 2×/3× display asks for the plot in device pixels; the sampler caps
+    // both axes so the sweep is bounded regardless of scale, while preserving
+    // the aspect ratio of the requested box.
+    assert_eq!(capped_plane_size(64, 64), (64, 64));
+    assert_eq!(capped_plane_size(451, 451), (256, 256));
+    assert_eq!(capped_plane_size(902, 902), (256, 256));
+    assert_eq!(capped_plane_size(512, 256), (256, 128));
+    assert_eq!(capped_plane_size(1, 1), (1, 1));
+    assert_eq!(capped_plane_size(0, 0), (1, 1));
+
+    // A capped request produces a bitmap no larger than the cap, which paint
+    // then upscales to the plot.
+    let plane = Plane::sample(
+      PlaneKind::HueChroma,
+      sample_hct(),
+      capped_plane_size(900, 900).0,
+      capped_plane_size(900, 900).1,
+    );
+    assert_eq!(plane.width, 256);
+    assert_eq!(plane.height, 256);
+    assert_eq!(plane.rgba.len(), 256 * 256 * 4);
+  }
+
+  #[test]
+  fn plane_cache_key_depends_only_on_the_fixed_axis() {
+    let current = sample_hct();
+    let (key, slot) = plane_key(PlaneKind::HueChroma, &current, 64, 64);
+    assert_eq!(slot, 0);
+
+    // Sweeping a drawn axis (hue/chroma) keeps the key: the plane already
+    // sweeps it.
+    let mut drawn = current;
+    drawn.hue += 30.0;
+    drawn.chroma += 10.0;
+    assert_eq!(plane_key(PlaneKind::HueChroma, &drawn, 64, 64).0, key);
+
+    // Moving the fixed axis (tone) is a different slice.
+    let mut fixed = current;
+    fixed.tone += 5.0;
+    assert_ne!(plane_key(PlaneKind::HueChroma, &fixed, 64, 64).0, key);
   }
 
   #[test]
