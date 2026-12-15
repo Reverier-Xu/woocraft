@@ -5,7 +5,7 @@
 `libmpv` and needs its development package at build time.
 
 ```toml
-woocraft = { version = "0.6", features = ["media"] }
+woocraft = { version = "0.11", features = ["media"] }
 ```
 
 ```sh

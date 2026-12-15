@@ -14,15 +14,30 @@ This repository is organized as a Cargo workspace, with the main maintained crat
 
 ## Component Overview
 
-`woocraft` currently exports the following components/modules:
+`woocraft` re-exports gpui itself (`woocraft::gpui`, plus
+`woocraft::gpui_platform`, `woocraft::gpui_macros` and
+`woocraft::gpui_sum_tree`), so a downstream crate can use gpui's types without
+pinning a separate copy of the fork (see [Quick Start](#quick-start)).
 
-- Core primitives: Theme, Icon, style extensions, IndexPath
-- Common widgets: Button, Input, Checkbox, Switch, Slider, Spinner, Tag
-- Navigation/info: Breadcrumb, Pagination, Tooltip, Popover, Notification
-- Layout/structure: Divider, TitleBar, WindowBorder, WidgetGroup
-- Content: Markdown (CommonMark + GFM, highlighted code blocks, clickable
-  links)
-- Advanced widgets: List, VirtualList, Menu, Progress
+The crate exports the following modules/groups:
+
+- **Core primitives** (`woocraft::base`): `Theme`, `Icon`, style extensions
+  (`ActiveTheme`, `Sizable`, `StyledExt`), layout helpers (`h_flex`, `v_flex`,
+  `window_border`, …), `IndexPath`, plus motion/selection/time utilities.
+- **Common controls**: `Button`, `Input`, `Checkbox`, `CheckboxGroup`, `Radio`,
+  `RadioGroup`, `Switch`, `Slider`, `Spinner`, `Progress`, `Tag`, `Kbd`,
+  `Label`, `Link`, `IconLabel`.
+- **Navigation & feedback**: `Breadcrumb`, `Pagination`, `Popover`, `Tooltip`,
+  `Notification`, `Menu`, `Tree`, `SelectionTree`, `List`, `VirtualList`.
+- **Layout & structure**: `Divider`, `TitleBar`, `WindowBorder`, `WidgetGroup`,
+  `Resizable`, `Scroll`, `Dock`, `Tab`.
+- **Data & pickers**: `Avatar`, `Badge`, `Calendar`, `DatePicker`, `Table`,
+  `Chart`, `ColorPicker`.
+- **Editors & content**: `CodeEditor` (the `editor` module), `Form`, `Dialog`,
+  and — with the `markdown` feature — `Markdown` (CommonMark + GFM, highlighted
+  code blocks, clickable links).
+- **Feature-gated**: `TerminalView` (`terminal`), `Player` / `PlayerView` /
+  `PlayerTransport` (`media`), `Tray` (`tray`).
 
 > For exact exports, see `crates/woocraft/src/widgets/mod.rs` and `crates/woocraft/src/base/mod.rs`.
 
@@ -48,17 +63,24 @@ woocraft = { git = "https://github.com/Reverier-Xu/woocraft", package = "woocraf
 
 ## Quick Start
 
+`woocraft::gpui` re-exports gpui, and `woocraft::gpui_platform` re-exports
+its platform runner, so you do not need a separate gpui dependency for the
+common types — and you always resolve the same fork/revision the library
+itself uses.
+
 ```rust
-use gpui::{App, Application};
+use woocraft::gpui::App;
 
 fn main() {
-  // With the default `resources` feature enabled, built-in assets (icons/fonts) can be injected.
-  let app = Application::new().with_assets(woocraft::Assets);
-
-  app.run(|cx: &mut App| {
-    woocraft::init(cx);
-    // Create and open your windows/components here.
-  });
+  // `gpui_platform::application()` is gpui's platform runner. With the
+  // default `resources` feature enabled, built-in assets (icons/fonts) are
+  // injected with `with_assets`.
+  woocraft::gpui_platform::application()
+    .with_assets(woocraft::Assets)
+    .run(|cx: &mut App| {
+      woocraft::init(cx);
+      // Create and open your windows/components here.
+    });
 }
 ```
 
@@ -71,14 +93,50 @@ fn main() {
 
 ## Run Examples
 
-Run from the repository root:
+Run from the repository root with `cargo run -p woocraft --example <name>`.
+Most examples need the `resources` feature (enabled by default); the
+feature-gated ones are noted below.
 
 ```bash
+# Core controls and layout
 cargo run -p woocraft --example button
 cargo run -p woocraft --example controls
+cargo run -p woocraft --example form
+cargo run -p woocraft --example dialog
 cargo run -p woocraft --example menu
 cargo run -p woocraft --example pagination
 cargo run -p woocraft --example markdown
+
+# Navigation and structure
+cargo run -p woocraft --example dock
+cargo run -p woocraft --example tree
+cargo run -p woocraft --example table
+cargo run -p woocraft --example resizable
+cargo run -p woocraft --example motion
+
+# Editors and pickers
+cargo run -p woocraft --example editor
+cargo run -p woocraft --example code_editor
+cargo run -p woocraft --example color_picker
+
+# Charts
+cargo run -p woocraft --example chart_bar_candlestick
+cargo run -p woocraft --example chart_line_area
+cargo run -p woocraft --example chart_pie
+
+# Theme, palette, icons and loading states
+cargo run -p woocraft --example palette
+cargo run -p woocraft --example icon_external
+cargo run -p woocraft --example loading
+cargo run -p woocraft --example slider
+
+# Terminal (default `terminal` feature)
+cargo run -p woocraft --example terminal
+cargo run -p woocraft --example terminal_dock
+cargo run -p woocraft --example terminal_headless
+
+# Media (optional `media` feature + system libmpv)
+cargo run -p woocraft --features media --example player -- /path/to/file.mp4
 ```
 
 Example sources are located in `crates/woocraft/examples/`.
@@ -157,6 +215,8 @@ woocraft::extend_locale(
 - `terminal` (enabled by default): terminal widget and `woocraft-terminal`
 - `markdown` (enabled by default): `Markdown` renderer on top of
   `pulldown-cmark`
+- `tree-sitter-languages` (enabled by default): per-language syntax
+  highlighting for the code editor (the tree-sitter grammar crates)
 - `tray`: system tray support
 - `media` (disabled by default): [`Player`]/[`PlayerView`] on top of libmpv —
   one player for audio and video, with audio filters/equalizer, subtitles and
@@ -175,13 +235,12 @@ woocraft = { version = "0.11.0", default-features = false }
 ```text
 .
 ├─ crates/
-│  └─ woocraft/        # Main crate
+│  ├─ woocraft/        # Main crate
+│  ├─ colors/          # HCT colour core (`woocraft-colors`)
+│  └─ terminal/        # PTY + emulator core (`woocraft-terminal`)
 ├─ docs/               # media transport and GPU notes
-├─ packages/
-│  └─ woocraft/        # npm package metadata (version alignment)
-└─ crates/
-   ├─ colors/          # HCT colour core (`woocraft-colors`)
-   └─ terminal/        # PTY + emulator core (`woocraft-terminal`)
+└─ packages/
+   └─ woocraft/        # npm package metadata (version alignment)
 ```
 
 ## Development
