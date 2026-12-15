@@ -37,17 +37,10 @@ pub struct TerminalPalette {
 }
 
 impl TerminalPalette {
-  /// Builds the palette from the active theme.
-  ///
-  /// - Slot 0 (`black`) uses the editor background so that dark-on-dark apps
-  ///   remain legible, and slot 7 (`white`) uses a muted foreground.
-  /// - Magenta is synthesized from the theme's syntax token system because
-  ///   [`crate::ThemeColors`] does not carry a dedicated magenta entry.
-  /// - Bright variants lighten the base colors; dim variants darken them.
-  /// Returns the palette for `theme`, memoized per [`Theme::revision`]
-  /// (see [`crate::Theme::revision`]): the construction runs one gamut solve
-  /// for magenta plus the bright/dim tone steps, so the render path must not
-  /// repeat it on every prepaint. A cache hit copies the prebuilt value.
+  /// Returns the palette for `theme`, memoized per
+  /// [`crate::Theme::revision`]. Construction runs one gamut solve for
+  /// magenta plus the bright/dim tone steps, so the render path must not
+  /// repeat it on every prepaint; a cache hit copies the prebuilt value.
   pub fn from_theme(theme: &crate::Theme) -> Self {
     let revision = theme.revision();
     {
@@ -69,6 +62,12 @@ impl TerminalPalette {
   }
 
   /// Builds the palette from the active theme without consulting the cache.
+  ///
+  /// - Slot 0 (`black`) uses the editor background so that dark-on-dark apps
+  ///   remain legible, and slot 7 (`white`) uses a muted foreground.
+  /// - Magenta is synthesized from the theme's syntax token system because
+  ///   [`crate::ThemeColors`] does not carry a dedicated magenta entry.
+  /// - Bright variants lighten the base colors; dim variants darken them.
   fn build(theme: &crate::Theme) -> Self {
     let colors = theme.colors();
     let tokens = theme.tokens();
