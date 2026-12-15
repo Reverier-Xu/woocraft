@@ -15,6 +15,9 @@ version      = { workspace = true }
 [dependencies]
 serde = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default = []
 # `Serialize`/`Deserialize` for the public color types, so themes and palettes

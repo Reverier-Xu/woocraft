@@ -7837,6 +7837,7 @@ name = "woocraft-colors"
 version = "0.11.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

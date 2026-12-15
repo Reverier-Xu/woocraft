@@ -21,8 +21,6 @@ use std::{
 /// The type exists so a tone cannot be confused with a chroma or an angle. It
 /// is `Copy`, ordered, and clamps on construction.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct Tone(f64);
 
 impl Tone {
@@ -127,6 +125,28 @@ impl Sub<f64> for Tone {
 
   fn sub(self, rhs: f64) -> Self {
     Self::new(self.0 - rhs)
+  }
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+  use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+  use super::Tone;
+
+  impl Serialize for Tone {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      serializer.serialize_f64(self.0)
+    }
+  }
+
+  impl<'de> Deserialize<'de> for Tone {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      // Deserialization goes through `Tone::new` so an out-of-range or
+      // non-finite value is clamped instead of smuggling an invalid tone past
+      // the type's invariant.
+      Ok(Tone::new(f64::deserialize(deserializer)?))
+    }
   }
 }
 

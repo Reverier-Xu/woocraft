@@ -31,7 +31,6 @@ use crate::{
 /// chroma the gamut allows, which may be less than requested. Read the result
 /// back to find out what was actually achieved.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Hct {
   hue: f64,
   chroma: f64,
@@ -278,6 +277,44 @@ impl From<Srgb> for Hct {
 impl From<Hct> for Srgb {
   fn from(hct: Hct) -> Self {
     hct.srgb
+  }
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+  use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+  use super::Hct;
+  use crate::{srgb::clamp_unit, tone::Tone};
+
+  impl Serialize for Hct {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      use serde::ser::SerializeStruct;
+      let mut state = serializer.serialize_struct("Hct", 4)?;
+      state.serialize_field("hue", &self.hue)?;
+      state.serialize_field("chroma", &self.chroma)?;
+      state.serialize_field("tone", &self.tone)?;
+      state.serialize_field("alpha", &self.srgb.a)?;
+      state.end()
+    }
+  }
+
+  impl<'de> Deserialize<'de> for Hct {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      #[derive(Deserialize)]
+      struct Repr {
+        hue: f64,
+        chroma: f64,
+        tone: Tone,
+        alpha: f64,
+      }
+
+      let repr = Repr::deserialize(deserializer)?;
+      // Recompute the cached sRGB from the coordinates instead of trusting a
+      // serialized copy, so a deserialized color can never carry a stale
+      // cache. Alpha is restored after the recomputation.
+      Ok(Hct::new(repr.hue, repr.chroma, repr.tone).with_alpha(clamp_unit(repr.alpha)))
+    }
   }
 }
 

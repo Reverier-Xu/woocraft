@@ -8,7 +8,6 @@ use std::fmt;
 /// in `0.0..=1.0`. Use [`Srgb::to_linear`] to get the linear-light form the
 /// color appearance model works in.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Srgb {
   /// Red channel, gamma-encoded, `0.0..=1.0`.
   pub r: f64,
@@ -91,7 +90,7 @@ impl Srgb {
     (channel(self.r), channel(self.g), channel(self.b))
   }
 
-  /// `#RRGGBB`, upper case. The alpha channel is not included; see
+  /// `#RRGGBB`, upper case. The alpha channel is not included in the output.
   pub fn to_hex(&self) -> String {
     let (r, g, b) = self.to_rgb8();
     format!("#{r:02X}{g:02X}{b:02X}")
@@ -172,6 +171,47 @@ impl Srgb {
 impl Default for Srgb {
   fn default() -> Self {
     Self::new(0.0, 0.0, 0.0)
+  }
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+  use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+  use super::{Srgb, clamp_unit};
+
+  impl Serialize for Srgb {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      use serde::ser::SerializeStruct;
+      let mut state = serializer.serialize_struct("Srgb", 4)?;
+      state.serialize_field("r", &self.r)?;
+      state.serialize_field("g", &self.g)?;
+      state.serialize_field("b", &self.b)?;
+      state.serialize_field("a", &self.a)?;
+      state.end()
+    }
+  }
+
+  impl<'de> Deserialize<'de> for Srgb {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      #[derive(Deserialize)]
+      struct Repr {
+        r: f64,
+        g: f64,
+        b: f64,
+        a: f64,
+      }
+
+      let repr = Repr::deserialize(deserializer)?;
+      // Normalize instead of trusting the wire format: channels are documented
+      // as `0.0..=1.0`, and a deserialized value must not break that.
+      Ok(Srgb::with_alpha(
+        clamp_unit(repr.r),
+        clamp_unit(repr.g),
+        clamp_unit(repr.b),
+        clamp_unit(repr.a),
+      ))
+    }
   }
 }
 
@@ -271,5 +311,16 @@ pub(crate) fn delinearize(value: f64) -> f64 {
     value * 12.92
   } else {
     1.055 * value.powf(1.0 / 2.4) - 0.055
+  }
+}
+
+/// Clamps a channel into the unit interval `0.0..=1.0`, mapping non-finite
+/// input to `0.0` so a corrupt value cannot smuggle a `NaN` into a color.
+#[cfg(feature = "serde")]
+pub(crate) fn clamp_unit(value: f64) -> f64 {
+  if value.is_finite() {
+    value.clamp(0.0, 1.0)
+  } else {
+    0.0
   }
 }
