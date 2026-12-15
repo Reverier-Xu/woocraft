@@ -1016,8 +1016,8 @@ fn paint_plane(
 
   // Gamut boundaries: only the edge pixels of each mask, so the interior is not
   // overpainted.
-  let srgb_color = cx.theme().foreground.opacity(0.75);
-  let p3_color = cx.theme().info.opacity(0.85);
+  let srgb_color = cx.theme().foreground.opacity(crate::opacity::QUIET);
+  let p3_color = cx.theme().info.opacity(crate::opacity::QUIET);
   let cell_w = plot.size.width / plane.width as f32;
   let cell_h = plot.size.height / plane.height as f32;
 

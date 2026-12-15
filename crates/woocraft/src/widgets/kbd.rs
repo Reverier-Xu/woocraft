@@ -9,7 +9,7 @@ use gpui::{
   ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div, relative,
 };
 
-use crate::{ActiveTheme, StyledExt};
+use crate::{ActiveTheme, Size, StyledExt};
 
 /// Platform-specific display symbols for special keys and modifier names,
 /// keyed by the lowercase gpui key name. `format` looks modifiers up in the
@@ -82,6 +82,7 @@ fn capitalize_first(key: &str) -> String {
 pub struct Kbd {
   style: StyleRefinement,
   stroke: Keystroke,
+  size: Size,
 }
 
 impl From<Keystroke> for Kbd {
@@ -89,6 +90,7 @@ impl From<Keystroke> for Kbd {
     Self {
       style: StyleRefinement::default(),
       stroke,
+      size: Size::Medium,
     }
   }
 }
@@ -101,6 +103,7 @@ impl Kbd {
     Self {
       style: StyleRefinement::default(),
       stroke,
+      size: Size::Medium,
     }
   }
 
@@ -172,18 +175,19 @@ impl Kbd {
 }
 
 impl_styled!(Kbd);
+impl_sizable!(Kbd);
 
 impl RenderOnce for Kbd {
-  fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+  fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
     // The badge paints a frame *around* the label without taking layout space:
     // the outer box is exactly the text and the frame is an absolutely
     // positioned sibling grown outwards by `pad`, so the hit box and baseline
     // match the surrounding text.
     //
-    // Follow the text size actually in effect rather than a fixed rem: a `Kbd`
-    // inside `.text_sm()` or a zoomed UI must match its neighbours.
-    let font_size = window.text_style().font_size.to_pixels(window.rem_size());
-    let pad = font_size * 0.25;
+    // The keycap follows its own `Size` tier rather than a fixed rem, so a
+    // `Kbd` in a small context can be sized explicitly with `.size(...)`.
+    let size = self.size;
+    let pad = size.component_radius();
 
     div()
       .relative()
@@ -191,7 +195,7 @@ impl RenderOnce for Kbd {
       .flex_row()
       .items_center()
       .justify_center()
-      .text_size(font_size)
+      .text_size(size.text_size())
       .line_height(relative(1.))
       .text_color(cx.theme().foreground)
       .whitespace_nowrap()
@@ -200,21 +204,23 @@ impl RenderOnce for Kbd {
       .child(
         // The frame, expanded outwards by `pad` on every side. Negative insets
         // resolve against the parent's padding box, so this does not affect the
-        // layout of the label or of the row the kbd sits in.
+        // layout of the label or of the row the kbd sits in. The keycap is the
+        // `muted` recessed surface, not the page background, so it reads as a
+        // key on a card or a tooltip too.
         div()
           .absolute()
           .top(-pad)
           .left(-pad)
           .right(-pad)
           .bottom(-pad)
-          .rounded_sm()
-          .border_1()
+          .rounded(size.component_radius())
+          .border(size.component_border())
           .border_color(cx.theme().border)
-          .bg(cx.theme().background),
+          .bg(cx.theme().muted),
       )
       .child(
         div()
-          .text_size(font_size)
+          .text_size(size.text_size())
           .line_height(relative(1.))
           .child(Self::format(&self.stroke)),
       )

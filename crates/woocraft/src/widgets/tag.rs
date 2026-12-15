@@ -237,10 +237,9 @@ impl RenderOnce for Tag {
     } else {
       default_fg
     };
-    let rounded = self.rounded.unwrap_or(cx.theme().radius.into());
-
     // Tag/Badge Medium = Small Input Size
     let size = self.size.smaller();
+    let rounded = self.rounded.unwrap_or(size.component_radius().into());
 
     // No hover background. A tag is a label, not a control: nothing happens
     // when it is clicked, so a background that lights up under the pointer
@@ -249,7 +248,7 @@ impl RenderOnce for Tag {
     div()
       .flex()
       .items_center()
-      .border_1()
+      .border(size.component_border())
       .line_height(gpui::relative(1.0))
       .text_size(self.size.text_size())
       .component_padding(size)

@@ -510,8 +510,10 @@ impl RenderOnce for Dialog {
       .rounded_tr(overlay_corners.top_right)
       .rounded_bl(overlay_corners.bottom_left)
       .rounded_br(overlay_corners.bottom_right)
-      // Semi-transparent dark scrim, faded in with the enter transition.
-      .bg(cx.theme().background.opacity(0.35 * enter))
+      // The modal scrim dims arbitrary content, so it is a translucent black
+      // overlay rather than the page background; fade it in with the enter
+      // transition.
+      .bg(cx.theme().scrim.opacity(enter))
       // Always block pointer events reaching content underneath.
       .occlude()
       // Center the dialog panel.

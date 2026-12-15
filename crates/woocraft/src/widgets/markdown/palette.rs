@@ -141,15 +141,14 @@ use std::ops::Range;
 
 use gpui::{
   BorderStyle, Bounds, FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString,
-  StrikethroughStyle, UnderlineStyle, Window, fill, outline, point, px, rems, size,
+  StrikethroughStyle, UnderlineStyle, Window, fill, outline, point, px, size,
 };
-use woocraft_colors::Contrast;
 
 use super::{
   element::inline_code_pad_x,
   parser::{MarkdownBlockQuoteKind, MarkdownInline},
 };
-use crate::{HighlightTheme, TableThemeExt as _, Theme, default_font, step, toward_surface, wash};
+use crate::{HighlightTheme, Size, Theme, default_font, step, toward_surface};
 
 pub(super) struct MarkdownPalette {
   pub(super) foreground: Hsla,
@@ -161,7 +160,7 @@ pub(super) struct MarkdownPalette {
   pub(super) placeholder_background: Hsla,
   pub(super) code_block_background: Hsla,
   pub(super) quote_background: Hsla,
-  /// Header fill, from [`TableThemeExt::table_head`] so markdown tables
+  /// Header fill, from the `sunken` surface so markdown tables
   /// match the data table component.
   pub(super) table_header_background: Hsla,
   pub(super) info: Hsla,
@@ -173,9 +172,10 @@ pub(super) struct MarkdownPalette {
   pub(super) radius: Rems,
   /// Border color of inputs and code surfaces, matching [`crate::Editor`].
   pub(super) input_border: Hsla,
-  /// Row stripe of alternating table rows, matching [`TableThemeExt`].
+  /// Row stripe of alternating table rows, matching
+  /// [`crate::Theme::table_stripe`].
   pub(super) table_stripe: Hsla,
-  /// Header text color, from [`TableThemeExt::table_head_foreground`].
+  /// Header text color, solved against the header surface.
   pub(super) table_head_foreground: Hsla,
   /// Selection highlight, from the theme's own selection color.
   pub(super) selection: Hsla,
@@ -195,33 +195,30 @@ impl MarkdownPalette {
       muted_foreground: theme.muted_foreground,
       link: theme.primary,
       border: theme.border,
-      // Recessed surfaces, solved for the hint ratio against the page rather
-      // than painted as a few percent of the foreground: an alpha is linear in
-      // luminance, so the same 3% was a fainter box on the light page than on
-      // the dark one.
-      inline_code_background: wash(theme.background, Contrast::HINT),
-      placeholder_background: wash(theme.background, Contrast::HINT),
+      // The recessed surfaces come from the theme's solved tokens, not ad-hoc
+      // washes: inline code and quotes are `muted`, placeholders reuse the
+      // `muted` surface, and the code block keeps the editor's own surface.
+      inline_code_background: theme.inline_code,
+      placeholder_background: theme.muted,
       code_block_background: theme.editor_background,
-      // A quote is a neutral surface, not an accent one: `muted` is a tinted
-      // emphasis fill and reads far too loud behind body text.
-      quote_background: wash(theme.background, Contrast::HINT),
-      table_header_background: theme.table_head(),
+      quote_background: theme.muted,
+      table_header_background: theme.sunken,
       info: theme.info,
       success: theme.success,
       warning: theme.warning,
       danger: theme.danger,
       syntax: HighlightTheme::from_theme(theme),
       mono_family: default_font().family,
-      radius: theme.radius,
+      radius: theme.radius_container,
       input_border: theme.input,
-      table_stripe: theme.table_even(),
-      table_head_foreground: theme.table_head_foreground(),
-      selection: theme.selection,
+      table_stripe: theme.table_stripe,
+      table_head_foreground: crate::foreground_for(theme.sunken),
+      selection: theme.state.selected,
       // Markers read as structure, so they sit the same fraction of the way
       // back toward the page as any other faded state.
       list_marker: toward_surface(theme.background, theme.primary, step::TOWARD),
       list_marker_hovered: theme.primary,
-      code_line_height: rems(1.5),
+      code_line_height: Size::Medium.text_line_height(),
     }
   }
 

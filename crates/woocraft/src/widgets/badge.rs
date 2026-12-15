@@ -191,8 +191,8 @@ impl RenderOnce for Badge {
         .right_0()
         .bottom_0()
         .size(size.component_height())
-        .border_1()
-        .border_color(cx.theme().background)
+        .border(size.component_border())
+        .border_color(cx.theme().border)
         .child((*icon).with_size(size))
         .into_any_element(),
     };

@@ -1006,7 +1006,7 @@ fn resize_handle(
           .absolute()
           .right(px(1.))
           .bottom(px(1.))
-          .text_color(cx.theme().muted_foreground.opacity(0.5)),
+          .text_color(cx.theme().muted_foreground.opacity(crate::opacity::FAINT)),
       )
       .child(handle)
       .into_any_element()

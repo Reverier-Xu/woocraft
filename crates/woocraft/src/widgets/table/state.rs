@@ -1356,6 +1356,7 @@ where
         gpui::TextAlign::Left => this.justify_start(),
       })
       .component_size(self.options.size)
+      .text_size(self.options.size.text_size())
       .map(|this| match col_padding {
         Some(padding) => this
           .pl(padding.left)
@@ -1632,6 +1633,7 @@ where
       .w_full()
       .h(self.options.size.table_row_height())
       .flex_shrink_0()
+      .text_size(self.options.size.text_size())
       .text_color(cx.theme().table_head_foreground())
       .refine_style(&style)
       .when(self.cell_selectable, |this| {
@@ -1744,6 +1746,7 @@ where
 
       tr.w_full()
         .h(row_height)
+        .text_size(self.options.size.text_size())
         .when(is_stripe_row, |this| this.bg(cx.theme().table_even()))
         .refine_style(&style)
         // Hover builds on the current state instead of replacing it: a

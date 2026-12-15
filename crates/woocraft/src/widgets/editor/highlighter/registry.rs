@@ -503,7 +503,7 @@ impl StatusColors {
 
   #[inline]
   pub fn info(&self, cx: &App) -> Hsla {
-    self.info.unwrap_or(cx.theme().blue)
+    self.info.unwrap_or(cx.theme().info)
   }
 
   #[inline]
@@ -539,7 +539,7 @@ impl StatusColors {
 
   #[inline]
   pub fn hint(&self, cx: &App) -> Hsla {
-    self.hint.unwrap_or(cx.theme().info)
+    self.hint.unwrap_or(cx.theme().muted_foreground)
   }
 
   #[inline]
@@ -717,5 +717,22 @@ mod tests {
     assert!(registry.language("rs").is_some());
     assert!(registry.language("javascript").is_some());
     assert!(registry.language("js").is_some());
+  }
+
+  /// `StatusColors::info` takes `theme.info` and `hint` takes the secondary
+  /// text role, matching the diagnostics severity mapping (no more `blue` /
+  /// `info` drift between the registry and diagnostics).
+  #[gpui::test]
+  fn status_info_and_hint_use_the_semantic_roles(cx: &mut gpui::TestAppContext) {
+    use super::StatusColors;
+    use crate::ActiveTheme as _;
+
+    cx.update(|cx| {
+      cx.set_global(crate::Theme::default());
+      let theme = cx.theme();
+      let status = StatusColors::default();
+      assert_eq!(status.info(cx), theme.info);
+      assert_eq!(status.hint(cx), theme.muted_foreground);
+    });
   }
 }

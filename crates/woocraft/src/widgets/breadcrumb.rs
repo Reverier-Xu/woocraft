@@ -153,7 +153,9 @@ impl RenderOnce for BreadcrumbItem {
       .text_color(cx.theme().muted_foreground)
       .when(self.is_last, |this| this.text_color(cx.theme().foreground))
       .when(self.disabled, |this| {
-        this.text_color(cx.theme().muted_foreground).opacity(0.7)
+        this
+          .text_color(cx.theme().muted_foreground)
+          .opacity(crate::opacity::DISABLED)
       })
       .when(!self.disabled, |this| {
         this.hover(|this| this.text_color(cx.theme().foreground))

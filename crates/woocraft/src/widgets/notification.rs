@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Button, ButtonVariants, CardStyle, ColorExt, Easing, ElementExt, Icon, IconName,
-  Presence, Size, StyleSized, StyledExt, Transition, duration, h_flex, v_flex,
+  Presence, Size, StyleSized, StyledExt, Transition, duration, h_flex, opacity, v_flex,
 };
 
 /// Handler type invoked when a notification (or its action) is clicked.
@@ -63,12 +63,12 @@ impl NotificationType {
     }
   }
 
-  fn color(&self, cx: &App) -> gpui::Hsla {
+  fn color(&self, theme: &crate::Theme) -> gpui::Hsla {
     match self {
-      Self::Info => cx.theme().primary,
-      Self::Success => cx.theme().success,
-      Self::Warning => cx.theme().warning,
-      Self::Error => cx.theme().danger,
+      Self::Info => theme.info,
+      Self::Success => theme.success,
+      Self::Warning => theme.warning,
+      Self::Error => theme.danger,
     }
   }
 }
@@ -634,7 +634,7 @@ impl NotificationCard {
 
 impl RenderOnce for NotificationCard {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let icon_color = self.data.type_.color(cx);
+    let icon_color = self.data.type_.color(cx.theme());
     let icon = self.data.icon.unwrap_or_else(|| self.data.type_.icon());
     let progress_ratio = self.state.read(cx).progress_ratio(self.id);
 
@@ -674,10 +674,10 @@ impl RenderOnce for NotificationCard {
         h_flex()
           .w_full()
           .items_center()
-          .bg(icon_color.opacity(0.2))
+          .bg(icon_color.opacity(opacity::FAINT))
           .pl_2()
           .container_gap(self.size)
-          .rounded(cx.theme().radius)
+          .rounded(self.size.component_radius())
           .child(icon.text_color(icon_color))
           .child(
             v_flex()
@@ -738,7 +738,7 @@ impl RenderOnce for NotificationCard {
             .w_full()
             .h(rems(0.125))
             .rounded(px(1.))
-            .bg(cx.theme().border.opacity(0.35))
+            .bg(crate::track_color(cx.theme()))
             .child(
               div()
                 .h_full()
@@ -826,7 +826,19 @@ impl Render for NotificationState {
 
 #[cfg(test)]
 mod tests {
-  use crate::{Button, ButtonVariants as _};
+  use crate::{Button, ButtonVariants as _, NotificationType};
+
+  /// The Info notification takes the `info` role, not `primary`, so it matches
+  /// the Button/Tag Info variants.
+  #[test]
+  fn info_notification_uses_the_info_role() {
+    let theme = crate::Theme::default();
+    assert_eq!(NotificationType::Info.color(&theme), theme.info);
+    assert_ne!(NotificationType::Info.color(&theme), theme.primary);
+    assert_eq!(NotificationType::Success.color(&theme), theme.success);
+    assert_eq!(NotificationType::Warning.color(&theme), theme.warning);
+    assert_eq!(NotificationType::Error.color(&theme), theme.danger);
+  }
 
   /// The close button's highlight is translucent, so it composites onto the
   /// popover surface and the tinted header alike.

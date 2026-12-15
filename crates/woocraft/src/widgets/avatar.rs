@@ -179,9 +179,8 @@ impl RenderOnce for Avatar {
       .flex_shrink_0()
       .rounded_full()
       .overflow_hidden()
-      .text_color(cx.theme().background)
       .border_1()
-      .border_color(cx.theme().background)
+      .border_color(cx.theme().border)
       .when(self.name.is_none() && self.src.is_none(), |this| {
         let color = self.bg_color.unwrap_or(cx.theme().primary);
 

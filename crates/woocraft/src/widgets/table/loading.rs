@@ -52,9 +52,9 @@ impl RenderOnce for LoadingRow {
     let paddings = self.size.container_padding();
     let height = self.size.table_row_height() * 0.5;
     let placeholder_color = if self.header {
-      cx.theme().foreground.opacity(0.08)
+      cx.theme().state.active
     } else {
-      cx.theme().foreground.opacity(0.06)
+      cx.theme().state.hover
     };
     let placeholder = |w| {
       div()

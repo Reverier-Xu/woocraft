@@ -106,7 +106,7 @@ impl DiagnosticSeverity {
       Self::Error => bg.blend(theme.danger.opacity(0.2)),
       Self::Warning => bg.blend(theme.warning.opacity(0.2)),
       Self::Info => bg.blend(theme.info.opacity(0.2)),
-      Self::Hint => bg.blend(theme.info.opacity(0.2)),
+      Self::Hint => bg.blend(theme.muted_foreground.opacity(0.2)),
     }
   }
 
@@ -116,7 +116,7 @@ impl DiagnosticSeverity {
       Self::Error => theme.danger,
       Self::Warning => theme.warning,
       Self::Info => theme.info,
-      Self::Hint => theme.info,
+      Self::Hint => theme.muted_foreground,
     }
   }
 
@@ -126,7 +126,7 @@ impl DiagnosticSeverity {
       Self::Error => theme.danger,
       Self::Warning => theme.warning,
       Self::Info => theme.info,
-      Self::Hint => theme.info,
+      Self::Hint => theme.muted_foreground,
     }
   }
 
@@ -135,7 +135,7 @@ impl DiagnosticSeverity {
       Self::Error => Some(cx.theme().danger),
       Self::Warning => Some(cx.theme().warning),
       Self::Info => Some(cx.theme().info),
-      Self::Hint => Some(cx.theme().info),
+      Self::Hint => Some(cx.theme().muted_foreground),
     };
 
     HighlightStyle {

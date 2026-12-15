@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
   ActiveTheme, CardStyle, Disableable, Divider, ElementExt, Icon, IconLabel, IconName, Kbd,
-  Selectable, Size, StyleSized,
+  Selectable, Sizable, Size, StyleSized,
   actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
   h_flex, t, v_flex,
   widgets::{Button, ButtonVariants, Scrollbar, ScrollbarAxis},
@@ -1075,7 +1075,12 @@ impl PopupMenu {
         let show_link_icon = *is_link && self.external_link_icon;
         // The resolved binding is cached per item on the menu, see
         // `PopupMenu::key_bindings`.
-        let key = self.key_bindings.get(ix).cloned().flatten().map(Kbd::new);
+        let key = self
+          .key_bindings
+          .get(ix)
+          .cloned()
+          .flatten()
+          .map(|keystroke| Kbd::new(keystroke).with_size(self.size));
         let has_key = key.is_some();
         let has_right_check = right_check_icon.is_some();
         let label = label.clone();

@@ -273,11 +273,11 @@ impl RenderOnce for Editor {
       .when(self.appearance, |this| {
         this
           .bg(bg)
-          .rounded(cx.theme().radius)
+          .rounded(self.size.component_radius())
           .when(self.bordered, |this| {
             this
               .border_color(cx.theme().input)
-              .border_1()
+              .border(self.size.component_border())
               .when(focused && self.focus_bordered, |this| {
                 this.border_color(cx.theme().info)
               })

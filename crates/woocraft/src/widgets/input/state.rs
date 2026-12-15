@@ -227,30 +227,30 @@ impl RenderOnce for Input {
           .bg(bg)
           .corner_radius(Corners {
             top_left: if self.border_corners.top_left {
-              cx.theme().radius
+              self.size.component_radius()
             } else {
               rems(0.)
             },
             top_right: if self.border_corners.top_right {
-              cx.theme().radius
+              self.size.component_radius()
             } else {
               rems(0.)
             },
             bottom_left: if self.border_corners.bottom_left {
-              cx.theme().radius
+              self.size.component_radius()
             } else {
               rems(0.)
             },
             bottom_right: if self.border_corners.bottom_right {
-              cx.theme().radius
+              self.size.component_radius()
             } else {
               rems(0.)
             },
           })
           // The border is always there, only transparent when the input is
-          // unbordered: `component_py` reserves that pixel, so dropping it would
-          // make an unbordered input 2px shorter than a bordered one.
-          .border_1()
+          // unbordered: `component_size` declares the rem border and
+          // `component_py` reserves it, so dropping it would make an
+          // unbordered input 2px shorter than a bordered one.
           .border_color(if self.bordered {
             cx.theme().input
           } else {

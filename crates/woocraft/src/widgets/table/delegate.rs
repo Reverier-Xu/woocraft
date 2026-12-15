@@ -93,7 +93,11 @@ pub trait TableDelegate: Sized + 'static {
     h_flex()
       .size_full()
       .justify_center()
-      .text_color(cx.theme().muted_foreground.opacity(0.6))
+      .text_color(
+        cx.theme()
+          .muted_foreground
+          .opacity(crate::opacity::DISABLED),
+      )
       .child(Icon::new(IconName::Table).size_12())
       .into_any_element()
   }

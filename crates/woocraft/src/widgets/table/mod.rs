@@ -34,7 +34,6 @@
 //! - Custom cell renderers should avoid blocking operations
 
 use gpui::{Edges, Pixels};
-use woocraft_colors::Contrast;
 
 use crate::Size;
 
@@ -96,16 +95,15 @@ impl TableThemeExt for crate::Theme {
   }
 
   fn table_head(&self) -> gpui::Hsla {
-    self.title_bar
+    self.sunken
   }
 
   fn table_head_foreground(&self) -> gpui::Hsla {
-    self.foreground
+    crate::foreground_for(self.sunken)
   }
 
   fn table_even(&self) -> gpui::Hsla {
-    // A solved wash, like the hover/active steps below it.
-    crate::wash(self.background, Contrast::HINT)
+    self.table_stripe
   }
 
   /// The shared hover state, so a table row matches a flat button, a list row
@@ -118,5 +116,43 @@ impl TableThemeExt for crate::Theme {
   /// reserved for the foreground.
   fn table_active(&self) -> gpui::Hsla {
     self.state.selected
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use woocraft_colors::Contrast;
+
+  use super::TableThemeExt;
+  use crate::Theme;
+
+  /// The table role shim forwards to the semantic surface tokens, and the
+  /// header foreground is solved against the header surface (not borrowed from
+  /// the page).
+  #[test]
+  fn table_roles_forward_to_semantic_tokens() {
+    for is_dark in [false, true] {
+      let theme = if is_dark {
+        Theme::default().with_mode(crate::ThemeMode::Dark)
+      } else {
+        Theme::default()
+      };
+
+      assert_eq!(theme.table_head(), theme.sunken);
+      assert_eq!(theme.table_even(), theme.table_stripe);
+      assert_eq!(theme.table_hover(), theme.state.hover);
+      assert_eq!(theme.table_active(), theme.state.selected);
+
+      let head_fg = theme.table_head_foreground();
+      assert_eq!(head_fg, crate::foreground_for(theme.sunken));
+      let achieved = Contrast::ratio_of_tones(
+        crate::tone_of_hsla(theme.sunken),
+        crate::tone_of_hsla(head_fg),
+      );
+      assert!(
+        achieved >= Contrast::BODY_TEXT - 0.05,
+        "header foreground only reaches {achieved:.2}:1 against the header surface"
+      );
+    }
   }
 }

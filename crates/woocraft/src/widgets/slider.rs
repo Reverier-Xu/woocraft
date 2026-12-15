@@ -805,9 +805,11 @@ pub(crate) const THUMB_RADIUS_EM: f32 = 0.125;
 /// How solid the pill is at rest, and how much more solid it gets on hover.
 ///
 /// Translucent enough that the rail's fill reads through it, so the pill
-/// belongs to the track it stands on rather than covering it.
-pub(crate) const THUMB_OPACITY_REST: f32 = 0.6;
-pub(crate) const THUMB_OPACITY_HOVER: f32 = 0.2;
+/// belongs to the track it stands on rather than covering it. At rest it sits
+/// at the disabled opacity and lifts to the quiet opacity on hover, keeping
+/// the ramp on the design-token scale instead of a private alpha table.
+pub(crate) const THUMB_OPACITY_REST: f32 = opacity::DISABLED;
+pub(crate) const THUMB_OPACITY_HOVER: f32 = opacity::QUIET - opacity::DISABLED;
 
 impl RailGeometry {
   /// The painted position of a share along the travel range.
@@ -1415,7 +1417,7 @@ impl RenderOnce for Slider {
           .children({
             let minor = self.size.em(TICK_HEIGHT_EM).to_pixels(rem);
             let major = self.size.em(MAJOR_TICK_HEIGHT_EM).to_pixels(rem);
-            let border = cx.theme().muted_foreground.opacity(0.45);
+            let border = cx.theme().muted_foreground.opacity(opacity::FAINT);
             tick_marks
               .into_iter()
               .map(|(pct, is_major)| {

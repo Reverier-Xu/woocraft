@@ -10,7 +10,7 @@ use std::{
   sync::Arc,
 };
 
-use gpui::{App, AppContext, Axis, Entity, WeakEntity, Window, px};
+use gpui::{App, AppContext, Axis, Entity, Pixels, WeakEntity, Window, px};
 
 use super::{
   Dock, DockArea, DockLayout, NodeId, PaneRef, PaneTree, PanelId, PanelInfo, PanelRegistry,
@@ -44,6 +44,10 @@ pub(crate) struct DockRegion {
   pub(crate) dock: Option<WeakEntity<Dock>>,
   /// Whether tab groups in this region may be closed (docks disallow it).
   pub(crate) tab_closable: bool,
+  /// Root font size captured from the last render; used to resolve the
+  /// rem-based `PANEL_MIN_SIZE` fallback when a split has no live mirror to
+  /// read sizes from.
+  rem_size: Pixels,
 }
 
 impl DockRegion {
@@ -55,7 +59,14 @@ impl DockRegion {
       split_mirrors: HashMap::new(),
       dock: None,
       tab_closable: true,
+      rem_size: px(16.),
     }
+  }
+
+  /// Records the root font size of the last windowed render, so windowless
+  /// serialization (`to_panel_state`) resolves rems at the right size.
+  pub(crate) fn set_rem_size(&mut self, rem_size: Pixels) {
+    self.rem_size = rem_size;
   }
 
   /// Marks this region as belonging to a dock.
@@ -249,7 +260,7 @@ impl DockRegion {
             Some(stack) => stack.read(cx).sizes(cx),
             None => sizes
               .iter()
-              .map(|slot| slot.unwrap_or_else(|| PANEL_MIN_SIZE.to_pixels(px(16.))))
+              .map(|slot| slot.unwrap_or_else(|| PANEL_MIN_SIZE.to_pixels(region.rem_size)))
               .collect(),
           };
           state.info = PanelInfo::stack(sizes, axis);

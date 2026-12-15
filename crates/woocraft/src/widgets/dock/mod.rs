@@ -1044,6 +1044,20 @@ impl Render for DockArea {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     self.apply_pending_drag_move(window, cx);
 
+    // Record the current root font size so windowless serialization resolves
+    // the rem-based panel minimum at the right size (non-16px roots, zoom).
+    let rem_size = window.rem_size();
+    self.center_region.set_rem_size(rem_size);
+    self
+      .left_dock
+      .update(cx, |dock, _| dock.region.set_rem_size(rem_size));
+    self
+      .bottom_dock
+      .update(cx, |dock, _| dock.region.set_rem_size(rem_size));
+    self
+      .right_dock
+      .update(cx, |dock, _| dock.region.set_rem_size(rem_size));
+
     let view = cx.entity().clone();
 
     div()

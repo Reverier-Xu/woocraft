@@ -229,44 +229,19 @@ impl WidgetGroup {
   fn button_active_border_color(
     variant: ButtonVariant, outline: bool, disabled: bool, cx: &App,
   ) -> Hsla {
-    let theme = cx.theme();
-    let transparent = Hsla::transparent_black();
-
-    let base_border = match variant {
-      ButtonVariant::Primary => theme.primary,
-      ButtonVariant::Success => theme.success,
-      ButtonVariant::Warning => theme.warning,
-      ButtonVariant::Info => theme.info,
-      ButtonVariant::Default => theme.border,
-      ButtonVariant::Link | ButtonVariant::Flat => transparent,
-      ButtonVariant::Danger => theme.danger,
-    };
-
-    let mut color = if matches!(variant, ButtonVariant::Flat | ButtonVariant::Link) {
-      base_border
-    } else if outline {
-      if variant == ButtonVariant::Default {
-        theme.foreground
-      } else {
-        base_border
-      }
-    } else {
-      base_border
-    };
-
-    if disabled {
-      color.a *= 0.6;
-    }
-
-    color
+    // Reuse the button's own variant→role resolution so the group's active
+    // seam always matches the button it borders; the disabled dimming comes
+    // from the same computed palette.
+    crate::widgets::button::compute_button_colors(variant, outline, disabled, cx.theme()).border
   }
 
   fn input_active_border_color(disabled: bool, cx: &App) -> Hsla {
-    let mut color = cx.theme().info;
+    let color = cx.theme().info;
     if disabled {
-      color.a *= 0.6;
+      color.opacity(opacity::DISABLED)
+    } else {
+      color
     }
-    color
   }
 
   fn active_border_color(
@@ -498,6 +473,7 @@ mod tests {
   use gpui::{App, Hsla, TestAppContext};
 
   use super::WidgetGroup;
+  use crate::{ActiveTheme as _, ButtonVariant};
 
   /// A flat group's seam is transparent, not absent.
   ///
@@ -531,6 +507,39 @@ mod tests {
         WidgetGroup::divider_color(None, Some(accent), true, false, cx),
         accent
       );
+    });
+  }
+
+  /// The group's active seam reuses the button's variant→role table, so a
+  /// group border never drifts from the button it borders.
+  #[gpui::test]
+  fn the_active_seam_reuses_the_button_palette(cx: &mut TestAppContext) {
+    cx.update(|cx: &mut App| {
+      cx.set_global(crate::Theme::default());
+      let theme = cx.theme();
+      for variant in [
+        ButtonVariant::Primary,
+        ButtonVariant::Success,
+        ButtonVariant::Warning,
+        ButtonVariant::Info,
+        ButtonVariant::Danger,
+        ButtonVariant::Default,
+        ButtonVariant::Flat,
+        ButtonVariant::Link,
+      ] {
+        for outline in [false, true] {
+          for disabled in [false, true] {
+            let seam = WidgetGroup::button_active_border_color(variant, outline, disabled, cx);
+            let expected =
+              crate::widgets::button::compute_button_colors(variant, outline, disabled, theme)
+                .border;
+            assert_eq!(
+              seam, expected,
+              "{variant:?} outline={outline} disabled={disabled}"
+            );
+          }
+        }
+      }
     });
   }
 }

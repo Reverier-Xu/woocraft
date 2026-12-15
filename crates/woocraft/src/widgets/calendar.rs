@@ -632,11 +632,7 @@ impl Calendar {
       // Day/month/year cell edge is 2.25em of the size tier (2.25rem at
       // Medium), so the cell grid scales with the calendar's size.
       .size(self.size.em(2.25))
-      .map(|this| match self.size {
-        Size::Small => this.rounded(cx.theme().radius / 2.0),
-        Size::Large => this.rounded(cx.theme().radius * 2.0),
-        _ => this.rounded(cx.theme().radius),
-      })
+      .rounded(self.size.component_radius())
       .justify_center()
       .when(muted, |this| {
         this.text_color(if disabled {
@@ -841,5 +837,35 @@ impl RenderOnce for Calendar {
       .when(view_mode.is_year(), |this| {
         this.child(self.render_years(window, cx))
       })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::{Size, Theme};
+
+  /// The calendar's day/month/year cells use the canonical tier radius, not a
+  /// third `radius / 2` / `radius * 2` scale keyed off the Medium value. The
+  /// three tiers stay strictly ordered and distinct from the old scale.
+  #[test]
+  fn calendar_cells_use_the_canonical_tier_radius() {
+    let theme = Theme::default();
+
+    // The old third scale: Small = radius / 2, Large = radius * 2.
+    assert_ne!(
+      Size::Small.component_radius(),
+      theme.radius / 2.0,
+      "Small cells must not collapse to half the Medium radius"
+    );
+    assert_ne!(
+      Size::Large.component_radius(),
+      theme.radius * 2.0,
+      "Large cells must not balloon to double the Medium radius"
+    );
+
+    // Canonical tier radii stay strictly ordered, matching the size ramp.
+    assert!(Size::Small.component_radius().0 < Size::Medium.component_radius().0);
+    assert!(Size::Medium.component_radius().0 < Size::Large.component_radius().0);
+    assert_eq!(Size::Medium.component_radius(), theme.radius);
   }
 }

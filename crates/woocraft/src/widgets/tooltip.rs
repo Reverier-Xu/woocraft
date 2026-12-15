@@ -4,8 +4,8 @@ use gpui::{
 };
 
 use crate::{
-  ActiveTheme, CardStyle, Easing, Kbd, Presence, Size, StyleSized, StyledExt, Transition, duration,
-  h_flex,
+  ActiveTheme, CardStyle, Easing, Kbd, Presence, Sizable, Size, StyleSized, StyledExt, Transition,
+  duration, h_flex,
 };
 
 type TooltipElementBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -138,7 +138,7 @@ impl Render for TooltipView {
             .text_size(self.size.text_size())
             .flex_shrink_0()
             .text_color(cx.theme().muted_foreground)
-            .child(kbd),
+            .child(kbd.with_size(self.size)),
         )
       })
   }

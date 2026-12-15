@@ -10,7 +10,7 @@ use gpui::{
   px,
 };
 
-use crate::{ActiveTheme, Size, StyledExt, h_flex};
+use crate::{ActiveTheme, StyledExt, h_flex};
 
 /// Line style for divider rendering.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -170,7 +170,6 @@ impl RenderOnce for Divider {
             .flex_shrink_0()
             .px_2()
             .py_1()
-            .text_size(Size::Medium.text_size())
             .text_color(cx.theme().foreground)
             .child(label),
         )

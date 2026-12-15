@@ -154,7 +154,7 @@ impl RenderOnce for ListItem {
       .component_gap(self.size)
       .component_min_h(self.size)
       .component_rounded(self.size)
-      .text_base()
+      .text_size(self.size.text_size())
       .text_color(base_fg)
       .relative()
       .items_center()

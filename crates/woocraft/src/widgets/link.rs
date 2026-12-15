@@ -67,8 +67,8 @@ impl RenderOnce for Link {
       .when(!self.disabled, |this| {
         this
           .cursor_pointer()
-          .hover(|this| this.opacity(0.85))
-          .active(|this| this.opacity(0.7))
+          .hover(|this| this.opacity(crate::opacity::QUIET))
+          .active(|this| this.opacity(crate::opacity::QUIET))
           .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
           })

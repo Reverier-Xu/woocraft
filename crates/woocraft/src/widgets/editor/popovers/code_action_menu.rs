@@ -13,7 +13,7 @@ const MAX_MENU_HEIGHT: Rems = rems(30.);
 
 use super::editor_popover;
 use crate::{
-  ActiveTheme, IndexPath, Selectable, Size, actions, h_flex,
+  ActiveTheme, IndexPath, Selectable, actions, h_flex,
   widgets::{
     editor as input,
     editor::InputState,
@@ -89,7 +89,6 @@ impl RenderOnce for MenuItem {
       .id(self.ix)
       .gap_2()
       .p_1()
-      .text_size(Size::Medium.text_size())
       .line_height(relative(1.))
       .rounded(cx.theme().radius.half())
       // A popover is painted on the card, and the theme solves the hover state
@@ -97,8 +96,8 @@ impl RenderOnce for MenuItem {
       .hover(|this| this.bg(cx.theme().state.hover))
       .when(self.selected, |this| {
         this
-          .bg(cx.theme().accent)
-          .text_color(cx.theme().accent_foreground)
+          .bg(cx.theme().state.selected)
+          .text_color(cx.theme().state.selected_foreground)
       })
       .child(div().child(StyledText::new(item.action.title.clone()).with_highlights(highlights)))
       .children(self.children)

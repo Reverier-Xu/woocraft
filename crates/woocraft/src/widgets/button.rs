@@ -372,20 +372,20 @@ impl_sizable!(Button);
 impl_styled!(Button);
 impl_parent_element!(Button);
 
-struct ButtonColors {
-  bg: Hsla,
-  fg: Hsla,
-  border: Hsla,
-  hover_bg: Hsla,
+pub(crate) struct ButtonColors {
+  pub(crate) bg: Hsla,
+  pub(crate) fg: Hsla,
+  pub(crate) border: Hsla,
+  pub(crate) hover_bg: Hsla,
   /// Hover for an already-selected button: one step past `selected_bg` rather
   /// than back down to `hover_bg`.
-  selected_hover_bg: Hsla,
-  active_bg: Hsla,
-  selected_bg: Hsla,
-  selected_fg: Hsla,
+  pub(crate) selected_hover_bg: Hsla,
+  pub(crate) active_bg: Hsla,
+  pub(crate) selected_bg: Hsla,
+  pub(crate) selected_fg: Hsla,
 }
 
-fn compute_button_colors(
+pub(crate) fn compute_button_colors(
   variant: ButtonVariant, outline: bool, disabled: bool, theme: &crate::Theme,
 ) -> ButtonColors {
   // One set of translucent layers serves every surface: the layer composites

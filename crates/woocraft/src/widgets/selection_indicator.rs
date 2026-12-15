@@ -127,7 +127,7 @@ impl RenderOnce for SelectionIndicator {
           .flex_none()
           .size(size.component_height() * 0.5)
           .rounded(size.component_radius())
-          .border_1()
+          .border(size.component_border())
           .border_color(border)
           .bg(fill)
           .child(
@@ -137,12 +137,12 @@ impl RenderOnce for SelectionIndicator {
               .justify_center()
               .border(size.em(0.125))
               .rounded(size.component_radius())
-              .border_color(cx.theme().background)
+              .border_color(cx.theme().primary_foreground)
               .when_some(mark_opacity, |this, (mark, opacity)| {
                 this.child(
                   Icon::new(mark)
                     .with_size(size)
-                    .text_color(cx.theme().background)
+                    .text_color(cx.theme().primary_foreground)
                     .opacity(opacity),
                 )
               }),
