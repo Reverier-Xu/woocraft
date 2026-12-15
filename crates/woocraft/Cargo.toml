@@ -57,7 +57,7 @@ tree-sitter-html              = { workspace = true, optional = true }
 tree-sitter-java              = { workspace = true, optional = true }
 tree-sitter-javascript        = { workspace = true, optional = true }
 tree-sitter-jsdoc             = { workspace = true, optional = true }
-tree-sitter-json              = { workspace = true }
+tree-sitter-json              = { workspace = true, optional = true }
 tree-sitter-julia             = { workspace = true, optional = true }
 tree-sitter-kotlin-sg         = { workspace = true, optional = true }
 tree-sitter-lua               = { workspace = true, optional = true }
@@ -88,7 +88,6 @@ woocraft-colors   = { workspace = true }
 woocraft-terminal = { workspace = true, optional = true }
 
 # For assets embedding, optional and workspace to avoid unnecessary dependency for users who don't need it.
-gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 rust-embed    = { workspace = true, optional = true }
 rust-i18n     = { workspace = true }
 zstd          = { workspace = true, optional = true }
@@ -103,6 +102,10 @@ tracing-subscriber = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# `gpui_platform` is re-exported from `woocraft`; the Wayland/X11 windowing
+# backends are Linux-only, so request those features here rather than on every
+# target.
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 # OpenGL context for the `media` feature's GPU video transport. Linux only;
 # other platforms report the composition transport as unsupported and stay on
 # the software path.
@@ -118,8 +121,9 @@ futures = { workspace = true }
 zbus = { workspace = true, features = ["proxy", "service"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
 objc2 = { workspace = true, optional = true }
-objc2-app-kit = { workspace = true, features = [
+objc2-app-kit = { workspace = true, optional = true, features = [
   "NSApplication",
   "NSImage",
   "NSMenu",
@@ -134,6 +138,7 @@ objc2-foundation = { workspace = true, optional = true, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_UI_Shell",
@@ -255,8 +260,6 @@ default = ["resources", "tree-sitter-languages", "terminal", "markdown"]
 # checked task.
 markdown = ["dep:pulldown-cmark", "resources"]
 media = [
-  "image/png",
-  "image/jpeg",
   "dep:libmpv2",
   "dep:libmpv2-sys",
   "dep:glutin",
@@ -269,6 +272,7 @@ tray = [
   "image/png",
   "image/ico",
   "dep:objc2",
+  "dep:objc2-app-kit",
   "dep:objc2-foundation",
 ]
 tree-sitter-languages = [
@@ -290,6 +294,7 @@ tree-sitter-languages = [
   "dep:tree-sitter-java",
   "dep:tree-sitter-javascript",
   "dep:tree-sitter-jsdoc",
+  "dep:tree-sitter-json",
   "dep:tree-sitter-julia",
   "dep:tree-sitter-kotlin-sg",
   "dep:tree-sitter-lua",

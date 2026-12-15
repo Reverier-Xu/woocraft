@@ -9,9 +9,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
+#[cfg(feature = "tree-sitter-languages")]
+use crate::widgets::editor::highlighter::languages;
 use crate::{
-  ActiveTheme, ThemeColors, ThemeMode, ThemeTokens,
-  widgets::editor::highlighter::{Language, languages},
+  ActiveTheme, ThemeColors, ThemeMode, ThemeTokens, widgets::editor::highlighter::Language,
 };
 
 pub(super) const HIGHLIGHT_NAMES: [&str; 40] = [
@@ -648,16 +649,23 @@ impl LanguageRegistry {
   /// languages and themes.
   pub fn singleton() -> &'static LazyLock<LanguageRegistry> {
     static INSTANCE: LazyLock<LanguageRegistry> = LazyLock::new(|| LanguageRegistry {
-      languages: RwLock::new(
-        languages::Language::all()
-          .map(|language| {
-            (
-              SharedString::from(language.name().to_string()),
-              language.config(),
-            )
-          })
-          .collect(),
-      ),
+      languages: RwLock::new({
+        #[cfg(feature = "tree-sitter-languages")]
+        {
+          languages::Language::all()
+            .map(|language| {
+              (
+                SharedString::from(language.name().to_string()),
+                language.config(),
+              )
+            })
+            .collect()
+        }
+        #[cfg(not(feature = "tree-sitter-languages"))]
+        {
+          HashMap::new()
+        }
+      }),
     });
     &INSTANCE
   }
@@ -694,6 +702,7 @@ mod tests {
   use crate::widgets::editor::highlighter::LanguageConfig;
 
   #[test]
+  #[cfg(feature = "tree-sitter-languages")]
   fn test_registry() {
     use super::LanguageRegistry;
     let registry = LanguageRegistry::singleton();

@@ -1,11 +1,12 @@
 use gpui::SharedString;
 
+#[cfg(feature = "tree-sitter-languages")]
 use crate::widgets::editor::highlighter::LanguageConfig;
 
 #[cfg(not(feature = "tree-sitter-languages"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, enum_iterator::Sequence)]
 pub enum Language {
-  Json,
+  Plain,
 }
 
 #[cfg(feature = "tree-sitter-languages")]
@@ -83,7 +84,7 @@ impl Language {
 
   pub fn name(&self) -> &'static str {
     #[cfg(not(feature = "tree-sitter-languages"))]
-    return "json";
+    return "text";
 
     #[cfg(feature = "tree-sitter-languages")]
     match self {
@@ -143,7 +144,7 @@ impl Language {
     #[cfg_attr(not(feature = "tree-sitter-languages"), allow(unused))] s: &str,
   ) -> Self {
     #[cfg(not(feature = "tree-sitter-languages"))]
-    return Self::Json;
+    return Self::Plain;
 
     #[cfg(feature = "tree-sitter-languages")]
     match s {
@@ -253,18 +254,8 @@ impl Language {
   /// Return the language info for the language.
   ///
   /// (language, query, injection, locals)
+  #[cfg(feature = "tree-sitter-languages")]
   pub(super) fn config(&self) -> LanguageConfig {
-    #[cfg(not(feature = "tree-sitter-languages"))]
-    let (language, query, injection, locals) = match self {
-      Self::Json => (
-        tree_sitter_json::LANGUAGE.into(),
-        include_str!("languages/json/highlights.scm"),
-        "",
-        "",
-      ),
-    };
-
-    #[cfg(feature = "tree-sitter-languages")]
     let (language, query, injection, locals) = match self {
       Self::Agda => (
         tree_sitter_agda::LANGUAGE.into(),
