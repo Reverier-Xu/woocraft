@@ -176,17 +176,21 @@ impl Contrast {
     (lighter + 5.0) / (darker + 5.0)
   }
 
-  /// The lightest tone at or above `tone` that reaches `ratio` against it.
+  /// The closest tone at or above `tone` that reaches `ratio` against it.
   ///
-  /// Returns `None` when no tone on the scale can reach `ratio`, which is the
-  /// honest answer for a request like "4.5:1 against white".
+  /// A ratio is reachable from a whole range of lighter tones; the useful
+  /// answer is the nearest one, not the far end of the scale. Returns `None`
+  /// when no lighter tone can reach `ratio`, which is the honest answer for a
+  /// request like "4.5:1 against white".
   pub fn lighter(tone: Tone, ratio: f64) -> Option<Tone> {
     Self::solve_contrast(tone, ratio, true)
   }
 
-  /// The darkest tone at or below `tone` that reaches `ratio` against it.
+  /// The closest tone at or below `tone` that reaches `ratio` against it.
   ///
-  /// Returns `None` when no tone on the scale can reach `ratio`.
+  /// A ratio is reachable from a whole range of darker tones; the useful
+  /// answer is the nearest one, not the far end of the scale. Returns `None`
+  /// when no darker tone can reach `ratio`.
   pub fn darker(tone: Tone, ratio: f64) -> Option<Tone> {
     Self::solve_contrast(tone, ratio, false)
   }
@@ -220,7 +224,11 @@ impl Contrast {
   }
 
   fn solve_contrast(tone: Tone, ratio: f64, lighter: bool) -> Option<Tone> {
-    if !(Self::MIN..=Self::MAX).contains(&ratio) || tone.value() <= 0.0 || tone.value() >= 100.0 {
+    // Endpoints are only rejected when the requested direction has nothing
+    // left to offer: black has a lighter neighbour and white has a darker one,
+    // so both must be solvable. The target-range and polarity checks below
+    // already reject "lighter than white" and "darker than black".
+    if !(Self::MIN..=Self::MAX).contains(&ratio) {
       return None;
     }
 
@@ -345,6 +353,47 @@ mod tests {
       Contrast::darker(Tone::new(90.0), Contrast::BODY_TEXT).expect("black is reachable");
     assert!(darker <= Tone::new(90.0));
     assert!(Contrast::ratio_of_tones(Tone::new(90.0), darker) >= Contrast::BODY_TEXT);
+  }
+
+  #[test]
+  fn lighter_and_darker_return_the_nearest_tone() {
+    let surface = Tone::new(20.0);
+    let lighter = Contrast::lighter(surface, Contrast::BODY_TEXT).expect("reachable");
+    assert!(Contrast::ratio_of_tones(surface, lighter) >= Contrast::BODY_TEXT);
+    assert!(
+      lighter.value() < 80.0,
+      "lighter should be the nearest tone, not white: {}",
+      lighter.value()
+    );
+
+    let dark_surface = Tone::new(80.0);
+    let darker = Contrast::darker(dark_surface, Contrast::BODY_TEXT).expect("reachable");
+    assert!(Contrast::ratio_of_tones(dark_surface, darker) >= Contrast::BODY_TEXT);
+    assert!(
+      darker.value() > 20.0,
+      "darker should be the nearest tone, not black: {}",
+      darker.value()
+    );
+  }
+
+  #[test]
+  fn endpoints_solve_in_the_opposite_direction() {
+    // Black has no darker neighbour, but a lighter foreground exists.
+    let from_black = Contrast::lighter(Tone::MIN, Contrast::BODY_TEXT).expect("white is reachable");
+    assert!(from_black > Tone::MIN);
+    assert!(Contrast::ratio_of_tones(Tone::MIN, from_black) >= Contrast::BODY_TEXT);
+
+    // White has no lighter neighbour, but a darker foreground exists.
+    let from_white = Contrast::darker(Tone::MAX, Contrast::BODY_TEXT).expect("black is reachable");
+    assert!(from_white < Tone::MAX);
+    assert!(Contrast::ratio_of_tones(Tone::MAX, from_white) >= Contrast::BODY_TEXT);
+  }
+
+  #[test]
+  fn endpoints_in_the_wrong_direction_return_none() {
+    // Nothing is lighter than white or darker than black.
+    assert!(Contrast::lighter(Tone::MAX, Contrast::BODY_TEXT).is_none());
+    assert!(Contrast::darker(Tone::MIN, Contrast::BODY_TEXT).is_none());
   }
 
   #[test]
