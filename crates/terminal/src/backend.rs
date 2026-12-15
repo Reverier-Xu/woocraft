@@ -8,7 +8,7 @@
 use std::{
   borrow::Cow,
   sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex, OnceLock, PoisonError,
     atomic::{AtomicBool, AtomicU64, Ordering},
   },
 };
@@ -62,12 +62,16 @@ impl PtySender {
   }
 
   /// Writes raw bytes into the PTY.
-  pub(crate) fn notify(&self, bytes: impl Into<Cow<'static, [u8]>>) {
-    let bytes = bytes.into();
+  pub(crate) fn notify(&self, bytes: impl AsRef<[u8]>) {
+    let bytes = bytes.as_ref();
     // The event loop hangs if zero bytes are sent through.
     if bytes.is_empty() {
       return;
     }
+    // The event loop runs on its own thread and outlives this call, so the
+    // bytes must be owned (`Msg::Input` holds a `Cow<'static, [u8]>`). The
+    // copy is made once, here, so callers can hand in borrowed slices.
+    let bytes = Cow::Owned(bytes.to_vec());
     if let Err(error) = self.lock().send(Msg::Input(bytes)) {
       debug!("failed to write to pty: {error}");
     }
@@ -89,13 +93,20 @@ impl PtySender {
   }
 
   fn lock(&self) -> std::sync::MutexGuard<'_, EventLoopSender> {
-    self.sender.lock().expect("pty sender mutex poisoned")
+    self.sender.lock().unwrap_or_else(PoisonError::into_inner)
   }
 }
 
 // ---------------------------------------------------------------------------
 // Session lifecycle
 // ---------------------------------------------------------------------------
+
+/// Capacity of the host event channel.
+///
+/// Bounds the memory a stalled host can pin while events (mostly `Wakeup`s)
+/// queue up. `Wakeup`s coalesce under pressure (see [`Lifecycle::send`]); the
+/// rare, must-deliver events apply backpressure instead of being dropped.
+const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 /// The host event channel plus the child lifecycle state, shared by the
 /// session handle and the PTY backend listener.
@@ -120,7 +131,7 @@ pub(crate) struct Lifecycle {
 impl Lifecycle {
   /// Creates the lifecycle state and the matching event receiver.
   pub(crate) fn new() -> (Self, async_channel::Receiver<TerminalEvent>) {
-    let (events_tx, events_rx) = async_channel::unbounded();
+    let (events_tx, events_rx) = async_channel::bounded(EVENT_CHANNEL_CAPACITY);
     let lifecycle = Self {
       events_tx,
       exited: Arc::new(AtomicBool::new(false)),
@@ -131,10 +142,28 @@ impl Lifecycle {
   }
 
   /// Sends an event to the host.
+  ///
+  /// [`TerminalEvent::Wakeup`] is advisory (it only says "content changed,
+  /// re-snapshot") and is the common event during PTY output bursts, so it is
+  /// coalesced: when the bounded channel is full the wakeup is dropped, and
+  /// the host still re-snapshots when it drains the queued events — the
+  /// content revision makes a dropped wakeup harmless.
+  ///
+  /// Every other event carries state or drives lifecycle ordering
+  /// (`ChildExit` before `Exit`, `Exit` last), so it must never be dropped.
+  /// Those events use `send_blocking` to backpressure the producer until the
+  /// host drains, which is what actually bounds the queue: a slow host stalls
+  /// PTY parsing rather than accumulating unbounded output. This blocking is
+  /// safe because the receiver drains continuously and the sends happen on
+  /// the PTY event loop thread (or on the host thread during the single
+  /// [`Lifecycle::finish_exit`] transition, after which no further events are
+  /// produced).
   pub(crate) fn send(&self, event: TerminalEvent) {
-    // Unbounded channel: `try_send` only fails once the host has dropped every
-    // receiver, which means nobody is listening anymore.
-    let _ = self.events_tx.try_send(event);
+    if matches!(event, TerminalEvent::Wakeup) {
+      let _ = self.events_tx.try_send(event);
+    } else if let Err(error) = self.events_tx.send_blocking(event) {
+      debug!("failed to send terminal event: {error}");
+    }
   }
 
   /// Whether the child is gone, whether or not its last output was drained
@@ -145,7 +174,10 @@ impl Lifecycle {
 
   /// The exit status of the child, once one was observed.
   pub(crate) fn status(&self) -> Option<ChildStatus> {
-    *self.exit_status.lock().unwrap()
+    *self
+      .exit_status
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
   }
 
   /// Records the status reported while the PTY event loop is still draining
@@ -167,7 +199,13 @@ impl Lifecycle {
   /// let `finish_exit` swap the flag first and then read a status that this
   /// call is about to write, losing a real exit code.
   pub(crate) fn record_status(&self, status: ChildStatus) {
-    let mut recorded = self.exit_status.lock().unwrap();
+    // Poisoned lock recovery: a mutex can only be poisoned if a thread
+    // panicked while holding it; the guard still wraps a consistent `Option`,
+    // so keeping the session usable beats propagating the panic.
+    let mut recorded = self
+      .exit_status
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
     if self.reported.load(Ordering::SeqCst) {
       return;
     }
@@ -189,7 +227,10 @@ impl Lifecycle {
     // Hold the status lock across the swap and the status read, so a
     // concurrent `record_status` either lands before this transition or is
     // rejected by it; it can never slip between the two.
-    let mut recorded = self.exit_status.lock().unwrap();
+    let mut recorded = self
+      .exit_status
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
     if self.reported.swap(true, Ordering::SeqCst) {
       return;
     }
@@ -274,7 +315,11 @@ impl EventListener for BackendListener {
       }
       AlacEvent::PtyWrite(output) => self.write_to_pty(output.into_bytes()),
       AlacEvent::TextAreaSizeRequest(format) => {
-        let window_size = self.bounds.lock().unwrap().to_window_size();
+        let window_size = self
+          .bounds
+          .lock()
+          .unwrap_or_else(PoisonError::into_inner)
+          .to_window_size();
         self.write_to_pty(format(window_size).into_bytes());
       }
       AlacEvent::CursorBlinkingChange => self.send(TerminalEvent::CursorBlinkingChanged),
@@ -645,13 +690,9 @@ mod tests {
   use super::*;
   use crate::types::{CellColor, NamedColor};
 
-  /// A status carrying `code`, built without the unix-only `signal` field.
+  /// A status carrying `code`.
   fn status(code: i32) -> ChildStatus {
-    ChildStatus {
-      code: Some(code),
-      #[cfg(unix)]
-      signal: None,
-    }
+    ChildStatus::Exited(code)
   }
 
   #[test]
@@ -751,5 +792,64 @@ mod tests {
     );
     assert!(matches!(seen[1], TerminalEvent::Exit));
     assert_eq!(lifecycle.status(), Some(status(7)));
+  }
+
+  /// `Wakeup` is advisory, so it is coalesced when the bounded channel fills
+  /// up: the receiver sees at most `EVENT_CHANNEL_CAPACITY` wakeups and the
+  /// rest are dropped. No state is lost because the queued wakeups still tell
+  /// the host to re-snapshot (and the content revision is bumped anyway).
+  #[test]
+  fn wakeups_coalesce_when_the_channel_is_full() {
+    let (lifecycle, events) = Lifecycle::new();
+    for _ in 0..(EVENT_CHANNEL_CAPACITY + 100) {
+      lifecycle.send(TerminalEvent::Wakeup);
+    }
+
+    let mut received = 0;
+    while let Ok(event) = events.try_recv() {
+      assert!(matches!(event, TerminalEvent::Wakeup));
+      received += 1;
+    }
+    assert_eq!(received, EVENT_CHANNEL_CAPACITY);
+  }
+
+  /// Must-deliver events are never dropped, even when the channel is already
+  /// full of wakeups: `finish_exit` blocks (backpressure) until the receiver
+  /// drains, then `ChildExit`/`Exit` are delivered in order and `Exit` stays
+  /// the final lifecycle event.
+  #[test]
+  fn lifecycle_events_survive_a_full_channel_in_order() {
+    let (lifecycle, events) = Lifecycle::new();
+    for _ in 0..EVENT_CHANNEL_CAPACITY {
+      lifecycle.send(TerminalEvent::Wakeup);
+    }
+
+    let drainer = std::thread::spawn(move || {
+      let (mut child_exits, mut exits) = (0, 0);
+      let mut saw_exit = false;
+      while let Ok(event) = events.recv_blocking() {
+        match event {
+          TerminalEvent::ChildExit(_) => {
+            assert!(!saw_exit, "ChildExit must precede Exit");
+            child_exits += 1;
+          }
+          TerminalEvent::Exit => {
+            saw_exit = true;
+            exits += 1;
+          }
+          _ => {}
+        }
+      }
+      (child_exits, exits)
+    });
+
+    lifecycle.finish_exit(None);
+    // Drop the last sender so the drainer's `recv_blocking` observes a closed
+    // channel and returns.
+    drop(lifecycle);
+
+    let (child_exits, exits) = drainer.join().unwrap();
+    assert_eq!(child_exits, 1);
+    assert_eq!(exits, 1);
   }
 }

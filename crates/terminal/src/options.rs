@@ -50,8 +50,14 @@ impl SpawnOptions {
     }
   }
 
-  /// Options running a specific command (interactive shell if it stays alive).
-  pub fn with_shell(shell: (String, Vec<String>)) -> Self {
+  /// Options running a specific shell (or command): `(program, args)`.
+  ///
+  /// Naming: associated constructors that build a complete [`SpawnOptions`]
+  /// use plain noun names ([`Self::shell`], [`Self::command`],
+  /// [`Self::default_shell_options`]); the `with_` prefix is reserved for
+  /// chained builders that set one field and return `self`
+  /// ([`Self::with_word_separators`]).
+  pub fn shell(shell: (String, Vec<String>)) -> Self {
     Self {
       shell: Some(shell),
       ..Self::default()
@@ -59,8 +65,8 @@ impl SpawnOptions {
   }
 
   /// Convenience constructor for one-shot commands, e.g. `("sh", ["-c", cmd])`.
-  pub fn with_command(program: impl Into<String>, args: Vec<String>) -> Self {
-    Self::with_shell((program.into(), args))
+  pub fn command(program: impl Into<String>, args: Vec<String>) -> Self {
+    Self::shell((program.into(), args))
   }
 
   /// Sets the characters that delimit a word for double-click selection.

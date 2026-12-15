@@ -1,11 +1,8 @@
 //! Terminal sessions: the handle through which hosts control a PTY terminal.
 
-use std::{
-  borrow::Cow,
-  sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
-  },
+use std::sync::{
+  Arc, Mutex, PoisonError,
+  atomic::{AtomicU64, Ordering},
 };
 
 use anyhow::Result;
@@ -137,14 +134,18 @@ impl TerminalSession {
   /// String form of [`Self::write_pty`], for callers that hold text rather
   /// than bytes.
   pub fn input_str(&self, text: &str) {
-    self.write_pty(Cow::Owned(text.as_bytes().to_vec()));
+    self.write_pty(text);
   }
 
   /// Writes raw bytes into the PTY.
   ///
   /// The single write path for keyboard input, pastes and protocol replies
   /// ([`TerminalEvent::ClipboardLoad`], [`TerminalEvent::ColorRequest`]).
-  pub fn write_pty(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+  ///
+  /// Accepts any borrowed or owned byte buffer (`&[u8]`, `&str`, `String`,
+  /// `Vec<u8>`, …) without forcing the caller to allocate: the owned copy
+  /// required to hand the bytes to the PTY event loop is made once, here.
+  pub fn write_pty(&self, bytes: impl AsRef<[u8]>) {
     if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind {
       pty_tx.notify(bytes);
     }
@@ -162,13 +163,17 @@ impl TerminalSession {
     } else {
       text.replace("\r\n", "\r").replace('\n', "\r")
     };
-    self.write_pty(Cow::Owned(paste_text.into_bytes()));
+    self.write_pty(paste_text);
   }
 
   /// Resizes the terminal viewport, updating the emulator and the PTY.
   pub fn resize(&self, bounds: TerminalBounds) {
     let bounds = backend::normalize_terminal_bounds(bounds);
-    *self.inner.bounds.lock().unwrap() = bounds;
+    *self
+      .inner
+      .bounds
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = bounds;
     if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind {
       pty_tx.resize(bounds);
     }
@@ -186,7 +191,11 @@ impl TerminalSession {
 
   /// The current viewport bounds.
   pub fn bounds(&self) -> TerminalBounds {
-    *self.inner.bounds.lock().unwrap()
+    *self
+      .inner
+      .bounds
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
   }
 
   /// Whether the emulator cursor is configured to blink.
@@ -214,7 +223,11 @@ impl TerminalSession {
     // frame) instead of a fresh revision stamped on stale cells. Relaxed
     // ordering suffices; the emulator lock orders the content itself.
     let revision = self.inner.revision.load(Ordering::Relaxed);
-    let bounds = *self.inner.bounds.lock().unwrap();
+    let bounds = *self
+      .inner
+      .bounds
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
     backend::make_content(&self.inner.term.lock(), &bounds, revision)
   }
 
@@ -294,7 +307,11 @@ impl TerminalSession {
   pub fn feed_display(&self, bytes: &[u8]) {
     {
       let mut term = self.inner.term.lock();
-      let mut processor = self.inner.display_processor.lock().unwrap();
+      let mut processor = self
+        .inner
+        .display_processor
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
       backend::feed_display(&mut term, bytes, &mut processor);
     }
     self.bump_revision();

@@ -9,7 +9,7 @@ Cross-platform PTY terminal session core for the [Woocraft](https://github.com/R
 - A headless external-control API (spawn a program, feed input, wait for output, capture the screen)
 - Runtime-agnostic event delivery through `async-channel`; no tokio/smol dependency
 
-The GPUI view components built on top of this crate live in the [`woocraft`](https://crates.io/crates/woocraft) crate (`woocraft::widgets::terminal`).
+The GPUI view components built on top of this crate live in the [`woocraft`](https://crates.io/crates/woocraft) crate (e.g. `woocraft::TerminalView`, re-exported from the crate root).
 
 ## Requirements
 
@@ -20,7 +20,7 @@ The GPUI view components built on top of this crate live in the [`woocraft`](htt
 
 ```toml
 [dependencies]
-woocraft-terminal = "0.9"
+woocraft-terminal = "0.11"
 ```
 
 ## Quick Start
@@ -34,7 +34,7 @@ use woocraft_terminal::control::{spawn_with_events, wait_for_text_blocking};
 use woocraft_terminal::{SpawnOptions, TerminalBounds};
 
 let (session, events) = spawn_with_events(
-  SpawnOptions::with_shell(("sh".into(), vec![])),
+  SpawnOptions::shell(("sh".into(), vec![])),
   TerminalBounds::new(20.0, 8.0, 80, 24),
 )?;
 session.input_str("echo hello-woocraft\r");

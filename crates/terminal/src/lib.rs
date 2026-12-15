@@ -19,7 +19,7 @@
 //!
 //! # fn main() -> anyhow::Result<()> {
 //! let (session, events) = spawn_with_events(
-//!   SpawnOptions::with_shell(("sh".into(), vec![])),
+//!   SpawnOptions::shell(("sh".into(), vec![])),
 //!   TerminalBounds::new(20.0, 8.0, 80, 24),
 //! )?;
 //! session.input_str("echo hello-woocraft\r");
@@ -37,10 +37,10 @@ mod options;
 mod session;
 mod types;
 
-/// Re-exported so downstream crates resolve the exact same git revision of
-/// `alacritty_terminal` as this crate (git deps are only unified when they
-/// point to the identical source). Prefer
-/// `woocraft_terminal::alacritty_terminal` over adding the git dependency
+/// Re-exported so downstream crates resolve the exact same version of
+/// `alacritty_terminal` as this crate: several public types (`CellColor`,
+/// `Rgb`, …) come from it, so a version mismatch would break the API. Prefer
+/// `woocraft_terminal::alacritty_terminal` over adding the dependency
 /// directly.
 pub use alacritty_terminal;
 pub use control::*;

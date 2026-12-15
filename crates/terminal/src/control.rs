@@ -13,7 +13,10 @@ use anyhow::{Result, anyhow};
 use async_channel::{Receiver, TryRecvError};
 
 use crate::{
-  event::TerminalEvent, options::SpawnOptions, session::TerminalSession, types::TerminalBounds,
+  event::{ChildStatus, TerminalEvent},
+  options::SpawnOptions,
+  session::TerminalSession,
+  types::TerminalBounds,
 };
 
 /// How often polling helpers re-check the terminal state.
@@ -108,11 +111,10 @@ fn exited_before_match(needle: &str, session: &TerminalSession) -> anyhow::Error
   )
 }
 
-/// Waits until the child process exits, returning its exit code
-/// (`-1` when it was terminated by a signal or the code is unavailable).
+/// Waits until the child process exits, returning its [`ChildStatus`].
 pub fn wait_for_exit_blocking(
   events: &Receiver<TerminalEvent>, session: &TerminalSession, timeout: Duration,
-) -> Result<i32> {
+) -> Result<ChildStatus> {
   let deadline = Instant::now() + timeout;
   poll_blocking(|| poll_exit(events, session, deadline))
 }
@@ -124,9 +126,9 @@ pub fn wait_for_exit_blocking(
 /// iteration is what actually ends the wait.
 fn poll_exit(
   events: &Receiver<TerminalEvent>, session: &TerminalSession, deadline: Instant,
-) -> Step<Result<i32>> {
+) -> Step<Result<ChildStatus>> {
   if let Some(status) = session.child_exit_status() {
-    return Step::Done(Ok(status.code()));
+    return Step::Done(Ok(status));
   }
   if let Err(TryRecvError::Closed) = events.try_recv() {
     return Step::Done(Err(anyhow!(

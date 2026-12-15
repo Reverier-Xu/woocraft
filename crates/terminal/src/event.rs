@@ -18,28 +18,43 @@ pub type ColorFormatter = Arc<dyn Fn(Rgb) -> Vec<u8> + Send + Sync + 'static>;
 
 /// The exit status of a terminal child process.
 ///
-/// On unix, `signal` is set when the child was terminated by a signal.
+/// The same variants exist on every platform, so callers can build and match
+/// the status without `cfg` gates. [`ChildStatus::Signaled`] is only ever
+/// produced on unix: Windows has no equivalent signal reporting, and a
+/// Windows process that terminates abnormally simply has no exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChildStatus {
-  pub code: Option<i32>,
-  #[cfg(unix)]
-  pub signal: Option<i32>,
+pub enum ChildStatus {
+  /// The child exited normally with this exit code.
+  Exited(i32),
+  /// The child was terminated by a signal (unix only).
+  Signaled(i32),
+  /// No exit status was observed, for example after the session was shut
+  /// down by [`crate::TerminalSession::kill`] before the child reported one.
+  Unavailable,
 }
 
 impl ChildStatus {
-  /// A status for a child that never reported one, for example after the
-  /// session was shut down by [`crate::TerminalSession::kill`].
+  /// A status for a child that never reported one.
   pub fn unavailable() -> Self {
-    Self {
-      code: None,
-      #[cfg(unix)]
-      signal: None,
+    Self::Unavailable
+  }
+
+  /// The exit code when the child exited normally, or `None` when it was
+  /// terminated by a signal or no status was observed.
+  pub fn code(&self) -> Option<i32> {
+    match self {
+      ChildStatus::Exited(code) => Some(*code),
+      ChildStatus::Signaled(_) | ChildStatus::Unavailable => None,
     }
   }
 
-  /// A single exit-code view: the raw code, or `-1` when unavailable.
-  pub fn code(&self) -> i32 {
-    self.code.unwrap_or(-1)
+  /// The terminating signal when the child was signaled, or `None` when it
+  /// exited normally or no status was observed.
+  pub fn signal(&self) -> Option<i32> {
+    match self {
+      ChildStatus::Signaled(signal) => Some(*signal),
+      ChildStatus::Exited(_) | ChildStatus::Unavailable => None,
+    }
   }
 }
 
@@ -47,9 +62,12 @@ impl ChildStatus {
 impl From<&std::process::ExitStatus> for ChildStatus {
   fn from(status: &std::process::ExitStatus) -> Self {
     use std::os::unix::process::ExitStatusExt as _;
-    Self {
-      code: status.code(),
-      signal: status.signal(),
+    if let Some(code) = status.code() {
+      ChildStatus::Exited(code)
+    } else if let Some(signal) = status.signal() {
+      ChildStatus::Signaled(signal)
+    } else {
+      ChildStatus::Unavailable
     }
   }
 }
@@ -57,9 +75,10 @@ impl From<&std::process::ExitStatus> for ChildStatus {
 #[cfg(windows)]
 impl From<&std::process::ExitStatus> for ChildStatus {
   fn from(status: &std::process::ExitStatus) -> Self {
-    Self {
-      code: status.code(),
-    }
+    status
+      .code()
+      .map(ChildStatus::Exited)
+      .unwrap_or(ChildStatus::Unavailable)
   }
 }
 
@@ -123,16 +142,16 @@ mod tests {
   use super::*;
 
   #[test]
-  fn unavailable_status_reports_no_code() {
-    assert_eq!(ChildStatus::unavailable().code(), -1);
-    assert_eq!(
-      ChildStatus {
-        code: Some(0),
-        ..ChildStatus::unavailable()
-      }
-      .code(),
-      0
-    );
+  fn child_status_code_and_signal_views() {
+    assert_eq!(ChildStatus::unavailable(), ChildStatus::Unavailable);
+    assert_eq!(ChildStatus::unavailable().code(), None);
+    assert_eq!(ChildStatus::unavailable().signal(), None);
+
+    assert_eq!(ChildStatus::Exited(0).code(), Some(0));
+    assert_eq!(ChildStatus::Exited(0).signal(), None);
+
+    assert_eq!(ChildStatus::Signaled(9).code(), None);
+    assert_eq!(ChildStatus::Signaled(9).signal(), Some(9));
   }
 
   #[test]

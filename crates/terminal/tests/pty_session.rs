@@ -3,10 +3,13 @@
 //! These run fully headless: they spawn real child processes through the
 //! cross-platform PTY and assert on snapshots and events.
 
-use std::time::Duration;
+use std::{
+  thread,
+  time::{Duration, Instant},
+};
 
 use woocraft_terminal::{
-  SpawnOptions, TerminalBounds, TerminalEvent,
+  ChildStatus, SpawnOptions, TerminalBounds, TerminalEvent,
   control::{spawn_with_events, wait_for_exit_blocking, wait_for_text_blocking},
 };
 
@@ -14,24 +17,37 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_BOUNDS: TerminalBounds = TerminalBounds::new(20.0, 8.0, 80, 24);
 
 fn shell_options(program: &str, args: &[&str]) -> SpawnOptions {
-  SpawnOptions::with_shell((
+  SpawnOptions::shell((
     program.to_string(),
     args.iter().map(|arg| arg.to_string()).collect(),
   ))
 }
 
-/// Drains the queued events and returns the number of `ChildExit` and `Exit`
-/// events seen, so tests can assert the lifecycle is reported exactly once.
-fn lifecycle_event_counts(events: &async_channel::Receiver<TerminalEvent>) -> (usize, usize) {
+/// Polls the event stream until the terminal `Exit` event is observed (the
+/// final lifecycle event), returning the number of `ChildExit` and `Exit`
+/// events seen. Because `finish_exit` is idempotent, `Exit` is guaranteed to
+/// be the last lifecycle event, so these counts are final once it is observed
+/// — no fixed sleep is needed to let a racing real exit settle.
+fn wait_for_lifecycle_counts(events: &async_channel::Receiver<TerminalEvent>) -> (usize, usize) {
+  let deadline = Instant::now() + TIMEOUT;
   let (mut child_exits, mut exits) = (0, 0);
-  while let Ok(event) = events.try_recv() {
-    match event {
-      TerminalEvent::ChildExit(_) => child_exits += 1,
-      TerminalEvent::Exit => exits += 1,
-      _ => {}
+  loop {
+    match events.try_recv() {
+      Ok(TerminalEvent::ChildExit(_)) => child_exits += 1,
+      Ok(TerminalEvent::Exit) => {
+        exits += 1;
+        return (child_exits, exits);
+      }
+      Ok(_) => {}
+      Err(async_channel::TryRecvError::Empty) => {}
+      Err(async_channel::TryRecvError::Closed) => return (child_exits, exits),
     }
+    assert!(
+      Instant::now() < deadline,
+      "timed out waiting for the Exit lifecycle event"
+    );
+    thread::sleep(Duration::from_millis(5));
   }
-  (child_exits, exits)
 }
 
 #[cfg(unix)]
@@ -53,9 +69,12 @@ fn echo_marker_then_exit() {
   assert!(text.contains("woocraft-marker-42"));
 
   let code = wait_for_exit_blocking(&events, &session, TIMEOUT).expect("exit");
-  assert_eq!(code, 0);
+  assert_eq!(code, ChildStatus::Exited(0));
   assert!(!session.is_alive());
-  assert_eq!(session.child_exit_status().expect("status").code(), 0);
+  assert_eq!(
+    session.child_exit_status().expect("status"),
+    ChildStatus::Exited(0)
+  );
 }
 
 #[cfg(windows)]
@@ -90,7 +109,7 @@ fn interactive_echo_round_trip() {
   // Send EOF (ctrl-d) to terminate `cat`.
   session.write_pty(b"\x04".as_slice());
   let code = wait_for_exit_blocking(&events, &session, TIMEOUT).expect("exit");
-  assert_eq!(code, 0);
+  assert_eq!(code, ChildStatus::Exited(0));
 }
 
 #[cfg(unix)]
@@ -151,14 +170,14 @@ fn kill_is_idempotent_and_terminates_child() {
   session.kill();
 
   // The child is terminated through the closed PTY; the exact status depends
-  // on the platform (signal vs code), so only require it to be reported.
+  // on the platform (`Exited` vs `Signaled`), so only require it to be
+  // reported.
   wait_for_exit_blocking(&events, &session, TIMEOUT).expect("exit after kill");
   assert!(!session.is_alive());
 
   // A shutdown request stops the PTY event loop without lifecycle events, so
   // the synthesized ones must be the only pair the host ever sees.
-  std::thread::sleep(Duration::from_millis(200));
-  assert_eq!(lifecycle_event_counts(&events), (1, 1));
+  assert_eq!(wait_for_lifecycle_counts(&events), (1, 1));
 }
 
 #[cfg(unix)]
@@ -174,9 +193,9 @@ fn kill_after_exit_does_not_duplicate_lifecycle_events() {
   session.kill();
   session.kill();
 
-  // Give an in-flight real exit a chance to duplicate the lifecycle events.
-  std::thread::sleep(Duration::from_millis(200));
-  assert_eq!(lifecycle_event_counts(&events), (1, 1));
+  // Wait for the final lifecycle event before counting: a racing real exit is
+  // idempotent, so exactly one pair must ever be observed.
+  assert_eq!(wait_for_lifecycle_counts(&events), (1, 1));
 }
 
 #[cfg(unix)]
