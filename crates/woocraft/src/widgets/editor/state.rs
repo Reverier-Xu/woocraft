@@ -4662,8 +4662,15 @@ mod tests {
     let (state, cx) = open_editor(cx, "");
 
     cx.simulate_input("ab");
-    // A pause longer than the grouping interval starts a new undo group.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // A pause longer than the grouping interval starts a new undo group. Rewind
+    // the grouping clock instead of sleeping so the test is deterministic.
+    cx.update(|_, cx| {
+      state.update(cx, |state, _| {
+        state
+          .history
+          .rewind_clock(std::time::Duration::from_millis(1100));
+      });
+    });
     cx.simulate_input("cd");
     assert_eq!(text_of(&state, cx), "abcd");
 

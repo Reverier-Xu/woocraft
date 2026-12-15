@@ -91,6 +91,16 @@ where
     self.grouping = false;
   }
 
+  /// Test hook: rewind the grouping clock so the next [`History::push`] starts
+  /// a new group without a real-time sleep. `inc_version` compares
+  /// `last_changed_at.elapsed()` against `group_interval`, so moving
+  /// `last_changed_at` into the past is exactly equivalent to waiting — but
+  /// deterministic.
+  #[cfg(test)]
+  pub(crate) fn rewind_clock(&mut self, duration: Duration) {
+    self.last_changed_at -= duration;
+  }
+
   /// Increment the version number if the last change was made more than
   /// `GROUP_INTERVAL` milliseconds ago.
   fn inc_version(&mut self) -> usize {
