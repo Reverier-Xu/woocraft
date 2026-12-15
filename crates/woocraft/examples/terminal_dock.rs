@@ -15,14 +15,15 @@ use std::sync::Arc;
 
 use gpui::{
   App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-  IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, WindowBounds,
-  WindowOptions, actions, div, px,
+  IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, actions, div, px,
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, DockArea, IconName, Panel, PanelEvent, Placement, StyledExt as _,
   TerminalView, TerminalViewEvent, TitleBar, WindowBorder, init, v_flex,
 };
 use woocraft_terminal::{SpawnOptions, TerminalBounds, TerminalSession};
+
+mod support;
 
 actions!(
   terminal_dock_example,
@@ -304,20 +305,9 @@ fn main() {
 
       let bounds = gpui::Bounds::centered(None, gpui::Size::new(px(1180.), px(760.)), cx);
       cx.spawn(async move |cx| {
-        cx.open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            #[cfg(target_os = "linux")]
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-          },
-          TerminalDockDemo::view,
-        )
-        .await
-        .expect("open terminal dock example window failed");
+        cx.open_window(support::window_options(bounds), TerminalDockDemo::view)
+          .await
+          .expect("open terminal dock example window failed");
       })
       .detach();
     });

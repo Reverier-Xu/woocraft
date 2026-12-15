@@ -1,8 +1,8 @@
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::{
   App, AppContext, Bounds, Context, Entity, IntoElement, Menu, ParentElement, Render,
-  ScrollStrategy, SharedString, Size as GpuiSize, Styled, Subscription, Task, Window, WindowBounds,
-  WindowOptions, div, prelude::FluentBuilder as _, px,
+  ScrollStrategy, SharedString, Size as GpuiSize, Styled, Subscription, Task, Window, div,
+  prelude::FluentBuilder as _, px,
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, Avatar, AvatarGroup, Badge, Breadcrumb, BreadcrumbItem, Button,
@@ -15,6 +15,8 @@ use woocraft::{
   StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup, WindowBorder, h_flex,
   init, v_flex,
 };
+
+mod support;
 
 #[derive(Clone)]
 struct DemoListEntry {
@@ -1677,18 +1679,7 @@ fn main() {
       let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(680.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              titlebar: Some(TitleBar::title_bar_options()),
-              #[cfg(target_os = "linux")]
-              window_background: gpui::WindowBackgroundAppearance::Transparent,
-              #[cfg(target_os = "linux")]
-              window_decorations: Some(gpui::WindowDecorations::Client),
-              ..Default::default()
-            },
-            ControlsWindow::view,
-          )
+          .open_window(support::window_options(bounds), ControlsWindow::view)
           .await
           .expect("open controls demo window failed");
 

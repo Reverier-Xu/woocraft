@@ -2,13 +2,15 @@ use std::time::Duration;
 
 use gpui::{
   App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Subscription, Window, WindowBounds, WindowOptions, div, px,
+  Styled, Subscription, Window, div, px,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, IconName, ListItem, MenuExt as _, PopupMenuItem,
   Selectable, Sizable, StyledExt, Theme, ThemeMode, TitleBar, Tree, TreeEvent, TreeItem, TreeState,
   WindowBorder, h_flex, init, v_flex,
 };
+
+mod support;
 
 fn demo_tree_with_loading(
   loading_item_id: Option<&str>, extra_children: &[(String, String)],
@@ -470,18 +472,7 @@ fn main() {
       let bounds = Bounds::centered(None, GpuiSize::new(px(1200.), px(700.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              titlebar: Some(TitleBar::title_bar_options()),
-              #[cfg(target_os = "linux")]
-              window_background: gpui::WindowBackgroundAppearance::Transparent,
-              #[cfg(target_os = "linux")]
-              window_decorations: Some(gpui::WindowDecorations::Client),
-              ..Default::default()
-            },
-            LoadingWindow::view,
-          )
+          .open_window(support::window_options(bounds), LoadingWindow::view)
           .await
           .expect("open loading demo window failed");
 

@@ -5,7 +5,7 @@ use std::{
 
 use gpui::{
   App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
-  Render, SharedString, Size as GpuiSize, Styled, Window, WindowBounds, WindowOptions, div, px,
+  Render, SharedString, Size as GpuiSize, Styled, Window, div, px,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, CodeEditor, DockArea, EditorActionSink, EditorBackend,
@@ -13,6 +13,8 @@ use woocraft::{
   EditorState, IconName, Panel, PanelEvent, Placement, Rope, RopeEditorSnapshot, RopeExt, Sizable,
   Theme, ThemeMode, TitleBar, WindowBorder, h_flex, v_flex,
 };
+
+mod support;
 
 const RUST_SAMPLE: &str = r#"use std::collections::HashMap;
 
@@ -592,18 +594,7 @@ fn main() {
       let bounds = Bounds::centered(None, GpuiSize::new(px(1400.), px(900.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              titlebar: Some(TitleBar::title_bar_options()),
-              #[cfg(target_os = "linux")]
-              window_background: gpui::WindowBackgroundAppearance::Transparent,
-              #[cfg(target_os = "linux")]
-              window_decorations: Some(gpui::WindowDecorations::Client),
-              ..Default::default()
-            },
-            EditorDockExample::view,
-          )
+          .open_window(support::window_options(bounds), EditorDockExample::view)
           .await
           .expect("open editor example window failed");
 

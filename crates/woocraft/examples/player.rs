@@ -85,8 +85,8 @@ use std::time::Duration;
 use gpui::{
   AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FontWeight,
   InteractiveElement as _, IntoElement, ParentElement as _, Render,
-  StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowBounds,
-  WindowOptions, deferred, div, prelude::FluentBuilder as _, px, relative, rems,
+  StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
+  prelude::FluentBuilder as _, px, relative, rems,
 };
 use woocraft::{
   ActiveTheme as _, Button, ButtonVariants as _, Disableable, Divider, Icon, IconLabel, IconName,
@@ -96,6 +96,8 @@ use woocraft::{
   StyleSized, Switch, Theme, ThemeMode, TitleBar, Tooltip, Track, TrackKind, Transition,
   TransportControl, VideoTransport, WindowBorder, h_flex, init, v_flex,
 };
+
+mod support;
 
 /// The decoder menu entries, as mpv `hwdec` values: the four generic modes
 /// plus three concrete APIs. Any of them applies live through the `hwdec`
@@ -2572,16 +2574,10 @@ fn main() {
       let bounds = Bounds::centered(None, gpui::Size::new(px(960.0), px(640.0)), cx);
       let launch = launch.clone();
       cx.spawn(async move |cx| {
-        cx.open_window(
-          WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..TitleBar::window_options()
-          },
-          move |_window, cx| {
-            let launch = launch.clone();
-            cx.new(|cx| PlayerApp::new(launch, cx))
-          },
-        )
+        cx.open_window(support::window_options(bounds), move |_window, cx| {
+          let launch = launch.clone();
+          cx.new(|cx| PlayerApp::new(launch, cx))
+        })
         .await
         .expect("open player example window failed");
       })

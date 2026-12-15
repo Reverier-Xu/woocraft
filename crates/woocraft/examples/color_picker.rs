@@ -1,11 +1,13 @@
 use gpui::{
   App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Subscription, Window, WindowBounds, WindowOptions, div, px,
+  Styled, Subscription, Window, div, px,
 };
 use woocraft::{
   ActiveTheme, Button, ColorPicker, ColorPickerEvent, ColorPickerState, Selectable, Sizable,
   StyledExt, Theme, ThemeMode, TitleBar, WindowBorder, h_flex, v_flex,
 };
+
+mod support;
 
 struct ColorPickerWindow {
   color_state: Entity<ColorPickerState>,
@@ -102,18 +104,7 @@ fn main() {
       let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(680.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              titlebar: Some(TitleBar::title_bar_options()),
-              #[cfg(target_os = "linux")]
-              window_background: gpui::WindowBackgroundAppearance::Transparent,
-              #[cfg(target_os = "linux")]
-              window_decorations: Some(gpui::WindowDecorations::Client),
-              ..Default::default()
-            },
-            ColorPickerWindow::view,
-          )
+          .open_window(support::window_options(bounds), ColorPickerWindow::view)
           .await
           .expect("open color picker demo window failed");
 

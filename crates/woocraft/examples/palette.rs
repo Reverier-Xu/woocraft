@@ -6,14 +6,16 @@
 
 use gpui::{
   App, AppContext, Bounds, Context, Entity, Hsla, IntoElement, ParentElement, Render,
-  Size as GpuiSize, Styled, Window, WindowBounds, WindowOptions, black, canvas, div, fill, point,
-  prelude::FluentBuilder as _, px, relative, size, white,
+  Size as GpuiSize, Styled, Window, black, canvas, div, fill, point, prelude::FluentBuilder as _,
+  px, relative, size, white,
 };
 use woocraft::{
   ActiveTheme, Button, Scroll, Selectable, Sizable, StyledExt, SyntaxTokenHues, Theme, ThemeMode,
   TitleBar, WindowBorder, h_flex, v_flex,
 };
 use woocraft_colors::{Hct, HctSolver, Tone};
+
+mod support;
 
 struct PaletteWindow;
 
@@ -668,18 +670,7 @@ fn main() {
       let bounds = Bounds::centered(None, GpuiSize::new(px(1100.), px(760.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              titlebar: Some(TitleBar::title_bar_options()),
-              #[cfg(target_os = "linux")]
-              window_background: gpui::WindowBackgroundAppearance::Transparent,
-              #[cfg(target_os = "linux")]
-              window_decorations: Some(gpui::WindowDecorations::Client),
-              ..Default::default()
-            },
-            PaletteWindow::view,
-          )
+          .open_window(support::window_options(bounds), PaletteWindow::view)
           .await
           .expect("open palette window failed");
 

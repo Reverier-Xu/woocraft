@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use gpui::{
   App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
   IntoElement, KeyBinding, Menu, MenuItem, ParentElement, Render, SharedString, Size as GpuiSize,
-  Styled, Subscription, Window, WindowBounds, WindowOptions, actions, div, px,
+  Styled, Subscription, Window, actions, div, px,
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, CodeEditor, DockArea, EditorEvent, EditorState, IconName, Panel,
@@ -12,6 +12,8 @@ use woocraft::{
 };
 #[cfg(debug_assertions)]
 use woocraft::{Scroll, StyledExt};
+
+mod support;
 
 // ----- Actions -------------------------------------------------------------
 
@@ -890,18 +892,7 @@ fn main() {
       let bounds = Bounds::centered(None, GpuiSize::new(px(1400.), px(900.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              titlebar: Some(TitleBar::title_bar_options()),
-              #[cfg(target_os = "linux")]
-              window_background: gpui::WindowBackgroundAppearance::Transparent,
-              #[cfg(target_os = "linux")]
-              window_decorations: Some(gpui::WindowDecorations::Client),
-              ..Default::default()
-            },
-            CodeEditorApp::view,
-          )
+          .open_window(support::window_options(bounds), CodeEditorApp::view)
           .await
           .expect("open code editor window failed");
 
