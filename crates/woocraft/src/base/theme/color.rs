@@ -466,6 +466,25 @@ impl ThemeTokens {
     self.text_color_in_mode(hue, self.text_chroma(is_dark) * COMMENT_CHROMA, is_dark)
   }
 
+  /// A syntax color for `hue` at a *precomputed* text chroma.
+  ///
+  /// [`Self::syntax_color_in_mode`] recomputes [`Self::text_chroma`] on every
+  /// call, which runs the gamut solver once per syntax token. Building all
+  /// forty tokens (see [`crate::SyntaxColors`]) hoists that one chroma ceiling
+  /// computation and passes it here instead, so the solver runs once per theme
+  /// construction rather than forty times.
+  pub fn syntax_color_with_chroma(&self, hue: f32, chroma: f64, is_dark: bool) -> Hsla {
+    self.text_color_in_mode(hue, chroma, is_dark)
+  }
+
+  /// A comment color for `hue` at a *precomputed* text chroma (see
+  /// [`Self::syntax_color_with_chroma`]): the same hue at a fraction of the
+  /// chroma, so a comment recedes behind the code without recomputing the
+  /// chroma ceiling.
+  pub fn comment_color_with_chroma(&self, hue: f32, chroma: f64, is_dark: bool) -> Hsla {
+    self.text_color_in_mode(hue, chroma * COMMENT_CHROMA, is_dark)
+  }
+
   /// An accent color for `hue` at the fill tone: a block of color on the page,
   /// built at [`Self::fill_chroma`] so a caller's own hue sits at the palette's
   /// weight rather than at the unclamped request.

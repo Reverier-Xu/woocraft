@@ -1,3 +1,5 @@
+use std::sync::{Arc, LazyLock, Mutex};
+
 use gpui::{App, Hsla};
 
 use crate::ActiveTheme as _;
@@ -28,14 +30,47 @@ pub use pie_chart::PieChart;
 /// match.) The hues in [`ThemeTokens::series`] are spaced by measured distance
 /// instead, and the first series is the brand colour so a single-series chart
 /// still looks like the theme it is drawn in.
+///
+/// The seven non-brand fills are solved once per theme revision and shared by
+/// `Arc`, because [`ThemeTokens::fill_color_in_mode`] runs the gamut solver on
+/// every call and charts resolve a colour per slice/series per frame.
 #[inline]
 pub(super) fn palette(index: usize, cx: &App) -> Hsla {
   let theme = cx.theme();
   if index == 0 {
     theme.primary
   } else {
-    let series = theme.tokens().series;
-    let hue = series[(index - 1) % series.len()];
-    theme.tokens().fill_color_in_mode(hue, theme.is_dark())
+    let series = series_palette(theme);
+    series[(index - 1) % series.len()]
   }
+}
+
+/// Cache of the active theme's chart series fills, keyed by theme revision.
+type SeriesPaletteCache = Mutex<Option<(u64, Arc<[Hsla; 7]>)>>;
+
+static SERIES_PALETTE: LazyLock<SeriesPaletteCache> = LazyLock::new(|| Mutex::new(None));
+
+fn series_palette(theme: &crate::Theme) -> Arc<[Hsla; 7]> {
+  let revision = theme.revision();
+  {
+    let cached = SERIES_PALETTE
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_revision, palette)) = cached.as_ref()
+      && *cached_revision == revision
+    {
+      return palette.clone();
+    }
+  }
+
+  let series = theme.tokens().series;
+  let palette = Arc::new(std::array::from_fn::<Hsla, 7, _>(|ix| {
+    theme
+      .tokens()
+      .fill_color_in_mode(series[ix], theme.is_dark())
+  }));
+  *SERIES_PALETTE
+    .lock()
+    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, palette.clone()));
+  palette
 }

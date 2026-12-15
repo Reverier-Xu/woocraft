@@ -40,11 +40,10 @@ use gpui::{
   StatefulInteractiveElement as _, StyleRefinement, Styled, Transformation, Window, percentage,
   prelude::FluentBuilder, px,
 };
-use woocraft_colors::Contrast;
 
 use crate::{
   ActiveTheme, ColorExt, Icon, IconName, InteractionColors, RemsExt, Sizable, Size, StyleSized,
-  StyledExt, h_flex, opacity, spinner_animation, wash,
+  StyledExt, h_flex, opacity, spinner_animation,
 };
 
 type ButtonClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -447,9 +446,11 @@ pub(crate) fn compute_button_colors(
   };
 
   // A wash on the page, solved for a ratio, so an outline button lifts off the
-  // background by the same amount in both modes.
-  let background_hover = wash(theme.background, Contrast::HINT);
-  let background_active = wash(theme.background, Contrast::SURFACE);
+  // background by the same amount in both modes. These two are the theme's own
+  // `muted` (HINT) and `sunken` (SURFACE) surfaces, already solved at theme
+  // build time, so reusing them avoids two per-render gamut solves.
+  let background_hover = theme.muted;
+  let background_active = theme.sunken;
 
   let hover_bg = if outline {
     background_hover

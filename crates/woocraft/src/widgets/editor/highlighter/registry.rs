@@ -234,127 +234,53 @@ impl SyntaxColors {
   /// of its own.
   pub fn from_tokens(tokens: &ThemeTokens, is_dark: bool) -> Self {
     let hues = tokens.syntax;
+    // The chroma ceiling is shared by all forty tokens and depends only on the
+    // syntax hue set and the two mode tones; solve it once and reuse it, so
+    // `from_tokens` does not run the gamut solver forty times.
+    let text_chroma = tokens.text_chroma(is_dark);
+    let syntax = |hue| tokens.syntax_color_with_chroma(hue, text_chroma, is_dark);
+    let comment = |hue| tokens.comment_color_with_chroma(hue, text_chroma, is_dark);
     Self {
-      attribute: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.attribute, is_dark),
-      )),
-      boolean: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.boolean, is_dark),
-      )),
-      comment: Some(ThemeStyle::with_color(
-        tokens.comment_color_in_mode(hues.comment, is_dark),
-      )),
-      comment_doc: Some(ThemeStyle::with_color(
-        tokens.comment_color_in_mode(hues.comment_doc, is_dark),
-      )),
-      constant: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.constant, is_dark),
-      )),
-      constructor: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.constructor, is_dark),
-      )),
-      embedded: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.embedded, is_dark),
-      )),
-      emphasis: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.emphasis, is_dark),
-      )),
-      emphasis_strong: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.emphasis_strong, is_dark),
-      )),
-      enum_: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.enum_, is_dark),
-      )),
-      function: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.function, is_dark),
-      )),
-      hint: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.hint, is_dark),
-      )),
-      keyword: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.keyword, is_dark),
-      )),
-      label: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.label, is_dark),
-      )),
-      link_text: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.link_text, is_dark),
-      )),
-      link_uri: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.link_uri, is_dark),
-      )),
-      number: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.number, is_dark),
-      )),
-      operator: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.operator, is_dark),
-      )),
-      predictive: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.predictive, is_dark),
-      )),
-      preproc: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.preproc, is_dark),
-      )),
-      primary: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.primary, is_dark),
-      )),
-      property: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.property, is_dark),
-      )),
-      punctuation: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.punctuation, is_dark),
-      )),
-      punctuation_bracket: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.punctuation_bracket, is_dark),
-      )),
-      punctuation_delimiter: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.punctuation_delimiter, is_dark),
-      )),
-      punctuation_list_marker: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.punctuation_list_marker, is_dark),
-      )),
-      punctuation_special: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.punctuation_special, is_dark),
-      )),
-      string: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.string, is_dark),
-      )),
-      string_escape: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.string_escape, is_dark),
-      )),
-      string_regex: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.string_regex, is_dark),
-      )),
-      string_special: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.string_special, is_dark),
-      )),
-      string_special_symbol: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.string_special_symbol, is_dark),
-      )),
-      tag: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.tag, is_dark),
-      )),
-      tag_doctype: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.tag_doctype, is_dark),
-      )),
-      text_literal: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.text_literal, is_dark),
-      )),
-      title: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.title, is_dark),
-      )),
-      type_: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.type_, is_dark),
-      )),
-      variable: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.variable, is_dark),
-      )),
-      variable_special: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.variable_special, is_dark),
-      )),
-      variant: Some(ThemeStyle::with_color(
-        tokens.syntax_color_in_mode(hues.variant, is_dark),
-      )),
+      attribute: Some(ThemeStyle::with_color(syntax(hues.attribute))),
+      boolean: Some(ThemeStyle::with_color(syntax(hues.boolean))),
+      comment: Some(ThemeStyle::with_color(comment(hues.comment))),
+      comment_doc: Some(ThemeStyle::with_color(comment(hues.comment_doc))),
+      constant: Some(ThemeStyle::with_color(syntax(hues.constant))),
+      constructor: Some(ThemeStyle::with_color(syntax(hues.constructor))),
+      embedded: Some(ThemeStyle::with_color(syntax(hues.embedded))),
+      emphasis: Some(ThemeStyle::with_color(syntax(hues.emphasis))),
+      emphasis_strong: Some(ThemeStyle::with_color(syntax(hues.emphasis_strong))),
+      enum_: Some(ThemeStyle::with_color(syntax(hues.enum_))),
+      function: Some(ThemeStyle::with_color(syntax(hues.function))),
+      hint: Some(ThemeStyle::with_color(syntax(hues.hint))),
+      keyword: Some(ThemeStyle::with_color(syntax(hues.keyword))),
+      label: Some(ThemeStyle::with_color(syntax(hues.label))),
+      link_text: Some(ThemeStyle::with_color(syntax(hues.link_text))),
+      link_uri: Some(ThemeStyle::with_color(syntax(hues.link_uri))),
+      number: Some(ThemeStyle::with_color(syntax(hues.number))),
+      operator: Some(ThemeStyle::with_color(syntax(hues.operator))),
+      predictive: Some(ThemeStyle::with_color(syntax(hues.predictive))),
+      preproc: Some(ThemeStyle::with_color(syntax(hues.preproc))),
+      primary: Some(ThemeStyle::with_color(syntax(hues.primary))),
+      property: Some(ThemeStyle::with_color(syntax(hues.property))),
+      punctuation: Some(ThemeStyle::with_color(syntax(hues.punctuation))),
+      punctuation_bracket: Some(ThemeStyle::with_color(syntax(hues.punctuation_bracket))),
+      punctuation_delimiter: Some(ThemeStyle::with_color(syntax(hues.punctuation_delimiter))),
+      punctuation_list_marker: Some(ThemeStyle::with_color(syntax(hues.punctuation_list_marker))),
+      punctuation_special: Some(ThemeStyle::with_color(syntax(hues.punctuation_special))),
+      string: Some(ThemeStyle::with_color(syntax(hues.string))),
+      string_escape: Some(ThemeStyle::with_color(syntax(hues.string_escape))),
+      string_regex: Some(ThemeStyle::with_color(syntax(hues.string_regex))),
+      string_special: Some(ThemeStyle::with_color(syntax(hues.string_special))),
+      string_special_symbol: Some(ThemeStyle::with_color(syntax(hues.string_special_symbol))),
+      tag: Some(ThemeStyle::with_color(syntax(hues.tag))),
+      tag_doctype: Some(ThemeStyle::with_color(syntax(hues.tag_doctype))),
+      text_literal: Some(ThemeStyle::with_color(syntax(hues.text_literal))),
+      title: Some(ThemeStyle::with_color(syntax(hues.title))),
+      type_: Some(ThemeStyle::with_color(syntax(hues.type_))),
+      variable: Some(ThemeStyle::with_color(syntax(hues.variable))),
+      variable_special: Some(ThemeStyle::with_color(syntax(hues.variable_special))),
+      variant: Some(ThemeStyle::with_color(syntax(hues.variant))),
     }
   }
 
@@ -465,6 +391,34 @@ pub struct StatusColors {
 }
 
 impl StatusColors {
+  /// Builds the diagnostic status colours from the active theme's derived
+  /// [`ThemeColors`], so a theme-built [`HighlightTheme`] does not fall back to
+  /// the page palette at call time. A JSON palette may still override any of
+  /// these through the `HighlightThemeStyle` status block, but the theme-driven
+  /// default is canonical and stays consistent with the theme that built it.
+  fn from_theme_colors(colors: &ThemeColors) -> Self {
+    // The default background is the page blended with the status fill at 20%,
+    // matching the long-standing `StatusColors::*_background` fallbacks.
+    let background = |fill: Hsla| colors.background.blend(fill.opacity(0.2));
+    Self {
+      error: Some(colors.danger),
+      error_background: Some(background(colors.danger)),
+      error_border: Some(colors.danger),
+      warning: Some(colors.warning),
+      warning_background: Some(background(colors.warning)),
+      warning_border: Some(colors.warning),
+      info: Some(colors.info),
+      info_background: Some(background(colors.info)),
+      info_border: Some(colors.info),
+      success: Some(colors.success),
+      success_background: Some(background(colors.success)),
+      success_border: Some(colors.success),
+      hint: Some(colors.muted_foreground),
+      hint_background: Some(background(colors.muted_foreground)),
+      hint_border: Some(colors.muted_foreground),
+    }
+  }
+
   #[inline]
   pub fn error(&self, cx: &App) -> Hsla {
     self.error.unwrap_or(cx.theme().danger)
@@ -614,14 +568,36 @@ impl HighlightTheme {
         editor_line_number: Some(colors.editor_line_number),
         editor_active_line_number: Some(colors.editor_active_line_number),
         editor_invisible: Some(colors.editor_invisible),
-        status: StatusColors::default(),
+        status: StatusColors::from_theme_colors(&colors),
         syntax: SyntaxColors::from_tokens(&tokens, appearance.is_dark()),
       },
     }
   }
 
-  pub fn from_theme(theme: &crate::Theme) -> Self {
-    Self::from_tokens_with_mode(*theme.tokens(), theme.mode())
+  /// The theme-derived highlight theme for `theme`, cached per theme revision.
+  ///
+  /// Building a highlight theme runs the gamut solver once per syntax token, so
+  /// the active theme's result is memoized keyed on [`Theme::revision`]; every
+  /// render-path caller (Markdown, the editor viewport, hover definitions)
+  /// shares the same `Arc` instead of rebuilding it.
+  pub fn from_theme(theme: &crate::Theme) -> Arc<Self> {
+    let revision = theme.revision();
+    {
+      let cached = THEME_HIGHLIGHT_CACHE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      if let Some((cached_revision, theme)) = cached.as_ref()
+        && *cached_revision == revision
+      {
+        return theme.clone();
+      }
+    }
+
+    let built = Arc::new(Self::from_tokens_with_mode(*theme.tokens(), theme.mode()));
+    *THEME_HIGHLIGHT_CACHE
+      .write()
+      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, built.clone()));
+    built
   }
 
   pub fn default_dark() -> Arc<Self> {
@@ -638,6 +614,12 @@ impl HighlightTheme {
     ))
   }
 }
+
+/// Global cache of the theme-derived [`HighlightTheme`], keyed by the active
+/// [`Theme::revision`](crate::Theme::revision).
+type ThemeHighlightCache = RwLock<Option<(u64, Arc<HighlightTheme>)>>;
+
+static THEME_HIGHLIGHT_CACHE: LazyLock<ThemeHighlightCache> = LazyLock::new(|| RwLock::new(None));
 
 /// Registry for code highlighter languages.
 pub struct LanguageRegistry {
@@ -734,5 +716,42 @@ mod tests {
       assert_eq!(status.info(cx), theme.info);
       assert_eq!(status.hint(cx), theme.muted_foreground);
     });
+  }
+
+  /// The theme-derived [`HighlightTheme`] is memoized per theme revision, and
+  /// a revision change rebuilds it (with fresh syntax colours and derived
+  /// status colours).
+  #[test]
+  fn theme_highlight_cache_invalidates_on_revision_change() {
+    use std::sync::Arc;
+
+    use super::HighlightTheme;
+
+    let base = crate::Theme::default();
+    let first = HighlightTheme::from_theme(&base);
+    let again = HighlightTheme::from_theme(&base);
+    assert!(
+      Arc::ptr_eq(&first, &again),
+      "the same revision must reuse the cached Arc"
+    );
+
+    // Status colours are derived from the theme, never left `Default`.
+    assert_eq!(first.style.status.error, Some(base.danger));
+    assert_eq!(first.style.status.hint, Some(base.muted_foreground));
+
+    let mut tokens = *base.tokens();
+    tokens.syntax.keyword = 123.0;
+    let changed = base.clone().with_tokens(tokens);
+    assert_ne!(changed.revision(), base.revision());
+
+    let second = HighlightTheme::from_theme(&changed);
+    assert!(
+      !Arc::ptr_eq(&first, &second),
+      "a new revision must rebuild the highlight theme"
+    );
+    assert_ne!(
+      first.style.syntax.keyword, second.style.syntax.keyword,
+      "the syntax colours must follow the changed tokens"
+    );
   }
 }

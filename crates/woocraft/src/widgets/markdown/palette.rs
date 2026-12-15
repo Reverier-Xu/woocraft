@@ -137,7 +137,7 @@ impl CodeBoxes {
   }
 }
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use gpui::{
   BorderStyle, Bounds, FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString,
@@ -167,7 +167,7 @@ pub(super) struct MarkdownPalette {
   pub(super) success: Hsla,
   pub(super) warning: Hsla,
   pub(super) danger: Hsla,
-  pub(super) syntax: HighlightTheme,
+  pub(super) syntax: Arc<HighlightTheme>,
   pub(super) mono_family: SharedString,
   pub(super) radius: Rems,
   /// Border color of inputs and code surfaces, matching [`crate::Editor`].

@@ -137,10 +137,13 @@ impl RenderOnce for Badge {
       BadgeVariant::Dot | BadgeVariant::Icon(_) => true,
     };
 
-    let badge_color = self.color.unwrap_or(cx.theme().danger);
     // The badge accepts an arbitrary fill, so its text is derived from that
-    // fill rather than borrowed from another role's foreground.
-    let text_color = crate::foreground_for(badge_color);
+    // fill rather than borrowed from another role's foreground — except for the
+    // default danger fill, whose foreground is already solved in the theme.
+    let (badge_color, text_color) = match self.color {
+      Some(color) => (color, crate::foreground_for(color)),
+      None => (cx.theme().danger, cx.theme().danger_foreground),
+    };
 
     // Badge Medium = Small Input Size
     let size = self.size.smaller();
