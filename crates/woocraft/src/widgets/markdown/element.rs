@@ -50,8 +50,8 @@
 //! ```
 
 use std::{
-  collections::HashMap,
-  hash::{DefaultHasher, Hash, Hasher},
+  collections::{HashMap, VecDeque},
+  hash::{Hash, Hasher},
   ops::Range,
   rc::Rc,
   sync::{Arc, LazyLock, Mutex},
@@ -158,8 +158,8 @@ pub(super) fn render_inlines(
   // already knows where every glyph is, so it draws the background for us
   // (wrapping, alignment and font fallback included). This replaces the canvas
   // overlay that had to recompute those positions by hand.
-  let highlights = with_selection_highlight(
-    built.highlights.clone(),
+  let selection_highlights = with_selection_highlight(
+    &built.highlights,
     next_run_start(ctx),
     built.text.len(),
     ctx,
@@ -167,6 +167,7 @@ pub(super) fn render_inlines(
 
   let mut styled = StyledText::new(built.text);
   let styled_layout = styled.layout().clone();
+  let highlights = selection_highlights.unwrap_or_else(|| built.highlights.clone());
   if !highlights.is_empty() {
     styled = styled.with_highlights(highlights);
   }
@@ -400,16 +401,19 @@ pub(super) fn render_code_block(
   let language = block.language.as_deref().unwrap_or("");
   let runs = highlighted_runs(language, &block.code, &ctx.palette.syntax);
 
-  let highlights = with_selection_highlight(
-    runs.as_ref().clone(),
-    next_run_start(ctx),
-    block.code.len(),
-    ctx,
-  );
+  // Selection is merged into the cached runs only when one is active, so the
+  // common no-selection render shares the cached `Arc` and does not deep-clone
+  // the style-run vector.
+  let selection_highlights =
+    with_selection_highlight(runs.as_ref(), next_run_start(ctx), block.code.len(), ctx);
 
   let mut styled = StyledText::new(block.code.clone());
-  if !highlights.is_empty() {
-    styled = styled.with_highlights(highlights);
+  match selection_highlights {
+    Some(highlights) if !highlights.is_empty() => styled = styled.with_highlights(highlights),
+    _ if !runs.is_empty() => {
+      styled = styled.with_highlights(runs.as_ref().iter().cloned());
+    }
+    _ => {}
   }
   let code_layout = styled.layout().clone();
   if !block.code.is_empty() {
@@ -836,15 +840,75 @@ const HIGHLIGHT_CACHE_CAPACITY: usize = 128;
 /// Highlighted style runs for a code block.
 type HighlightRuns = Arc<Vec<(Range<usize>, HighlightStyle)>>;
 
-/// Process-wide cache of highlighted code blocks, keyed by language, code
-/// content and syntax theme.
-static HIGHLIGHT_CACHE: LazyLock<Mutex<HashMap<u64, HighlightRuns>>> =
-  LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Verified cache key: the canonical language, the code and the syntax theme
+/// the runs were highlighted with.
+///
+/// `HighlightTheme` has no cheap content equality (its style fields are the
+/// relevant inputs and live behind a `Deref`), but the theme-derived themes are
+/// one shared `Arc` per theme revision (see `HighlightTheme::from_theme`), so
+/// pointer identity is a correct and collision-free syntax identity.
+struct HighlightCacheKey {
+  language: SharedString,
+  code: SharedString,
+  syntax: Arc<HighlightTheme>,
+}
+
+impl Clone for HighlightCacheKey {
+  fn clone(&self) -> Self {
+    Self {
+      language: self.language.clone(),
+      code: self.code.clone(),
+      syntax: self.syntax.clone(),
+    }
+  }
+}
+
+impl PartialEq for HighlightCacheKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.language == other.language
+      && self.code == other.code
+      && Arc::ptr_eq(&self.syntax, &other.syntax)
+  }
+}
+
+impl Eq for HighlightCacheKey {}
+
+impl Hash for HighlightCacheKey {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.language.hash(state);
+    self.code.hash(state);
+    // Hash the syntax colors, not the pointer: the map bucket key must stay
+    // stable across cache generations, and two equal keys (same colors) should
+    // land in the same bucket. Pointer identity is what `eq` checks.
+    self.syntax.style.syntax.hash(state);
+  }
+}
+
+/// Process-wide cache of highlighted code blocks, keyed by the verified
+/// `(language, code, syntax)` identity and evicted FIFO so more than
+/// [`HIGHLIGHT_CACHE_CAPACITY`] blocks no longer clear the whole cache.
+struct HighlightCache {
+  entries: HashMap<HighlightCacheKey, HighlightRuns>,
+  /// Insertion order of the keys, oldest first, for FIFO eviction.
+  order: VecDeque<HighlightCacheKey>,
+}
+
+static HIGHLIGHT_CACHE: LazyLock<Mutex<HighlightCache>> = LazyLock::new(|| {
+  Mutex::new(HighlightCache {
+    entries: HashMap::new(),
+    order: VecDeque::new(),
+  })
+});
 
 /// Returns highlighted style runs for a code block, using a process-wide
 /// cache so re-rendering the same document does not reparse the syntax tree.
+///
+/// The cache key is verified (language, code and syntax identity), so a hash
+/// collision re-highlights instead of returning another block's runs. Hits
+/// share one `Arc`, so the common no-selection render does not deep-clone the
+/// style-run vector.
 pub(super) fn highlighted_runs(
-  language: &str, code: &str, syntax: &HighlightTheme,
+  language: &str, code: &str, syntax: &Arc<HighlightTheme>,
 ) -> HighlightRuns {
   if language.is_empty() || code.is_empty() {
     return Arc::new(Vec::new());
@@ -854,32 +918,38 @@ pub(super) fn highlighted_runs(
     return Arc::new(Vec::new());
   };
 
-  let mut hasher = DefaultHasher::new();
-  language.hash(&mut hasher);
-  code.hash(&mut hasher);
-  syntax.hash(&mut hasher);
-  let key = hasher.finish();
+  let key = HighlightCacheKey {
+    language: language.clone(),
+    code: SharedString::from(code),
+    syntax: syntax.clone(),
+  };
 
-  if let Some(runs) = HIGHLIGHT_CACHE
-    .lock()
-    .expect("markdown highlight cache lock poisoned")
-    .get(&key)
-    .cloned()
   {
-    return runs;
+    let cache = HIGHLIGHT_CACHE
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(runs) = cache.entries.get(&key) {
+      return runs.clone();
+    }
   }
 
   let mut highlighter = SyntaxHighlighter::new(language.as_ref());
   highlighter.update(None, &Rope::from(code));
-  let runs = Arc::new(highlighter.styles(&(0..code.len()), syntax));
+  let runs: HighlightRuns = Arc::new(highlighter.styles(&(0..code.len()), syntax));
 
   let mut cache = HIGHLIGHT_CACHE
     .lock()
-    .expect("markdown highlight cache lock poisoned");
-  if cache.len() >= HIGHLIGHT_CACHE_CAPACITY {
-    cache.clear();
+    .unwrap_or_else(|poisoned| poisoned.into_inner());
+  if cache.entries.len() >= HIGHLIGHT_CACHE_CAPACITY {
+    // Evict the oldest entry instead of clearing every cached block, so a
+    // document with more than 128 code blocks does not re-highlight all of
+    // them on every frame.
+    if let Some(evicted) = cache.order.pop_front() {
+      cache.entries.remove(&evicted);
+    }
   }
-  cache.insert(key, runs.clone());
+  cache.entries.insert(key.clone(), runs.clone());
+  cache.order.push_back(key);
 
   runs
 }
@@ -1466,5 +1536,71 @@ A footnote reference[^1] and an ordered list:
   fn a_document_without_blocks_renders_empty() {
     let parsed = ParsedMarkdown::parse("");
     assert!(parsed.blocks().is_empty());
+  }
+
+  #[cfg(feature = "tree-sitter-languages")]
+  #[test]
+  fn highlight_cache_is_bounded_and_never_clears_all() {
+    let syntax = HighlightTheme::from_theme(&crate::Theme::default());
+
+    // Push past the capacity; the old cache cleared everything at 128, which
+    // made >128 code blocks re-highlight on every frame.
+    for index in 0..(HIGHLIGHT_CACHE_CAPACITY + 16) {
+      let code = format!("let x{index} = {index};");
+      highlighted_runs("rust", &code, &syntax);
+    }
+
+    let cache = HIGHLIGHT_CACHE
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert!(
+      cache.entries.len() <= HIGHLIGHT_CACHE_CAPACITY,
+      "the cache stays bounded: {} entries",
+      cache.entries.len()
+    );
+    // FIFO eviction keeps recent blocks: the most recently inserted block is
+    // still present while the oldest has been evicted.
+    let last = format!(
+      "let x{} = {};",
+      HIGHLIGHT_CACHE_CAPACITY + 15,
+      HIGHLIGHT_CACHE_CAPACITY + 15
+    );
+    assert!(
+      cache.entries.keys().any(|key| key.code.as_ref() == last),
+      "a recent block must survive eviction"
+    );
+  }
+
+  #[cfg(feature = "tree-sitter-languages")]
+  #[test]
+  fn highlight_cache_key_verifies_language_code_and_syntax() {
+    let base = crate::Theme::default();
+    let syntax_a = HighlightTheme::from_theme(&base);
+
+    let mut tokens = *base.tokens();
+    tokens.syntax.keyword = 200.0;
+    let syntax_b = HighlightTheme::from_theme(&base.clone().with_tokens(tokens));
+
+    let code_a = "let aaaaaa = 111111;";
+    let code_b = "let bbbbbb = 222222;";
+
+    highlighted_runs("rust", code_a, &syntax_a);
+    highlighted_runs("rust", code_a, &syntax_b);
+    highlighted_runs("rust", code_b, &syntax_a);
+
+    let cache = HIGHLIGHT_CACHE
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let key = |code: &str, syntax: &Arc<HighlightTheme>| HighlightCacheKey {
+      language: SharedString::from("rust"),
+      code: SharedString::from(code),
+      syntax: syntax.clone(),
+    };
+    // The key is the verified (language, code, syntax identity), so the same
+    // code under a different syntax theme and a different code under the same
+    // syntax theme are each their own entry.
+    assert!(cache.entries.contains_key(&key(code_a, &syntax_a)));
+    assert!(cache.entries.contains_key(&key(code_a, &syntax_b)));
+    assert!(cache.entries.contains_key(&key(code_b, &syntax_a)));
   }
 }

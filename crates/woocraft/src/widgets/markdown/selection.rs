@@ -22,33 +22,31 @@ use gpui::{
 use super::element::{RenderContext, SelectionChangeHandler};
 
 pub(super) fn with_selection_highlight(
-  highlights: Vec<(Range<usize>, HighlightStyle)>, run_start: usize, run_len: usize,
+  highlights: &[(Range<usize>, HighlightStyle)], run_start: usize, run_len: usize,
   ctx: &RenderContext<'_>,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-  let Some(selection) = ctx.selection.as_ref() else {
-    return highlights;
-  };
-  let Some(range) = selection.range() else {
-    return highlights;
-  };
+) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
+  let selection = ctx.selection.as_ref()?;
+  let range = selection.range()?;
 
   let from = range.start.max(run_start);
   let to = range.end.min(run_start + run_len);
   if from >= to {
-    return highlights;
+    return None;
   }
 
-  gpui::combine_highlights(
-    highlights,
-    [(
-      from - run_start..to - run_start,
-      HighlightStyle {
-        background_color: Some(ctx.palette.selection),
-        ..Default::default()
-      },
-    )],
+  Some(
+    gpui::combine_highlights(
+      highlights.iter().cloned(),
+      [(
+        from - run_start..to - run_start,
+        HighlightStyle {
+          background_color: Some(ctx.palette.selection),
+          ..Default::default()
+        },
+      )],
+    )
+    .collect(),
   )
-  .collect()
 }
 
 /// The document offset the next run will be registered at.
