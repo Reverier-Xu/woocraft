@@ -1672,57 +1672,16 @@ fn is_enter_committable_hex_input(input: &str) -> bool {
 }
 
 fn parse_hex_color(input: &str) -> Option<ColorPickerRgba> {
-  let hex = hex_digits(input);
-  if hex.is_empty() {
-    return None;
-  }
-
-  let (r, g, b, a) = match hex.len() {
-    3 => {
-      let mut chars = hex.chars();
-      let r = chars.next()?;
-      let g = chars.next()?;
-      let b = chars.next()?;
-      (
-        parse_hex_byte_pair(r, r)?,
-        parse_hex_byte_pair(g, g)?,
-        parse_hex_byte_pair(b, b)?,
-        255,
-      )
-    }
-    4 => {
-      let mut chars = hex.chars();
-      let r = chars.next()?;
-      let g = chars.next()?;
-      let b = chars.next()?;
-      let a = chars.next()?;
-      (
-        parse_hex_byte_pair(r, r)?,
-        parse_hex_byte_pair(g, g)?,
-        parse_hex_byte_pair(b, b)?,
-        parse_hex_byte_pair(a, a)?,
-      )
-    }
-    6 => (
-      parse_hex_byte(&hex[0..2])?,
-      parse_hex_byte(&hex[2..4])?,
-      parse_hex_byte(&hex[4..6])?,
-      255,
-    ),
-    8 => (
-      parse_hex_byte(&hex[0..2])?,
-      parse_hex_byte(&hex[2..4])?,
-      parse_hex_byte(&hex[4..6])?,
-      parse_hex_byte(&hex[6..8])?,
-    ),
-    _ => return None,
-  };
-
+  // `Srgb::from_hex` accepts 3/4/6/8 hex digits with an optional leading `#`
+  // and rejects any other length or non-hex characters — including multi-byte
+  // input, whose byte length no longer matches its character count, so the
+  // previous byte slicing here could panic.
+  let srgb = woocraft_colors::Srgb::from_hex(input.trim())?;
   Some(ColorPickerRgba {
-    r: r as f32 / 255.0,
-    g: g as f32 / 255.0,
-    b: b as f32 / 255.0,
-    a: a as f32 / 255.0,
+    r: srgb.r as f32,
+    g: srgb.g as f32,
+    b: srgb.b as f32,
+    a: srgb.a as f32,
   })
 }
 
@@ -1733,18 +1692,6 @@ fn parse_complete_eight_hex_color(input: &str) -> Option<ColorPickerRgba> {
     return None;
   }
   parse_hex_color(input)
-}
-
-fn parse_hex_byte(input: &str) -> Option<u8> {
-  u8::from_str_radix(input, 16).ok()
-}
-
-fn parse_hex_byte_pair(left: char, right: char) -> Option<u8> {
-  let mut text = [0u8; 2];
-  text[0] = left as u8;
-  text[1] = right as u8;
-  let text = std::str::from_utf8(&text).ok()?;
-  parse_hex_byte(text)
 }
 
 fn hct_from_rgba(rgba: ColorPickerRgba, fallback_hue: f32) -> ColorPickerHct {
@@ -1773,10 +1720,14 @@ fn hct_from_rgba(rgba: ColorPickerRgba, fallback_hue: f32) -> ColorPickerHct {
 }
 
 fn rgba_to_hex(rgba: ColorPickerRgba) -> String {
-  let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
-  let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
-  let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
-  let a = (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u8;
+  let srgb = woocraft_colors::Srgb::with_alpha(
+    f64::from(rgba.r),
+    f64::from(rgba.g),
+    f64::from(rgba.b),
+    f64::from(rgba.a),
+  );
+  let (r, g, b) = srgb.to_rgb8();
+  let a = (srgb.a.clamp(0.0, 1.0) * 255.0).round() as u8;
   format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
 }
 
@@ -1991,6 +1942,30 @@ mod tests {
     assert!(parse_complete_eight_hex_color("#AABBCC").is_none());
     assert!(parse_complete_eight_hex_color("AABBCCDDA").is_none());
     assert!(parse_complete_eight_hex_color("AABBCCGG").is_none());
+  }
+
+  #[test]
+  fn parse_hex_color_rejects_invalid_and_multibyte_input() {
+    // Multi-byte input has a byte length that differs from its character
+    // count, so slicing it like ASCII would panic; parsing must reject it.
+    assert!(
+      parse_hex_color("你好").is_none(),
+      "multi-byte chars are not hex"
+    );
+    assert!(
+      parse_hex_color("#éééééé").is_none(),
+      "must not slice multi-byte input"
+    );
+    assert!(
+      parse_hex_color("1234567").is_none(),
+      "7 digits are unsupported"
+    );
+    assert!(parse_hex_color("").is_none(), "empty input is not a color");
+    assert!(parse_hex_color("#").is_none(), "a lone hash is not a color");
+    assert!(
+      parse_hex_color("  ").is_none(),
+      "whitespace-only input is not a color"
+    );
   }
 
   #[test]
