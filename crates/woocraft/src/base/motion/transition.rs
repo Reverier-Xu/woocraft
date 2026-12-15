@@ -9,10 +9,7 @@ use std::{rc::Rc, time::Duration};
 
 use gpui::{App, ElementId, SharedString, Window};
 
-use super::{
-  Easing, Interpolate, MotionStatus, SignedDuration, Timing, easing::ease_out_cubic,
-  keyframes::Keyframes,
-};
+use super::{Easing, Interpolate, MotionStatus, SignedDuration, Timing, keyframes::Keyframes};
 
 #[derive(Clone)]
 pub struct Transition {
@@ -26,7 +23,7 @@ impl Transition {
     Self {
       duration,
       delay: SignedDuration::ZERO,
-      easing: Easing::Custom(Rc::new(ease_out_cubic)),
+      easing: Easing::EaseOutCubic,
     }
   }
 

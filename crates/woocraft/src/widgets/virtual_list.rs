@@ -174,8 +174,43 @@ pub(crate) fn virtual_list<R, V>(
 where
   R: IntoElement,
   V: Render, {
+  virtual_list_impl(
+    view,
+    id,
+    axis,
+    item_sizes,
+    f,
+    VirtualListScrollHandle::new(),
+    true,
+  )
+}
+
+/// Builds a [`VirtualList`] that reads/writes an external scroll handle (e.g.
+/// the table's shared horizontal handle) instead of owning its own.
+///
+/// This avoids constructing a per-row scroll handle and its track-scroll
+/// wiring that `with_scroll_handle` would immediately discard — the table
+/// renders one virtual list per row, so that allocation added up per frame.
+pub fn virtual_list_with_handle<R, V>(
+  view: Entity<V>, id: impl Into<ElementId>, axis: Axis, item_sizes: Rc<Vec<Size<Pixels>>>,
+  scroll_handle: &VirtualListScrollHandle,
+  f: impl 'static + Fn(&mut V, Range<usize>, &mut Window, &mut Context<V>) -> Vec<R>,
+) -> VirtualList
+where
+  R: IntoElement,
+  V: Render, {
+  virtual_list_impl(view, id, axis, item_sizes, f, scroll_handle.clone(), false)
+}
+
+fn virtual_list_impl<R, V>(
+  view: Entity<V>, id: impl Into<ElementId>, axis: Axis, item_sizes: Rc<Vec<Size<Pixels>>>,
+  f: impl 'static + Fn(&mut V, Range<usize>, &mut Window, &mut Context<V>) -> Vec<R>,
+  scroll_handle: VirtualListScrollHandle, track_scroll: bool,
+) -> VirtualList
+where
+  R: IntoElement,
+  V: Render, {
   let id: ElementId = id.into();
-  let scroll_handle = VirtualListScrollHandle::new();
   let render_range = move |visible_range, window: &mut Window, cx: &mut App| {
     view.update(cx, |this, cx| {
       f(this, visible_range, window, cx)
@@ -192,11 +227,15 @@ where
   VirtualList {
     id: id.clone(),
     axis,
-    base: div()
-      .id(id)
-      .size_full()
-      .overflow_scroll()
-      .track_scroll(&scroll_handle),
+    base: if track_scroll {
+      div()
+        .id(id)
+        .size_full()
+        .overflow_scroll()
+        .track_scroll(&scroll_handle)
+    } else {
+      div().id(id).size_full()
+    },
     scroll_handle,
     items_count: item_sizes.len(),
     item_sizes,
@@ -291,17 +330,6 @@ impl VirtualList {
 
   pub fn track_scroll(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
     self.base = self.base.track_scroll(scroll_handle);
-    self.scroll_handle = scroll_handle.clone();
-    self
-  }
-
-  /// Specify for table-like scenarios.
-  ///
-  /// Table headers own the actual horizontal scroll container, while each row
-  /// virtual list only needs to read/write the same offset without tracking
-  /// another DOM scroll layer.
-  pub(crate) fn with_scroll_handle(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
-    self.base = div().id(self.id.clone()).size_full();
     self.scroll_handle = scroll_handle.clone();
     self
   }

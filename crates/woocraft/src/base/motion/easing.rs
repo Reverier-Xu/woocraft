@@ -130,6 +130,10 @@ pub enum Easing {
   #[default]
   EaseOut,
   EaseInOut,
+  /// The classic cubic ease-out (`1 - (1 - t)³`), the default for
+  /// [`super::Transition`]. Kept as a named variant so the default transition
+  /// does not allocate an `Rc<dyn Fn>` per render.
+  EaseOutCubic,
   CubicBezier {
     x1: f32,
     y1: f32,
@@ -152,6 +156,7 @@ impl fmt::Debug for Easing {
       Self::EaseIn => f.write_str("EaseIn"),
       Self::EaseOut => f.write_str("EaseOut"),
       Self::EaseInOut => f.write_str("EaseInOut"),
+      Self::EaseOutCubic => f.write_str("EaseOutCubic"),
       Self::CubicBezier { x1, y1, x2, y2 } => f
         .debug_struct("CubicBezier")
         .field("x1", x1)
@@ -244,6 +249,7 @@ impl Easing {
       Self::EaseIn => cubic_bezier(0.42, 0.0, 1.0, 1.0)(progress),
       Self::EaseOut => cubic_bezier(0.0, 0.0, 0.58, 1.0)(progress),
       Self::EaseInOut => cubic_bezier(0.42, 0.0, 0.58, 1.0)(progress),
+      Self::EaseOutCubic => ease_out_cubic(progress),
       Self::CubicBezier { x1, y1, x2, y2 } => cubic_bezier(*x1, *y1, *x2, *y2)(progress),
       Self::Steps { count, position } => {
         let count = count.get() as f32;
