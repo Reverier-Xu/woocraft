@@ -82,12 +82,21 @@ pub mod duration {
 /// `rems(6.)` literals scattered across widgets with these names. Every value
 /// is a `rem` and therefore scales with the window root font size.
 ///
-/// The steps are not a linear progression: `2xs..md` are the fine grid a
+/// The steps are not a linear progression: `3xs..md` are the fine grid a
 /// control's internal padding and gaps live on, `lg..3xl` are the coarse grid
 /// between components, and `6xl` is the one large well a top-level layout
 /// (notification, tree guide) reserves.
+///
+/// Three nearby values are *not* duplicated here because they already have a
+/// single owner elsewhere: `0.375rem` is [`super::Theme::radius_container`]
+/// (the container/tile radius), `0.625rem` is [`super::Theme::tile_grid_size`],
+/// and `1.25rem` is [`crate::Size::Large`]'s text size.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ThemeSpacing {
+  /// `0.125rem` — the smallest fine step (guide lines, hairline gaps, small
+  /// offsets).
+  #[serde(with = "rems_serde")]
+  pub x3s: Rems,
   /// `0.25rem` — the fine grid (container padding, hairline gaps).
   #[serde(with = "rems_serde")]
   pub x2s: Rems,
@@ -120,6 +129,7 @@ pub struct ThemeSpacing {
 impl Default for ThemeSpacing {
   fn default() -> Self {
     Self {
+      x3s: gpui::rems(0.125),
       x2s: gpui::rems(0.25),
       xs: gpui::rems(0.5),
       sm: gpui::rems(0.75),
@@ -216,6 +226,55 @@ impl ThemeShadows {
       ShadowLevel::Md => self.md,
       ShadowLevel::Lg => self.lg,
       ShadowLevel::Xl => self.xl,
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{ShadowLevel, ThemeShadows, ThemeSpacing};
+
+  #[test]
+  fn spacing_defaults_match_the_documented_grid() {
+    let s = ThemeSpacing::default();
+    assert_eq!(s.x3s, gpui::rems(0.125));
+    assert_eq!(s.x2s, gpui::rems(0.25));
+    assert_eq!(s.xs, gpui::rems(0.5));
+    assert_eq!(s.sm, gpui::rems(0.75));
+    assert_eq!(s.md, gpui::rems(1.0));
+    assert_eq!(s.lg, gpui::rems(1.5));
+    assert_eq!(s.xl, gpui::rems(2.0));
+    assert_eq!(s.x2l, gpui::rems(2.5));
+    assert_eq!(s.x3l, gpui::rems(3.0));
+    assert_eq!(s.x6l, gpui::rems(6.0));
+  }
+
+  /// A custom spacing scale round-trips through serde, so a themed app can
+  /// override any step without losing it on reload.
+  #[test]
+  fn spacing_round_trips_through_serde() {
+    let mut s = ThemeSpacing::default();
+    s.x3s = gpui::rems(0.2);
+    let json = serde_json::to_string(&s).expect("spacing should serialize");
+    let round_tripped: ThemeSpacing =
+      serde_json::from_str(&json).expect("spacing should deserialize");
+    assert_eq!(round_tripped, s);
+  }
+
+  /// The elevation ramp is strictly increasing in both offset and blur, so the
+  /// named levels read in order (`sm` < `md` < `lg` < `xl`).
+  #[test]
+  fn shadows_increase_with_level() {
+    let shadows = ThemeShadows::default();
+    let levels = [
+      shadows.get(ShadowLevel::Sm),
+      shadows.get(ShadowLevel::Md),
+      shadows.get(ShadowLevel::Lg),
+      shadows.get(ShadowLevel::Xl),
+    ];
+    for pair in levels.windows(2) {
+      assert!(pair[1].offset_y > pair[0].offset_y);
+      assert!(pair[1].blur_radius > pair[0].blur_radius);
     }
   }
 }

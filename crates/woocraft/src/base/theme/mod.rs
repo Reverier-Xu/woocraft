@@ -638,4 +638,35 @@ mod tests {
     assert!(!same_color(light.background, dark.background));
     assert!(dark.revision() > light.revision());
   }
+
+  /// The shadow ramp keeps the same shape in both modes but swaps its ink:
+  /// black in light mode, white in dark mode, so an elevated surface stays
+  /// legible against either page.
+  #[test]
+  fn box_shadow_uses_the_mode_ink() {
+    let light = Theme::default();
+    let dark = light.clone().with_mode(ThemeMode::Dark);
+    let rem_size = gpui::px(16.);
+
+    for level in [
+      super::ShadowLevel::Sm,
+      super::ShadowLevel::Md,
+      super::ShadowLevel::Lg,
+      super::ShadowLevel::Xl,
+    ] {
+      let light_shadow = light.box_shadow(level, rem_size);
+      let dark_shadow = dark.box_shadow(level, rem_size);
+      assert_eq!(light_shadow.color.h, 0.0);
+      assert_eq!(light_shadow.color.s, 0.0);
+      assert_eq!(light_shadow.color.l, 0.0);
+      assert_eq!(dark_shadow.color.h, 0.0);
+      assert_eq!(dark_shadow.color.s, 0.0);
+      assert_eq!(dark_shadow.color.l, 1.0);
+      // Same geometry, same ink opacity, only the ink luminance differs.
+      assert_eq!(light_shadow.offset, dark_shadow.offset);
+      assert_eq!(light_shadow.blur_radius, dark_shadow.blur_radius);
+      assert_eq!(light_shadow.spread_radius, dark_shadow.spread_radius);
+      assert_eq!(light_shadow.color.a, dark_shadow.color.a);
+    }
+  }
 }
