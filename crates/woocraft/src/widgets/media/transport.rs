@@ -636,7 +636,11 @@ impl PlayerTransport {
       TransportControl::Volume => div()
         .flex_none()
         .w(size.em(VOLUME_SLIDER_WIDTH_EM))
-        .child(Slider::new(format!("player-volume-{id}"), &self.volume).with_size(size))
+        .child(
+          Slider::new(&self.volume)
+            .id(format!("player-volume-{id}"))
+            .with_size(size),
+        )
         .into_any_element(),
       TransportControl::Fullscreen => {
         let handler = self.handler(control, move |_, window, _| window.toggle_fullscreen());
@@ -741,7 +745,9 @@ impl Render for PlayerTransport {
 
     // Row one: the timeline. The slider takes whatever the two ticking
     // labels leave, so the bar fills its container at any width.
-    let mut seek = Slider::new(format!("player-seek-{id}"), &self.seek).with_size(size);
+    let mut seek = Slider::new(&self.seek)
+      .id(format!("player-seek-{id}"))
+      .with_size(size);
     if let Some(build) = self.seek_preview.clone() {
       // The slider speaks percentages of the entry; a preview speaks seconds,
       // so the conversion lives here instead of in every host.

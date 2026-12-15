@@ -98,7 +98,7 @@ impl Pagination {
     };
 
     Button::new(id)
-      .default()
+      .with_default()
       .with_size(self.size)
       .disabled(self.disabled || disabled)
       .tooltip({
@@ -158,7 +158,7 @@ impl RenderOnce for Pagination {
                 if is_selected {
                   this.primary()
                 } else {
-                  this.default()
+                  this.with_default()
                 }
               })
               .label(page.to_string())

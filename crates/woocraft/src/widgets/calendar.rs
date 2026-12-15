@@ -162,8 +162,9 @@ pub struct Calendar {
   size: Size,
   state: Entity<CalendarState>,
   style: StyleRefinement,
-  /// Number of the months view to show.
-  number_of_months: usize,
+  /// Number of the months view to show. `None` defers to the state's value
+  /// (set via [`CalendarState::set_number_of_months`]).
+  number_of_months: Option<usize>,
 }
 
 /// State for the calendar component.
@@ -423,13 +424,14 @@ impl Calendar {
       size: Size::default(),
       state: state.clone(),
       style: StyleRefinement::default(),
-      number_of_months: 1,
+      number_of_months: None,
     }
   }
 
-  /// Set number of months to show, default is 1.
+  /// Set number of months to show. When unset, the element uses the value
+  /// configured on the [`CalendarState`] (default 1).
   pub fn number_of_months(mut self, number_of_months: usize) -> Self {
-    self.number_of_months = number_of_months;
+    self.number_of_months = Some(number_of_months);
     self
   }
 
@@ -521,7 +523,8 @@ impl Calendar {
     let current_year = state.current_year;
     let view_mode = state.view_mode;
     let disable_month_nav = view_mode.is_month();
-    let multiple_months = self.number_of_months > 1;
+    let number_of_months = self.number_of_months.unwrap_or(state.number_of_months);
+    let multiple_months = number_of_months > 1;
 
     h_flex()
       .gap(spacing.x3s)
@@ -591,7 +594,7 @@ impl Calendar {
           h_flex()
             .flex_1()
             .justify_around()
-            .children((0..self.number_of_months).map(|n| {
+            .children((0..number_of_months).map(|n| {
               h_flex()
                 .justify_center()
                 // Gap between the month and year names tracks the size tier
@@ -777,7 +780,14 @@ impl Calendar {
     let state = self.state.read(cx);
     let spacing = cx.theme().spacing;
     let current_year = state.current_year;
-    let current_page_years = &state.years[state.year_page as usize];
+    // An empty year range yields no pages; use an empty slice instead of
+    // indexing `years[0]`, so the year view renders an empty grid rather than
+    // panicking.
+    let current_page_years = state
+      .years
+      .get(state.year_page as usize)
+      .map(Vec::as_slice)
+      .unwrap_or(&[]);
 
     h_flex()
       .id("years")
@@ -823,12 +833,13 @@ impl EventEmitter<CalendarEvent> for CalendarState {}
 impl RenderOnce for Calendar {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let view_mode = self.state.read(cx).view_mode;
-    let number_of_months = self.number_of_months;
     let spacing = cx.theme().spacing;
     self.state.update(cx, |state, _| {
-      // Write back only on change to avoid a redundant state update every
-      // frame, then refresh the cached day grids for the new month window.
-      if state.number_of_months != number_of_months {
+      // An explicit element override wins; otherwise keep the state's value so
+      // `set_number_of_months` is not overwritten by the element default.
+      if let Some(number_of_months) = self.number_of_months
+        && state.number_of_months != number_of_months
+      {
         state.number_of_months = number_of_months;
       }
       state.sync_days_cache();
@@ -856,6 +867,9 @@ impl RenderOnce for Calendar {
 
 #[cfg(test)]
 mod tests {
+  use gpui::{AppContext as _, TestAppContext};
+
+  use super::CalendarState;
   use crate::{Size, Theme};
 
   /// The calendar's day/month/year cells use the canonical tier radius, not a
@@ -881,5 +895,30 @@ mod tests {
     assert!(Size::Small.component_radius().0 < Size::Medium.component_radius().0);
     assert!(Size::Medium.component_radius().0 < Size::Large.component_radius().0);
     assert_eq!(Size::Medium.component_radius(), theme.radius);
+  }
+
+  /// An empty `year_range` must not leave the year view indexing `years[0]`;
+  /// it yields no pages and the navigation guards report no previous/next
+  /// page.
+  #[gpui::test]
+  fn empty_year_range_has_no_pages(cx: &mut TestAppContext) {
+    struct Host(gpui::Entity<CalendarState>);
+    impl gpui::Render for Host {
+      fn render(
+        &mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>,
+      ) -> impl gpui::IntoElement {
+        gpui::div()
+      }
+    }
+
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+      Host(cx.new(|cx| CalendarState::new(window, cx).year_range((2020, 2020))))
+    });
+    cx.update(|_, cx| {
+      let state = probe.read(cx).0.read(cx);
+      assert!(state.years.is_empty());
+      assert!(!state.has_prev_year_page());
+      assert!(!state.has_next_year_page());
+    });
   }
 }

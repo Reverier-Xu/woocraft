@@ -125,7 +125,7 @@ pub trait ButtonVariants: Sized {
     self.with_variant(ButtonVariant::Info)
   }
 
-  fn default(self) -> Self {
+  fn with_default(self) -> Self {
     self.with_variant(ButtonVariant::Default)
   }
 
@@ -249,8 +249,8 @@ impl Button {
   /// Unlike [`ButtonVariants::flat`], a bare button paints neither a hover nor
   /// a selection layer; it still adopts the selected foreground, so its label
   /// brightens with the container that paints the background.
-  pub fn bare(mut self) -> Self {
-    self.bare = true;
+  pub fn bare(mut self, bare: bool) -> Self {
+    self.bare = bare;
     self
   }
 
@@ -701,11 +701,15 @@ mod tests {
   /// its container, so a tab's label and close button light up together.
   #[test]
   fn bare_button_paints_no_background() {
-    let bare = Button::new("bare").label("Label").flat().bare();
+    let bare = Button::new("bare").label("Label").flat().bare(true);
     assert!(bare.is_bare());
 
     // Selecting must not re-enable a background: `bare` wins.
-    let selected = Button::new("s").label("Label").flat().bare().selected(true);
+    let selected = Button::new("s")
+      .label("Label")
+      .flat()
+      .bare(true)
+      .selected(true);
     assert!(selected.is_bare());
 
     // And a plain flat button still paints its own, so the flag is opt-in.

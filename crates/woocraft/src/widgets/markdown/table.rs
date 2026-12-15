@@ -284,7 +284,7 @@ mod tests {
       })
       .collect();
 
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
 
     struct Probe;
     impl Render for Probe {

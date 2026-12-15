@@ -25,16 +25,15 @@ use std::{
 
 use anyhow::Result;
 use gpui::{
-  Action, App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler,
-  EventEmitter, FocusHandle, Focusable, Font, Half, Hsla, InteractiveElement as _, IntoElement,
-  KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-  ParentElement as _, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString,
-  StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextAlign, UTF16Selection,
-  Window, actions, div, point, prelude::FluentBuilder as _, px,
+  App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter,
+  FocusHandle, Focusable, Font, Half, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+  KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+  Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement as _,
+  Styled as _, Subscription, Task, TextAlign, UTF16Selection, Window, actions, div, point,
+  prelude::FluentBuilder as _, px,
 };
 use gpui_sum_tree::Bias;
 use ropey::{Rope, RopeSlice};
-use serde::Deserialize;
 use unicode_segmentation::*;
 
 use super::{
@@ -57,7 +56,7 @@ use super::{
 };
 use crate::{
   ActiveTheme as _, BlinkCursor, PixelsExt, Scrollbar, ScrollbarHandle, Selection, Size,
-  actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
+  actions::Confirm,
   widgets::{editor::RopeExt as _, history::History},
 };
 
@@ -119,13 +118,6 @@ fn format_u64(value: u64) -> String {
   String::from_utf8(buf[i..].to_vec()).expect("digits are ASCII")
 }
 
-#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
-#[action(namespace = editor, no_json)]
-pub struct Enter {
-  /// Is confirm with secondary.
-  pub secondary: bool,
-}
-
 actions!(
   editor,
   [
@@ -154,6 +146,16 @@ actions!(
     SelectToEnd,
     SelectToPreviousWordStart,
     SelectToNextWordEnd,
+    /// Extend the text selection by one character to the left (shift-left).
+    /// Namespaced under `editor` to stay distinct from the shared `SelectLeft`
+    /// used by tree/menu navigation.
+    SelectLeft,
+    /// Extend the text selection by one character to the right (shift-right).
+    SelectRight,
+    /// Extend the text selection by one line upward (shift-up).
+    SelectUp,
+    /// Extend the text selection by one line downward (shift-down).
+    SelectDown,
     ShowCharacterPalette,
     Copy,
     Cut,
@@ -185,7 +187,7 @@ pub enum InputEvent {
 
 /// The key context of the text kernel, shared by every element that
 /// renders one.
-pub(crate) const CONTEXT: &str = "editor";
+pub(crate) const CONTEXT: &str = crate::contexts::EDITOR_CONTEXT;
 
 pub(crate) fn init(cx: &mut App) {
   cx.bind_keys([
@@ -207,12 +209,12 @@ pub(crate) fn init(cx: &mut App) {
     KeyBinding::new("alt-delete", DeleteToNextWordEnd, Some(CONTEXT)),
     #[cfg(not(target_os = "macos"))]
     KeyBinding::new("ctrl-delete", DeleteToNextWordEnd, Some(CONTEXT)),
-    KeyBinding::new("enter", Enter { secondary: false }, Some(CONTEXT)),
-    KeyBinding::new("shift-enter", Enter { secondary: false }, Some(CONTEXT)),
+    KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
+    KeyBinding::new("shift-enter", Confirm { secondary: false }, Some(CONTEXT)),
     #[cfg(target_os = "macos")]
-    KeyBinding::new("cmd-enter", Enter { secondary: true }, Some(CONTEXT)),
+    KeyBinding::new("cmd-enter", Confirm { secondary: true }, Some(CONTEXT)),
     #[cfg(not(target_os = "macos"))]
-    KeyBinding::new("ctrl-enter", Enter { secondary: true }, Some(CONTEXT)),
+    KeyBinding::new("ctrl-enter", Confirm { secondary: true }, Some(CONTEXT)),
     KeyBinding::new("escape", Escape, Some(CONTEXT)),
     KeyBinding::new("up", MoveUp, Some(CONTEXT)),
     KeyBinding::new("down", MoveDown, Some(CONTEXT)),
@@ -1909,6 +1911,40 @@ impl InputState {
     cx.notify();
   }
 
+  /// Disable the kernel (builder form): no edits, caret, or selection while
+  /// disabled. The [`crate::widgets::input::Input`] chrome has its own
+  /// `disabled` flag for the visual chrome; set both for a disabled field.
+  pub fn disabled(mut self, disabled: bool) -> Self {
+    self.disabled = disabled;
+    self
+  }
+
+  /// Enable or disable the kernel at runtime.
+  pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+    if self.disabled == disabled {
+      return;
+    }
+    self.disabled = disabled;
+    cx.notify();
+  }
+
+  /// Set the control size tier (builder form); controls the caret height and
+  /// other tier-relative metrics of the text kernel.
+  pub fn with_size(mut self, size: impl Into<Size>) -> Self {
+    self.size = size.into();
+    self
+  }
+
+  /// Set the control size tier at runtime.
+  pub fn set_size(&mut self, size: impl Into<Size>, cx: &mut Context<Self>) {
+    let size = size.into();
+    if self.size == size {
+      return;
+    }
+    self.size = size;
+    cx.notify();
+  }
+
   /// The masked rendering of `text`: every non-newline character becomes `*`,
   /// newlines (`\n`/`\r`) are preserved.
   ///
@@ -2362,7 +2398,7 @@ impl InputState {
     self.pause_blink_cursor(cx);
   }
 
-  pub fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+  pub fn enter(&mut self, action: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
     if self.handle_action_for_context_menu(Box::new(action.clone()), window, cx) {
       return;
     }
@@ -3187,9 +3223,10 @@ impl InputState {
   /// Set the mask pattern for formatting the input text.
   ///
   /// The pattern can contain:
-  /// - 9: Any digit or dot
-  /// - A: Any letter
-  /// - *: Any character
+  /// - `9`: Any digit
+  /// - `A`: Any letter
+  /// - `#`: Letter or digit
+  /// - `*`: Any character
   /// - Other characters are literal mask characters
   ///
   /// Example: "(999)999-999" for phone numbers
@@ -4351,7 +4388,7 @@ mod tests {
   fn open_editor<'a>(
     cx: &'a mut TestAppContext, text: &'static str,
   ) -> (Entity<InputState>, &'a mut gpui::VisualTestContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) =
       cx.add_window_view(|_, cx| Host(cx.new(|cx| InputState::new(cx).code_editor("text"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
@@ -4373,7 +4410,7 @@ mod tests {
   fn open_single_line<'a>(
     cx: &'a mut TestAppContext, text: &'static str,
   ) -> (Entity<InputState>, &'a mut gpui::VisualTestContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) =
       cx.add_window_view(|_, cx| Host(cx.new(|cx| InputState::new(cx).multi_line(false))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
@@ -4395,7 +4432,7 @@ mod tests {
 
     cx.update(|window, cx| {
       state.update(cx, |state, cx| {
-        state.enter(&Enter { secondary: false }, window, cx);
+        state.enter(&Confirm { secondary: false }, window, cx);
       });
     });
     cx.run_until_parked();
@@ -4451,7 +4488,7 @@ mod tests {
   /// `set_value` says so instead of failing silently.
   #[gpui::test]
   fn set_value_reports_a_rejected_value(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| {
       Host(cx.new(|cx| InputState::text_field(cx).mask_pattern("(999)999-999")))
     });
@@ -4502,7 +4539,7 @@ mod tests {
   /// in a multi-line state too. It used to be gated on `!is_code_editor()`.
   #[gpui::test]
   fn validation_applies_to_a_multi_line_state(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| {
       Host(cx.new(|cx| InputState::new(cx).validate(|text, _| text.len() <= 3)))
     });
@@ -4556,7 +4593,7 @@ mod tests {
   /// separators included, and redo puts them back.
   #[gpui::test]
   fn undo_reverts_a_typed_change_under_a_mask(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| {
       Host(cx.new(|cx| InputState::text_field(cx).mask_pattern("(999)999-999")))
     });
@@ -4651,7 +4688,7 @@ mod tests {
   /// replaces the local rope.
   #[gpui::test]
   fn undo_works_with_a_backend(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| {
       Host(cx.new(|cx| {
         InputState::new(cx)
@@ -4688,7 +4725,7 @@ mod tests {
   /// A backend-driven edit is recorded once, and its redo replays it too.
   #[gpui::test]
   fn redo_works_with_a_backend(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| {
       Host(cx.new(|cx| {
         InputState::new(cx)
@@ -5087,7 +5124,7 @@ mod tests {
   /// here renders the real widget rather than the bare state.
   #[gpui::test]
   fn alt_z_toggles_soft_wrap(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) =
       cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).code_editor("text"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
@@ -5171,7 +5208,7 @@ mod tests {
   /// dispatch, which is the path that matters.
   #[gpui::test]
   fn probe_simulate_alt_z(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) =
       cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).code_editor("text"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
@@ -5400,7 +5437,7 @@ mod tests {
   /// one exception, because the default constructor is multi-line.
   #[gpui::test]
   fn default_state_decorations_are_off(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| EditorHost(cx.new(InputState::new)));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
 
@@ -5428,7 +5465,7 @@ mod tests {
   /// background and a bar has nothing to scroll.
   #[gpui::test]
   fn the_text_field_preset_turns_the_line_oriented_decorations_off(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| EditorHost(cx.new(InputState::text_field)));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
 
@@ -5446,7 +5483,7 @@ mod tests {
   /// exists to remove.
   #[gpui::test]
   fn toggling_multi_line_leaves_the_other_flags_alone(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| {
       EditorHost(cx.new(|cx| InputState::new(cx).highlight_active_line(true)))
     });
@@ -5469,7 +5506,7 @@ mod tests {
   /// one of them has its own setter to turn it back off.
   #[gpui::test]
   fn code_editor_preset_sets_each_flag(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) =
       cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).code_editor("rust"))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
@@ -5491,7 +5528,7 @@ mod tests {
   /// follows the wrapped layout afterwards, clamped to the upper one.
   #[gpui::test]
   fn auto_grow_clamps_rows_into_its_bounds(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) =
       cx.add_window_view(|_, cx| EditorHost(cx.new(|cx| InputState::new(cx).auto_grow(2, 5))));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
@@ -5526,7 +5563,7 @@ mod tests {
   /// The layout the viewport actually produced for a single-line field.
   #[gpui::test]
   fn a_text_field_lays_out_with_the_designed_line_height(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     cx.set_global(Theme::default());
 
     struct Probe(Entity<InputState>);

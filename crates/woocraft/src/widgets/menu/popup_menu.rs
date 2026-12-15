@@ -17,7 +17,7 @@ use crate::{
   widgets::{Button, ButtonVariants, Scrollbar, ScrollbarAxis},
 };
 
-const CONTEXT: &str = "PopupMenu";
+const CONTEXT: &str = crate::contexts::POPUP_MENU_CONTEXT;
 
 /// Every menu is at least this wide, so short labels never produce a cramped
 /// sliver of a menu next to its trigger.

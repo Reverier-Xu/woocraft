@@ -1015,7 +1015,7 @@ mod tests {
   #[test]
   fn a_wheel_over_the_viewport_scrolls_once() {
     let mut cx = TestAppContext::single();
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let handle = ScrollHandle::new();
     let owned = handle.clone();
     let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Single {
@@ -1030,7 +1030,7 @@ mod tests {
   #[test]
   fn a_press_on_the_bar_still_jumps_the_track() {
     let mut cx = TestAppContext::single();
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let handle = ScrollHandle::new();
     let owned = handle.clone();
     let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Single {
@@ -1069,7 +1069,7 @@ mod tests {
   #[test]
   fn a_wheel_over_the_bar_reaches_the_viewport() {
     let mut cx = TestAppContext::single();
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let handle = ScrollHandle::new();
     let owned = handle.clone();
     let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Single {
@@ -1128,7 +1128,7 @@ mod tests {
   #[test]
   fn a_covered_scroll_does_not_claim_the_wheel() {
     let mut cx = TestAppContext::single();
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let page = ScrollHandle::new();
     let drawer = ScrollHandle::new();
     let owned = (page.clone(), drawer.clone());
@@ -1176,7 +1176,7 @@ mod tests {
   #[test]
   fn a_covered_scrollbar_does_not_take_a_press() {
     let mut cx = TestAppContext::single();
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let page = ScrollHandle::new();
     let owned = page.clone();
     let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| CoveredBar {

@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(crate) fn init(cx: &mut App) {
-  let context: Option<&str> = Some("List");
+  let context: Option<&str> = Some(crate::contexts::LIST_CONTEXT);
   cx.bind_keys([
     KeyBinding::new("escape", Cancel, context),
     KeyBinding::new("enter", Confirm { secondary: false }, context),
@@ -616,7 +616,7 @@ where
       self.mouse_right_clicked_index.is_some() || self.mouse_right_clicked_blank;
 
     let list = v_flex()
-      .key_context("List")
+      .key_context(crate::contexts::LIST_CONTEXT)
       .id("list")
       .track_focus(&self.focus_handle)
       .size_full()

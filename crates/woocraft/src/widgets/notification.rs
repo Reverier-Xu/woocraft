@@ -5,9 +5,9 @@ use std::{
 };
 
 use gpui::{
-  App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-  Rems, Render, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
-  Window, div, prelude::FluentBuilder as _, px, relative, rems,
+  App, Context, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+  ParentElement, Pixels, Rems, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
+  StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 
 use crate::{
@@ -246,6 +246,22 @@ struct NotificationItem {
   measured_height: Pixels,
 }
 
+/// Events emitted by a [`NotificationState`] as notifications enter and leave
+/// the queue.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotificationEvent {
+  /// A notification was pushed with the given stable id and optional key.
+  Pushed {
+    id: usize,
+    key: Option<SharedString>,
+  },
+  /// A notification started closing (its exit animation runs next).
+  Closed {
+    id: usize,
+    key: Option<SharedString>,
+  },
+}
+
 pub struct NotificationState {
   items: VecDeque<NotificationItem>,
   max_items: usize,
@@ -278,20 +294,23 @@ impl NotificationState {
 
   pub fn push(
     &mut self, notification: impl Into<Notification>, window: &mut Window, cx: &mut Context<Self>,
-  ) {
+  ) -> usize {
     let notification = notification.into();
 
     if let Some(key) = notification.key.as_ref() {
       self.items.retain(|item| item.key.as_ref() != Some(key));
     }
 
+    // Monotonic, never-reused id: `next_id` only ever increments, so an id
+    // returned by `push` stays valid until the item leaves the queue.
     let id = self.next_id;
     self.next_id += 1;
 
     let autohide = notification.autohide;
+    let key = notification.key.clone();
     self.items.push_back(NotificationItem {
       id,
-      key: notification.key.clone(),
+      key: key.clone(),
       data: notification,
       started_at: None,
       hovered: false,
@@ -307,7 +326,9 @@ impl NotificationState {
       self.restart_timer(id, window, cx);
     }
 
+    cx.emit(NotificationEvent::Pushed { id, key });
     cx.notify();
+    id
   }
 
   /// Drive all autohide timers from a single shared tick loop.
@@ -362,7 +383,7 @@ impl NotificationState {
 
     let any_expired = !expired_ids.is_empty();
     for id in expired_ids {
-      self.close(id);
+      self.close(id, cx);
     }
 
     let keep_running = self.items.iter().any(|item| {
@@ -433,11 +454,49 @@ impl NotificationState {
   ///
   /// The item stays in the queue with `closing` set so the card can play its
   /// exit animation; the card purges itself once the animation completes.
-  /// Callers must notify to trigger the render that starts the exit.
-  pub fn close(&mut self, id: usize) {
+  /// Emits [`NotificationEvent::Closed`] and notifies so the render that starts
+  /// the exit runs immediately.
+  pub fn close(&mut self, id: usize, cx: &mut Context<Self>) {
     if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
       item.closing = true;
+      let key = item.key.clone();
+      cx.emit(NotificationEvent::Closed { id, key });
+      cx.notify();
     }
+  }
+
+  /// Starts closing every notification with the given key, returning whether
+  /// any matched. Prefer this over [`NotificationState::close`] when callers
+  /// key notifications and do not keep the id returned by
+  /// [`NotificationState::push`].
+  pub fn close_by_key(&mut self, key: &str) -> bool {
+    let mut closed = false;
+    for item in &mut self.items {
+      if item.key.as_ref().is_some_and(|k| k.as_ref() == key) {
+        item.closing = true;
+        closed = true;
+      }
+    }
+    closed
+  }
+
+  /// Returns the id of the first notification with the given key, if any.
+  pub fn id_for_key(&self, key: &str) -> Option<usize> {
+    self.items.iter().find_map(|item| {
+      item
+        .key
+        .as_ref()
+        .and_then(|k| (k.as_ref() == key).then_some(item.id))
+    })
+  }
+
+  /// Returns the notification with the given id, if still queued.
+  pub fn get(&self, id: usize) -> Option<&Notification> {
+    self
+      .items
+      .iter()
+      .find(|item| item.id == id)
+      .map(|item| &item.data)
   }
 
   /// Drop every notification immediately, skipping exit animations.
@@ -709,8 +768,7 @@ impl RenderOnce for NotificationCard {
                 let id = self.id;
                 move |_, _, cx| {
                   state.update(cx, |state, cx| {
-                    state.close(id);
-                    cx.notify();
+                    state.close(id, cx);
                   });
                 }
               }),
@@ -830,6 +888,8 @@ impl RenderOnce for NotificationCard {
 // refreshes through the observer bridged by `NotificationCenter::render`. This
 // empty `Render` impl exists only so callers can hold the entity as a view
 // handle.
+impl EventEmitter<NotificationEvent> for NotificationState {}
+
 impl Render for NotificationState {
   fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
     div()
@@ -838,7 +898,9 @@ impl Render for NotificationState {
 
 #[cfg(test)]
 mod tests {
-  use crate::{Button, ButtonVariants as _, NotificationType};
+  use gpui::{AppContext as _, TestAppContext};
+
+  use crate::{Button, ButtonVariants as _, Notification, NotificationState, NotificationType};
 
   /// The Info notification takes the `info` role, not `primary`, so it matches
   /// the Button/Tag Info variants.
@@ -874,5 +936,50 @@ mod tests {
       after > before * 0.8,
       "the layer keeps the accent's chroma ({after:.1} vs {before:.1})"
     );
+  }
+
+  /// `push` returns a stable, monotonic, never-reused id, and the lookup/close
+  /// helpers find items by key.
+  #[gpui::test]
+  fn push_returns_stable_ids_and_close_by_key_works(cx: &mut TestAppContext) {
+    struct Host(gpui::Entity<NotificationState>);
+    impl gpui::Render for Host {
+      fn render(
+        &mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>,
+      ) -> impl gpui::IntoElement {
+        gpui::div()
+      }
+    }
+
+    let (probe, cx) = cx.add_window_view(|_, cx| Host(cx.new(|_| NotificationState::new())));
+    let state = cx.update(|_, cx| probe.read(cx).0.clone());
+
+    let (id_a, id_b) = cx.update(|window, cx| {
+      let id_a = state.update(cx, |state, cx| {
+        state.push(Notification::info("first").key("a"), window, cx)
+      });
+      let id_b = state.update(cx, |state, cx| {
+        state.push(Notification::info("second").key("b"), window, cx)
+      });
+      (id_a, id_b)
+    });
+
+    assert_eq!(id_a, 1);
+    assert_eq!(id_b, 2);
+
+    cx.update(|_, cx| {
+      let state = state.read(cx);
+      assert_eq!(state.id_for_key("a"), Some(id_a));
+      assert_eq!(state.id_for_key("b"), Some(id_b));
+      assert_eq!(state.id_for_key("missing"), None);
+      assert!(state.get(id_a).is_some());
+      assert!(state.get(99).is_none());
+    });
+
+    cx.update(|_, cx| {
+      let closed = state.update(cx, |state, _| state.close_by_key("a"));
+      assert!(closed, "close_by_key must find the keyed notification");
+      assert!(!state.update(cx, |state, _| state.close_by_key("missing")));
+    });
   }
 }

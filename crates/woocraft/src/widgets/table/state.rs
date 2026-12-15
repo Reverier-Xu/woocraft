@@ -233,7 +233,7 @@ where
   D: TableDelegate,
 {
   /// Create a new TableState with the given delegate.
-  pub fn new(delegate: D, _: &mut Window, cx: &mut Context<Self>) -> Self {
+  pub fn new(delegate: D, cx: &mut Context<Self>) -> Self {
     let mut this = Self {
       focus_handle: cx.focus_handle().tab_stop(true),
       options: TableOptions::default(),
@@ -2263,9 +2263,9 @@ mod tests {
   fn open_table(
     cx: &mut TestAppContext,
   ) -> (Entity<TableState<WideDelegate>>, &mut VisualTestContext) {
-    cx.update(crate::init);
-    let (probe, cx) = cx.add_window_view(|window, cx| Probe {
-      table: cx.new(|cx| TableState::new(WideDelegate, window, cx)),
+    cx.update(crate::init).unwrap();
+    let (probe, cx) = cx.add_window_view(|_, cx| Probe {
+      table: cx.new(|cx| TableState::new(WideDelegate, cx)),
     });
     cx.run_until_parked();
 

@@ -27,7 +27,7 @@ use crate::{
   },
 };
 
-const CONTEXT: &str = "SearchPanel";
+const CONTEXT: &str = crate::contexts::SEARCH_CONTEXT;
 
 pub(super) fn init(cx: &mut App) {
   cx.bind_keys(vec![KeyBinding::new(
@@ -588,7 +588,7 @@ mod tests {
   /// were built with the plain constructor once already.
   #[gpui::test]
   fn the_find_and_replace_boxes_are_single_line(cx: &mut gpui::TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
 
     struct Host {
       search: Entity<InputState>,

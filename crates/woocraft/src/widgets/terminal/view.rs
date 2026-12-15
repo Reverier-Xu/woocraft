@@ -302,7 +302,11 @@ impl TerminalView {
   }
 
   /// Creates a terminal view with custom presentation options.
-  pub fn with_view_options(
+  ///
+  /// Associated constructors that build a complete view use plain noun names
+  /// (like the terminal core's `SpawnOptions::shell`); the `with_` prefix is
+  /// reserved for chained builders on [`TerminalViewOptions`].
+  pub fn new_with_options(
     session: TerminalSession, options: TerminalViewOptions, window: &mut Window,
     cx: &mut Context<Self>,
   ) -> Self {

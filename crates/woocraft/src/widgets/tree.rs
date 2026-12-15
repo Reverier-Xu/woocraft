@@ -20,7 +20,7 @@ use crate::{
 // (see `TreeState::row_id`), and a height reveal would need the children nested
 // in a measured container, which conflicts with flattening and virtualization.
 
-const CONTEXT: &str = "Tree";
+const CONTEXT: &str = crate::contexts::TREE_CONTEXT;
 
 type TreeRenderItem = Rc<dyn Fn(usize, &TreeEntry, bool, &mut Window, &mut App) -> AnyElement>;
 type TreeContextMenuBuilder =

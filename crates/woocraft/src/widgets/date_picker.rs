@@ -44,7 +44,7 @@ use crate::{
   h_flex, t, v_flex,
 };
 
-const CONTEXT: &str = "DatePicker";
+const CONTEXT: &str = crate::contexts::DATE_PICKER_CONTEXT;
 
 actions!(
   date_picker,
@@ -203,7 +203,7 @@ impl DatePickerState {
       calendar,
       open: false,
       date_format: "%Y-%m-%d".into(),
-      number_of_months: 1,
+      number_of_months: if is_range { 2 } else { 1 },
       disabled_matcher: None,
       _subscriptions: subscriptions,
     }
@@ -215,7 +215,9 @@ impl DatePickerState {
     self
   }
 
-  /// Set number of months in calendar view, default is 1.
+  /// Set number of months in the popover calendar.
+  ///
+  /// Default: 1 for a single-date picker, 2 for a range picker.
   pub fn number_of_months(mut self, number_of_months: usize) -> Self {
     self.number_of_months = number_of_months;
     self
@@ -340,7 +342,9 @@ pub struct DatePicker {
   cleanable: bool,
   placeholder: Option<SharedString>,
   size: Size,
-  number_of_months: usize,
+  /// Number of months in the popover calendar. `None` defers to the state
+  /// (1 for single-date, 2 for range pickers).
+  number_of_months: Option<usize>,
   presets: Option<Vec<DateRangePreset>>,
   appearance: bool,
   disabled: bool,
@@ -373,7 +377,7 @@ impl DatePicker {
       placeholder: None,
       size: Size::default(),
       style: StyleRefinement::default(),
-      number_of_months: 2,
+      number_of_months: None,
       presets: None,
       appearance: true,
       disabled: false,
@@ -398,9 +402,12 @@ impl DatePicker {
     self
   }
 
-  /// Set number of months to display in calendar.
+  /// Set number of months to display in the popover calendar.
+  ///
+  /// When unset, the picker uses its state's value: 1 for a single-date picker
+  /// and 2 for a range picker.
   pub fn number_of_months(mut self, number_of_months: usize) -> Self {
-    self.number_of_months = number_of_months;
+    self.number_of_months = Some(number_of_months);
     self
   }
 
@@ -413,13 +420,15 @@ impl DatePicker {
 
 impl RenderOnce for DatePicker {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let number_of_months = self.number_of_months.max(1);
     let spacing = cx.theme().spacing;
     self.state.update(cx, |state, cx| {
       // Write back only on change to avoid a redundant state update every
-      // frame.
+      // frame. An explicit element override wins; otherwise keep the state's
+      // value so `DatePickerState::number_of_months` is not overwritten.
       state.set_calendar_disabled_matcher(cx);
-      if state.number_of_months != number_of_months {
+      if let Some(number_of_months) = self.number_of_months
+        && state.number_of_months != number_of_months
+      {
         state.number_of_months = number_of_months;
       }
     });
@@ -432,14 +441,17 @@ impl RenderOnce for DatePicker {
       .format(&state_view.date_format)
       .unwrap_or_else(|| placeholder.clone());
     let open = state_view.open;
-    let number_of_months = state_view.number_of_months;
+    let number_of_months = self
+      .number_of_months
+      .unwrap_or(state_view.number_of_months)
+      .max(1);
 
     let trigger_state = self.state.clone();
     let trigger = Button::new(("date-picker-trigger", self.state.entity_id()))
       .with_size(self.size)
       .map(|this| {
         if self.appearance {
-          this.default()
+          this.with_default()
         } else {
           this.flat()
         }

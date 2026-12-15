@@ -195,7 +195,7 @@ impl RenderOnce for Tab {
     let mut button = Button::new(button_id)
       .with_size(self.size)
       .flat()
-      .bare()
+      .bare(true)
       .disabled(self.disabled)
       .tab_stop(false)
       // Button's inner content row is `justify_center`; `expanded` switches it
@@ -238,7 +238,7 @@ impl RenderOnce for Tab {
       let mut close_btn = Button::new(close_button_id)
         .with_size(self.size)
         .flat()
-        .bare()
+        .bare(true)
         .icon(Icon::new(IconName::Dismiss))
         .tab_stop(false)
         .disabled(self.disabled);

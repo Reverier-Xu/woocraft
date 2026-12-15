@@ -10,7 +10,7 @@ use crate::{
   },
 };
 
-const CONTEXT: &str = "Table";
+const CONTEXT: &str = crate::contexts::TABLE_CONTEXT;
 
 pub(crate) fn init(cx: &mut App) {
   cx.bind_keys([

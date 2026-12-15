@@ -24,7 +24,7 @@
 //!
 //! let color_picker_state = cx.new(|cx| ColorPickerState::new());
 //!
-//! let picker = ColorPicker::new("my-color-picker", &color_picker_state)
+//! let picker = ColorPicker::new(&color_picker_state)
 //!   .outline(false);
 //! ```
 //!
@@ -327,7 +327,8 @@ impl Default for ColorPickerState {
 impl ColorPickerState {
   /// Creates a new color picker state with a default blue color.
   ///
-  /// Default color is a medium-saturation blue (h=248°, c=0.17, l=0.64, a=1.0).
+  /// Default color is a medium-saturation blue at body-text tone
+  /// (`ColorPickerHct { hue: 248, chroma: 48, tone: 45, alpha: 1 }`).
   pub fn new() -> Self {
     let value = ColorPickerHct::default();
     Self {
@@ -650,7 +651,6 @@ impl EventEmitter<ColorPickerEvent> for ColorPickerState {}
 /// any channel. The picker opens in a popover positioned relative to the
 /// trigger button.
 pub struct ColorPicker {
-  id: SharedString,
   state: Entity<ColorPickerState>,
   style: StyleRefinement,
   size: Size,
@@ -662,12 +662,12 @@ pub struct ColorPicker {
 impl ColorPicker {
   /// Creates a color picker trigger button bound to the provided state.
   ///
-  /// The `id` uniquely identifies this picker instance. The `state` entity
-  /// must outlive the picker and is updated whenever the user changes the
-  /// color. Default is non-outlined, Size::Medium, ButtonVariant::Default.
-  pub fn new(id: impl Into<SharedString>, state: &Entity<ColorPickerState>) -> Self {
+  /// The popover id is derived from the state's entity id, so two pickers over
+  /// distinct states never collide. The `state` entity must outlive the picker
+  /// and is updated whenever the user changes the color. Default is
+  /// non-outlined, `Size::Medium`, `ButtonVariant::Default`.
+  pub fn new(state: &Entity<ColorPickerState>) -> Self {
     Self {
-      id: id.into(),
       state: state.clone(),
       style: StyleRefinement::default(),
       size: Size::default(),
@@ -749,7 +749,7 @@ impl RenderOnce for ColorPicker {
     let state = self.state.clone();
     let size = self.size;
 
-    Popover::new(self.id.clone())
+    Popover::new(("color-picker-popover", self.state.entity_id()))
       .anchor(Anchor::BottomLeft)
       .trigger(trigger)
       .content(move |_, window, cx| {

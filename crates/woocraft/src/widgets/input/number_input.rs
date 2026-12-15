@@ -159,9 +159,17 @@ impl RenderOnce for NumberInput {
   fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
     self.state.update(cx, |state, _cx| {
       // Only write back when the value actually changed to avoid touching the
-      // entity on every parent re-render.
+      // entity on every parent re-render. `NumberInput` owns its state
+      // one-to-one, so syncing its kernel config here is safe (unlike the
+      // generic `Input` element, which must not write a shared state).
       if !self.placeholder.is_empty() && state.placeholder != self.placeholder {
         state.placeholder = self.placeholder.clone();
+      }
+      if state.disabled != self.disabled {
+        state.disabled = self.disabled;
+      }
+      if state.size != self.size {
+        state.size = self.size;
       }
     });
 
@@ -173,7 +181,7 @@ impl RenderOnce for NumberInput {
         WidgetGroupChild::from(
           Button::new(("minus", self.state.entity_id()))
             .with_size(self.size)
-            .default()
+            .with_default()
             .icon(Icon::new(IconName::Subtract))
             .tab_stop(false)
             .disabled(self.disabled)
@@ -196,7 +204,7 @@ impl RenderOnce for NumberInput {
         WidgetGroupChild::from(
           Button::new(("plus", self.state.entity_id()))
             .with_size(self.size)
-            .default()
+            .with_default()
             .icon(Icon::new(IconName::Add))
             .tab_stop(false)
             .disabled(self.disabled)

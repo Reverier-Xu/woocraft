@@ -94,8 +94,8 @@ impl Input {
     self
   }
 
-  pub fn mask_toggle(mut self) -> Self {
-    self.mask_toggle = true;
+  pub fn mask_toggle(mut self, enabled: bool) -> Self {
+    self.mask_toggle = enabled;
     self
   }
 
@@ -130,11 +130,11 @@ impl Input {
 
   pub(crate) fn is_active(&self, window: &Window, cx: &App) -> bool {
     let state = self.state.read(cx);
-    self.selected || (state.focus_handle.is_focused(window) && !state.disabled)
+    self.selected || (state.focus_handle.is_focused(window) && !self.disabled)
   }
 
   fn render_toggle_mask_button(state: Entity<InputState>, size: Size) -> impl IntoElement {
-    Button::new("toggle-mask")
+    Button::new(("toggle-mask", state.entity_id()))
       .icon(Icon::new(IconName::Eye))
       .with_size(size)
       .flat()
@@ -160,29 +160,23 @@ impl_styled!(Input);
 
 impl RenderOnce for Input {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    self.state.update(cx, |state, _| {
-      // Only write back when the value actually changed to avoid touching the
-      // entity on every parent re-render.
-      if state.disabled != self.disabled {
-        state.disabled = self.disabled;
-      }
-      if state.size != self.size {
-        state.size = self.size;
-      }
-    });
-
+    // The element reads `disabled`/`size` for its own chrome and never writes
+    // them back into the shared `InputState` during render: two `Input`
+    // elements backed by one state must not fight over the kernel's config.
+    // Configure the kernel (input acceptance, caret tier) through
+    // `InputState::disabled`/`InputState::with_size` instead.
     let state_view = self.state.read(cx);
-    let focused = state_view.focus_handle.is_focused(window) && !state_view.disabled;
+    let focused = state_view.focus_handle.is_focused(window) && !self.disabled;
     let gap_x = self.size.component_gap();
 
-    let bg = if state_view.disabled {
+    let bg = if self.disabled {
       crate::disabled_surface(cx.theme())
     } else {
       cx.theme().background
     };
 
     let show_clear_button =
-      self.cleanable && !state_view.disabled && !state_view.loading && state_view.text.len() > 0;
+      self.cleanable && !self.disabled && !state_view.loading && state_view.text.len() > 0;
     let loading = state_view.loading;
     let has_suffix = loading || self.mask_toggle || show_clear_button;
     // Trailing items (spinner, mask toggle, clear button) are painted in an
@@ -334,9 +328,9 @@ impl RenderOnce for Input {
         let (is_enabled, has_selection, has_paste, focus_handle) = {
           let state = input_state.read(cx);
           (
-            !state.disabled,
+            !self.disabled,
             !state.selected_range.is_empty(),
-            !state.disabled && cx.read_from_clipboard().is_some(),
+            !self.disabled && cx.read_from_clipboard().is_some(),
             state.focus_handle.clone(),
           )
         };
@@ -427,7 +421,7 @@ mod tests {
   fn open<'a>(
     cx: &'a mut TestAppContext, text: &'static str,
   ) -> (Entity<InputState>, &'a mut gpui::VisualTestContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| Host(cx.new(InputState::text_field)));
     let state = cx.update(|_, cx| probe.read(cx).0.clone());
     cx.update(|window, cx| {
@@ -440,11 +434,12 @@ mod tests {
     (state, cx)
   }
 
-  /// The element writes its disabled flag through to the kernel, which is what
-  /// stops the kernel accepting edits.
+  /// The element's `disabled` flag drives the chrome only; the kernel is
+  /// disabled through `InputState::disabled`, so two `Input` elements sharing
+  /// one state do not fight over the kernel's config during render.
   #[gpui::test]
-  fn the_element_pushes_its_disabled_state_to_the_kernel(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+  fn the_element_does_not_push_disabled_into_the_shared_kernel(cx: &mut TestAppContext) {
+    cx.update(crate::init).unwrap();
     struct DisabledHost(Entity<InputState>);
 
     impl Render for DisabledHost {
@@ -459,8 +454,8 @@ mod tests {
     cx.run_until_parked();
 
     assert!(
-      cx.update(|_, cx| state.read(cx).disabled),
-      "the element pushed its disabled flag into the kernel"
+      !cx.update(|_, cx| state.read(cx).disabled),
+      "the element must not write its disabled flag into the shared kernel"
     );
   }
 
@@ -506,7 +501,7 @@ mod tests {
   /// while the buffer is empty; the element only forwards it.
   #[gpui::test]
   fn the_placeholder_is_a_shared_string_the_kernel_carries(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (probe, cx) = cx.add_window_view(|_, cx| {
       let state = cx.new(|cx| InputState::text_field(cx).placeholder("Search package..."));
       Host(state)

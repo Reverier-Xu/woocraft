@@ -532,11 +532,7 @@ mod tests {
               .w(px(200.))
               .child(Switch::new("pair-switch").checked(self.checked)),
           )
-          .child(
-            div()
-              .w(px(200.))
-              .child(crate::Slider::new("pair-slider", &self.slider)),
-          )
+          .child(div().w(px(200.)).child(crate::Slider::new(&self.slider)))
       }
     }
 

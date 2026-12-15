@@ -630,11 +630,7 @@ impl ZoomSliderView {
       // drag the window.
       .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
       .on_click(|_, _, cx| cx.stop_propagation())
-      .child(
-        Slider::new("title-bar-zoom-slider", &self.state)
-          .flex_1()
-          .min_w_0(),
-      )
+      .child(Slider::new(&self.state).flex_1().min_w_0())
       .child(format!("{:.0}%", value.end()))
   }
 }

@@ -1349,7 +1349,7 @@ mod tests {
   /// in any renderer surfaces as a panic or a failed layout in CI.
   #[gpui::test]
   fn renders_every_block_kind(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
 
     let source = r#"
 # Heading one
@@ -1405,7 +1405,7 @@ A footnote reference[^1] and an ordered list:
 
   #[gpui::test]
   fn id_prefix_defaults_to_the_document_seed(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
 
     let first = Rc::new(ParsedMarkdown::parse("same [link](https://example.com)"));
     let second = Rc::new(ParsedMarkdown::parse("same [link](https://example.com)"));
@@ -1440,7 +1440,7 @@ A footnote reference[^1] and an ordered list:
       }
     }
 
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let parsed = Rc::new(ParsedMarkdown::parse(
       "hello world this is selectable text\n",
     ));
@@ -1519,7 +1519,7 @@ A footnote reference[^1] and an ordered list:
       }
     }
 
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     let (_root, visual) = cx.add_window_view(|_, _| Probe);
     visual.run_until_parked();
 

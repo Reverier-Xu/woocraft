@@ -1436,7 +1436,7 @@ mod tests {
 
   #[gpui::test]
   fn the_active_line_band_is_painted_only_when_asked(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     cx.set_global(Theme::default());
 
     let (probe, cx) = cx.add_window_view(|_, cx| {
@@ -1540,7 +1540,7 @@ mod tests {
   /// one across the text, one across the gutter. Both follow the same flag.
   #[gpui::test]
   fn the_gutter_band_follows_the_same_flag(cx: &mut TestAppContext) {
-    cx.update(crate::init);
+    cx.update(crate::init).unwrap();
     cx.set_global(Theme::default());
 
     let (probe, cx) = cx.add_window_view(|_, cx| {

@@ -37,7 +37,7 @@ gpui::actions!(
 );
 
 /// The key context for terminal keybindings.
-pub const CONTEXT: &str = "TerminalView";
+pub const CONTEXT: &str = crate::contexts::TERMINAL_CONTEXT;
 
 /// Initializes the terminal widget: registers its keybindings.
 pub fn init(cx: &mut App) {

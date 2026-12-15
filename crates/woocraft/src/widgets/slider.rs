@@ -28,9 +28,9 @@
 //! ```
 
 use gpui::{
-  Anchor, AnyElement, App, AppContext as _, Axis, Bounds, Context, Div, DragMoveEvent, Empty,
-  Entity, EntityId, EventEmitter, Hsla, InteractiveElement as _, IntoElement, Length, MouseButton,
-  MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Rems, Render, RenderOnce, SharedString,
+  Anchor, AnyElement, App, AppContext as _, Axis, Bounds, Context, Div, DragMoveEvent, ElementId,
+  Empty, Entity, EntityId, EventEmitter, Hsla, InteractiveElement as _, IntoElement, Length,
+  MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Rems, Render, RenderOnce,
   Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored, deferred,
   div, point, prelude::FluentBuilder as _, px, relative, rems,
 };
@@ -1009,7 +1009,7 @@ type SliderPreviewBuilder = Box<dyn Fn(SliderPreview, &mut Window, &mut App) -> 
 
 #[derive(IntoElement)]
 pub struct Slider {
-  id: SharedString,
+  id: ElementId,
   state: Entity<SliderState>,
   style: StyleRefinement,
   size: Size,
@@ -1020,9 +1020,12 @@ pub struct Slider {
 }
 
 impl Slider {
-  pub fn new(id: impl Into<SharedString>, state: &Entity<SliderState>) -> Self {
+  /// Creates a slider bound to `state`. The element id is derived from the
+  /// state's entity id, so two sliders over distinct states never collide.
+  /// Use [`Slider::id`] to override.
+  pub fn new(state: &Entity<SliderState>) -> Self {
     Self {
-      id: id.into(),
+      id: ("slider", state.entity_id()).into(),
       state: state.clone(),
       style: StyleRefinement::default(),
       size: Size::default(),
@@ -1031,6 +1034,12 @@ impl Slider {
       preview: None,
       preview_trigger: SliderPreviewTrigger::default(),
     }
+  }
+
+  /// Overrides the element id derived from the state's entity id.
+  pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+    self.id = id.into();
+    self
   }
 
   /// Show a preview for the point the pointer names, or for the thumb a drag is
@@ -1840,7 +1849,7 @@ mod tests {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
       div().size_full().pt(px(100.)).pl(px(50.)).child(
         div().w(px(200.)).child(
-          Slider::new("preview-slider", &self.state)
+          Slider::new(&self.state)
             .preview(|_, _, _| {
               div()
                 .id("slider-preview")
@@ -1952,15 +1961,15 @@ mod tests {
         .pt(px(100.))
         .pl(px(50.))
         .children(shown.then(|| {
-          div().w(px(200.)).child(
-            Slider::new("preview-slider", &self.state).preview(|_, _, _| {
+          div()
+            .w(px(200.))
+            .child(Slider::new(&self.state).preview(|_, _, _| {
               div()
                 .id("slider-preview")
                 .debug_selector(|| "SLIDER-PREVIEW".into())
                 .w(px(60.))
                 .h(px(30.))
-            }),
-          )
+            }))
         }))
     }
   }
@@ -2064,11 +2073,11 @@ mod rail_rendering {
   impl Render for Root {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
       // A 200px slider, 32px tall, offset so the expected numbers are readable.
-      div().size_full().pt(px(100.)).pl(px(50.)).child(
-        div()
-          .w(px(200.))
-          .child(Slider::new("rail-slider", &self.state)),
-      )
+      div()
+        .size_full()
+        .pt(px(100.))
+        .pl(px(50.))
+        .child(div().w(px(200.)).child(Slider::new(&self.state)))
     }
   }
 
