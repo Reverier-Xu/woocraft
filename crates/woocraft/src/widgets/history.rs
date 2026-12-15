@@ -112,13 +112,22 @@ where
   pub fn push(&mut self, item: I) {
     let version = self.inc_version();
 
+    // A new change starts a fresh branch: any pending redos are stale and must
+    // not be replayed after this edit.
+    self.redos.clear();
+
+    // A zero undo budget means nothing is ever kept, so avoid `remove(0)` on
+    // an empty stack.
+    if self.max_undos == 0 {
+      return;
+    }
+
     if self.undos.len() >= self.max_undos {
       self.undos.remove(0);
     }
 
     if self.unique {
       self.undos.retain(|c| *c != item);
-      self.redos.retain(|c| *c != item);
     }
 
     let mut item = item;
@@ -226,17 +235,8 @@ mod tests {
 
     history.push(5.into());
 
-    let changes = history.redo().unwrap();
-    assert_eq!(changes[0].tab_index, 2);
-
-    let changes = history.redo().unwrap();
-    assert_eq!(changes[0].tab_index, 1);
-
-    let changes = history.undo().unwrap();
-    assert_eq!(changes[0].tab_index, 1);
-
-    let changes = history.undo().unwrap();
-    assert_eq!(changes[0].tab_index, 2);
+    // A new edit after undoing discards the redo branch.
+    assert!(history.redo().is_none());
 
     let changes = history.undo().unwrap();
     assert_eq!(changes[0].tab_index, 5);
@@ -272,32 +272,30 @@ mod tests {
     assert_eq!(changes[0].tab_index, 1);
 
     assert_eq!(history.redos().len(), 1);
-    // Push duplicate, should be ignored
+
+    // A duplicate push is still a new edit: it discards the pending redo and
+    // de-duplicates the undo stack.
     history.push(2.into());
 
     assert_eq!(history.undos().len(), 2);
-    assert_eq!(history.redos().len(), 1);
-
-    // Redo the last undone change
-    let changes = history.redo().unwrap();
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].tab_index, 1);
+    assert_eq!(history.redos().len(), 0);
+    assert!(history.redo().is_none());
 
     // Push another item
     history.push(3.into());
 
     // Check the version and undo stack
     assert_eq!(history.version(), 7);
-    assert_eq!(history.undos().len(), 4);
+    assert_eq!(history.undos().len(), 3);
 
     // Undo all changes
-    for _ in 0..4 {
+    for _ in 0..3 {
       history.undo();
     }
 
     // Check the undo stack is empty and redo stack has all changes
     assert_eq!(history.undos().len(), 0);
-    assert_eq!(history.redos().len(), 4);
+    assert_eq!(history.redos().len(), 3);
   }
 
   #[test]
@@ -341,5 +339,50 @@ mod tests {
     assert_eq!(changes[0].tab_index, 4);
     assert!(history.redo().is_none());
     assert_eq!(history.undos().len(), 4);
+  }
+
+  /// Regression: a new edit after an undo must discard the redo branch, so a
+  /// later redo cannot replay stale entries.
+  #[test]
+  fn push_clears_redos() {
+    let mut history: History<TabIndex> = History::new();
+    history.push(0.into());
+    history.push(1.into());
+
+    history.undo();
+    assert_eq!(history.redos().len(), 1);
+
+    history.push(2.into());
+    assert!(
+      history.redos().is_empty(),
+      "a new edit after undo must discard the redo branch"
+    );
+    assert_eq!(history.undo().unwrap()[0].tab_index, 2);
+  }
+
+  /// Regression: a zero undo budget must not panic and must keep no entries.
+  #[test]
+  fn max_undos_zero_does_not_panic() {
+    let mut history: History<TabIndex> = History::new().max_undos(0);
+    history.push(0.into());
+    history.push(1.into());
+
+    assert!(history.undos().is_empty());
+    assert!(history.redos().is_empty());
+    assert!(history.undo().is_none());
+    assert!(history.redo().is_none());
+  }
+
+  /// The undo stack is capped at `max_undos`, dropping the oldest entry first.
+  #[test]
+  fn max_undos_caps_the_stack() {
+    let mut history: History<TabIndex> = History::new().max_undos(2);
+    history.push(0.into());
+    history.push(1.into());
+    history.push(2.into());
+
+    assert_eq!(history.undos().len(), 2);
+    assert_eq!(history.undos()[0].tab_index, 1);
+    assert_eq!(history.undos()[1].tab_index, 2);
   }
 }
