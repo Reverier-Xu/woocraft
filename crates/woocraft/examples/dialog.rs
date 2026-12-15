@@ -4,7 +4,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Dialog, DialogMode, Selectable, StyledExt, Theme,
-  ThemeMode, TitleBar, h_flex, init, v_flex, window_border,
+  ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
 };
 
 #[derive(Default)]
@@ -25,7 +25,7 @@ impl Render for DialogWindow {
     let this = cx.entity().clone();
     let is_dark = cx.theme().is_dark();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

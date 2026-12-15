@@ -397,7 +397,7 @@ impl TitleBar {
   /// [`Self::title_bar_options`] already sets.
   ///
   /// On Linux the decorations are drawn by the client, so the window root must
-  /// be wrapped in [`window_border()`](crate::window_border): that widget draws
+  /// be wrapped in [`WindowBorder::new()`](crate::WindowBorder): that widget draws
   /// the border, the rounded corners, the drop shadow and the resize edges.
   /// Without it the window has no frame at all.
   ///

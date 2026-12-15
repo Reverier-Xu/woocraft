@@ -4,7 +4,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, ColorPicker, ColorPickerEvent, ColorPickerState, Selectable, Sizable,
-  StyledExt, Theme, ThemeMode, TitleBar, h_flex, v_flex, window_border,
+  StyledExt, Theme, ThemeMode, TitleBar, WindowBorder, h_flex, v_flex,
 };
 
 struct ColorPickerWindow {
@@ -35,7 +35,7 @@ impl Render for ColorPickerWindow {
     let value = self.color_state.read(cx).value();
     let is_dark = cx.theme().is_dark();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

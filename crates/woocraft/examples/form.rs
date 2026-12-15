@@ -3,9 +3,9 @@ use gpui::{
   Styled, Window, WindowBounds, WindowOptions, div, px, rems,
 };
 use woocraft::{
-  ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable, Input, InputState, Label,
+  ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable, Field, Input, InputState, Label,
   NumberInput, Scroll, Selectable, Sizable as _, StyledExt, Switch, Theme, ThemeMode, TitleBar,
-  field, h_flex, h_form, v_flex, v_form, window_border,
+  WindowBorder, h_flex, h_form, v_flex, v_form,
 };
 
 struct FormWindow {
@@ -52,7 +52,7 @@ impl Render for FormWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let is_dark = cx.theme().is_dark();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()
@@ -102,32 +102,32 @@ impl Render for FormWindow {
                     v_form()
                       .label_width(rems(9.375))
                       .child(
-                        field()
+                        Field::new()
                           .label("Display Name")
                           .required(true)
                           .description("Shown to collaborators and in notifications.")
                           .child(Input::new(&self.name_state).cleanable(true)),
                       )
                       .child(
-                        field()
+                        Field::new()
                           .label("Email")
                           .required(true)
                           .description("Used for account and delivery notifications.")
                           .child(Input::new(&self.email_state)),
                       )
                       .child(
-                        field()
+                        Field::new()
                           .label("Company")
                           .child(Input::new(&self.company_state)),
                       )
                       .child(
-                        field()
+                        Field::new()
                           .label("Monthly Budget")
                           .description("USD")
                           .child(NumberInput::new(&self.budget_state).step(100.0).min(0.0)),
                       )
                       .child(
-                        field().label("Product Updates").child(
+                        Field::new().label("Product Updates").child(
                           Switch::new("form-updates-switch")
                             .checked(self.receive_updates)
                             .on_click(cx.listener(|this, checked, _, cx| {
@@ -137,7 +137,7 @@ impl Render for FormWindow {
                         ),
                       )
                       .child(
-                        field()
+                        Field::new()
                           .label("Terms")
                           .required(true)
                           .description("You must accept terms before submitting.")
@@ -152,7 +152,7 @@ impl Render for FormWindow {
                           ),
                       )
                       .child(
-                        field().label_indent(false).child(
+                        Field::new().label_indent(false).child(
                           h_flex()
                             .gap_3()
                             .child(
@@ -235,19 +235,19 @@ impl Render for FormWindow {
                       .columns(2)
                       .label_width(rems(7.5))
                       .child(
-                        field()
+                        Field::new()
                           .label("API Host")
                           .col_span(2)
                           .child(Input::new(&self.api_host_state)),
                       )
                       .child(
-                        field()
+                        Field::new()
                           .label("Timeout")
                           .description("seconds")
                           .child(NumberInput::new(&self.timeout_state).step(5.0).min(1.0)),
                       )
                       .child(
-                        field().label("Environment").child(
+                        Field::new().label("Environment").child(
                           Switch::new("form-production-switch")
                             .label("Production")
                             .checked(self.production_mode)
@@ -258,7 +258,7 @@ impl Render for FormWindow {
                         ),
                       )
                       .child(
-                        field().label_indent(false).col_span(2).child(
+                        Field::new().label_indent(false).col_span(2).child(
                           Button::new("test-connection")
                             .info()
                             .label("Test Connection"),

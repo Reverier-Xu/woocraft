@@ -6,8 +6,8 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, IconName, ListItem, MenuExt as _, PopupMenuItem,
-  Selectable, Sizable, StyledExt, Theme, ThemeMode, TitleBar, TreeEvent, TreeItem, TreeState,
-  h_flex, init, tree, v_flex, window_border,
+  Selectable, Sizable, StyledExt, Theme, ThemeMode, TitleBar, Tree, TreeEvent, TreeItem, TreeState,
+  WindowBorder, h_flex, init, v_flex,
 };
 
 fn demo_tree_with_loading(
@@ -134,7 +134,7 @@ impl LoadingWindow {
 impl Render for LoadingWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let is_dark = cx.theme().is_dark();
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()
@@ -329,33 +329,35 @@ impl LoadingWindow {
           .rounded(cx.theme().radius_container)
           .bg(cx.theme().card)
           .p_2()
-          .child(tree(&self.tree_state).bottom_gap(px(64.)).context_menu(
-            move |ix, entry, menu, _window, _cx| {
-              let label = entry.item().label.clone();
-              let is_folder = entry.is_folder();
-              let tree_entity = tree_state_for_menu.clone();
+          .child(
+            Tree::new(&self.tree_state)
+              .bottom_gap(px(64.))
+              .context_menu(move |ix, entry, menu, _window, _cx| {
+                let label = entry.item().label.clone();
+                let is_folder = entry.is_folder();
+                let tree_entity = tree_state_for_menu.clone();
 
-              menu
-                .item(PopupMenuItem::label(format!("[{}] {}", ix, label)))
-                .separator()
-                .item(if is_folder {
-                  PopupMenuItem::new("Toggle Expand").on_click(move |_, _, _cx| {
-                    println!("toggle expand: ix={}", ix);
+                menu
+                  .item(PopupMenuItem::label(format!("[{}] {}", ix, label)))
+                  .separator()
+                  .item(if is_folder {
+                    PopupMenuItem::new("Toggle Expand").on_click(move |_, _, _cx| {
+                      println!("toggle expand: ix={}", ix);
+                    })
+                  } else {
+                    PopupMenuItem::new("Open File").on_click(move |_, _, _cx| {
+                      println!("Open file: {}", label);
+                    })
                   })
-                } else {
-                  PopupMenuItem::new("Open File").on_click(move |_, _, _cx| {
-                    println!("Open file: {}", label);
-                  })
-                })
-                .item(
-                  PopupMenuItem::new("Select This Item").on_click(move |_, _, cx| {
-                    tree_entity.update(cx, |state, cx| {
-                      state.set_selected_index(Some(ix), cx);
-                    });
-                  }),
-                )
-            },
-          )),
+                  .item(
+                    PopupMenuItem::new("Select This Item").on_click(move |_, _, cx| {
+                      tree_entity.update(cx, |state, cx| {
+                        state.set_selected_index(Some(ix), cx);
+                      });
+                    }),
+                  )
+              }),
+          ),
       )
   }
 

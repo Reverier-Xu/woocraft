@@ -4,7 +4,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Disableable, Icon, IconName, Scroll, Selectable,
-  Sizable as _, StyledExt, Theme, ThemeMode, TitleBar, h_flex, init, v_flex, window_border,
+  Sizable as _, StyledExt, Theme, ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
 };
 
 #[derive(Default)]
@@ -22,7 +22,7 @@ impl Render for ButtonWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let is_dark = cx.theme().is_dark();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

@@ -94,7 +94,7 @@ use woocraft::{
   PlayerTrackMenu, PlayerTransport, PlayerView, PopupMenuItem, Presence, PropertyValue, Scroll,
   ScrollbarShow, SeekPreview, Sizable, Size, Slider, SliderEvent, SliderOrigin, SliderState,
   StyleSized, Switch, Theme, ThemeMode, TitleBar, Tooltip, Track, TrackKind, Transition,
-  TransportControl, VideoTransport, h_flex, init, v_flex, window_border,
+  TransportControl, VideoTransport, WindowBorder, h_flex, init, v_flex,
 };
 
 /// The decoder menu entries, as mpv `hwdec` values: the four generic modes
@@ -2081,7 +2081,7 @@ impl Render for PlayerApp {
       rems(OVERLAY_INSET_REM)
     };
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

@@ -4,8 +4,8 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, IconName, PopupMenuItem, Selectable, Sizable,
-  StyledExt, Theme, ThemeMode, TitleBar, TreeEvent, TreeItem, TreeState, h_flex, init, tree,
-  v_flex, window_border,
+  StyledExt, Theme, ThemeMode, TitleBar, Tree, TreeEvent, TreeItem, TreeState, WindowBorder,
+  h_flex, init, v_flex,
 };
 
 fn demo_tree(expanded: bool) -> Vec<TreeItem> {
@@ -113,7 +113,7 @@ impl Render for TreeWindow {
 
     let tree_state_for_menu = self.tree_state.clone();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()
@@ -228,7 +228,7 @@ impl Render for TreeWindow {
                 .bg(cx.theme().card)
                 .p_2()
                 .child(
-                  tree(&self.tree_state).context_menu(move |ix, entry, menu, _window, _cx| {
+                  Tree::new(&self.tree_state).context_menu(move |ix, entry, menu, _window, _cx| {
                     let label = entry.item().label.clone();
                     let is_folder = entry.is_folder();
                     let item_id = entry.item().id.clone();

@@ -12,8 +12,8 @@ use woocraft::{
   ListState, Matcher, Notification, NotificationCenter, NotificationPlacement, NotificationState,
   NotificationType, NumberInput, Pagination, Popover, PopupMenuItem, Progress, ProgressCircle,
   Radio, RadioGroup, RadioOption, Scroll, Selectable, Sizable, Slider, SliderState, Spinner,
-  StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup, h_flex, init, v_flex,
-  window_border,
+  StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup, WindowBorder, h_flex,
+  init, v_flex,
 };
 
 #[derive(Clone)]
@@ -557,7 +557,7 @@ impl ControlsWindow {
 
 impl Render for ControlsWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    window_border()
+    WindowBorder::new()
       .child(
         v_flex()
           .size_full()

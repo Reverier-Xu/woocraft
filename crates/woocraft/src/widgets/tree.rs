@@ -122,10 +122,6 @@ pub(crate) fn init(cx: &mut App) {
 /// - label in the middle (fills width)
 /// - expand/collapse icon on the right
 /// - vertical guide line for expanded folders
-pub fn tree(state: &Entity<TreeState>) -> Tree {
-  Tree::new(state)
-}
-
 pub struct TreeState {
   focus_handle: FocusHandle,
   model: TreeModel,

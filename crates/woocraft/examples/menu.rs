@@ -3,8 +3,8 @@ use gpui::{
   Styled, Window, WindowBounds, WindowOptions, div, px,
 };
 use woocraft::{
-  ActiveTheme, Button, IconName, MenuExt as _, PopupMenuItem, StyledExt as _, ThemeMode, h_flex,
-  v_flex, window_border,
+  ActiveTheme, Button, IconName, MenuExt as _, PopupMenuItem, StyledExt as _, ThemeMode,
+  WindowBorder, h_flex, v_flex,
 };
 
 #[derive(Default)]
@@ -94,7 +94,7 @@ impl Render for MenuWindow {
       })
       .at_pointer();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .p_6()

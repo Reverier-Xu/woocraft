@@ -11,8 +11,8 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme as _, Label, Sizable as _, Size, Slider, SliderEvent, SliderOrigin, SliderPreview,
-  SliderPreviewTrigger, SliderState, StyleSized, Theme, ThemeMode, TitleBar, init, v_flex,
-  window_border,
+  SliderPreviewTrigger, SliderState, StyleSized, Theme, ThemeMode, TitleBar, WindowBorder, init,
+  v_flex,
 };
 
 struct SliderDemo {
@@ -156,7 +156,7 @@ impl Render for SliderDemo {
     let size = self.size;
     let value_of = |state: &Entity<SliderState>, cx: &App| state.read(cx).value().start();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .text_color(theme.foreground)

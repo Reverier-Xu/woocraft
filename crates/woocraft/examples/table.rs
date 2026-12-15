@@ -7,7 +7,7 @@ use gpui::{
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Column, ColumnFixed, ColumnSort, Input, InputState,
   PopupMenu, PopupMenuItem, Selectable, Sizable as _, StyledExt as _, Table, TableDelegate,
-  TableEvent, TableState, Tag, Theme, ThemeMode, h_flex, init, v_flex, window_border,
+  TableEvent, TableState, Tag, Theme, ThemeMode, WindowBorder, h_flex, init, v_flex,
 };
 
 #[derive(Clone)]
@@ -434,7 +434,7 @@ impl Render for TableWindow {
       }
     };
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .p_6()

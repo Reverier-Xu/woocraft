@@ -13,10 +13,6 @@ pub(crate) const WINDOW_SHADOW_SIZE: Pixels = px(12.0);
 
 const BORDER_SIZE: Pixels = px(1.0);
 
-pub fn window_border() -> WindowBorder {
-  WindowBorder::new()
-}
-
 #[derive(IntoElement, Default)]
 pub struct WindowBorder {
   children: Vec<AnyElement>,

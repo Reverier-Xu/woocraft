@@ -13,7 +13,3 @@ pub fn v_form() -> Form {
 pub fn h_form() -> Form {
   Form::horizontal()
 }
-
-pub fn field() -> Field {
-  Field::new()
-}

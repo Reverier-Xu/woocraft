@@ -11,7 +11,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, Scroll, Selectable, Sizable, StyledExt, SyntaxTokenHues, Theme, ThemeMode,
-  TitleBar, h_flex, v_flex, window_border,
+  TitleBar, WindowBorder, h_flex, v_flex,
 };
 use woocraft_colors::{Hct, HctSolver, Tone};
 
@@ -585,7 +585,7 @@ impl Render for PaletteWindow {
     .chain(syntax_sections(theme))
     .collect::<Vec<_>>();
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()

@@ -6,7 +6,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, Markdown, ParsedMarkdown, Scroll, Selectable, Theme, ThemeMode, TitleBar,
-  h_flex, init, v_flex, window_border,
+  WindowBorder, h_flex, init, v_flex,
 };
 
 const SAMPLE: &str = r##"# Woocraft Markdown
@@ -142,7 +142,7 @@ impl Render for MarkdownWindow {
       .clone()
       .unwrap_or_else(|| "none yet".to_string());
 
-    window_border().child(
+    WindowBorder::new().child(
       v_flex()
         .size_full()
         .min_h_0()
