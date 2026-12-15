@@ -4,6 +4,8 @@
 //! and reused both for rendering cells and for answering
 //! [`TerminalEvent::ColorRequest`] queries from terminal applications.
 
+use std::sync::{LazyLock, RwLock};
+
 use gpui::{Hsla, Rgba, black};
 use woocraft_colors::Tone;
 use woocraft_terminal::{CellColor, DynamicColors, NamedColor, Rgb};
@@ -23,9 +25,15 @@ const CURSOR_INDEX: usize = 258;
 pub struct TerminalPalette {
   /// The 16 base ANSI colors (normal + bright).
   pub ansi: [Hsla; ANSI_COLOR_COUNT],
+  /// The eight dim ANSI variants, precomputed at construction so resolving
+  /// a `NamedColor::Dim*` cell is a lookup rather than a per-cell tone solve.
+  dim_ansi: [Hsla; 8],
   pub foreground: Hsla,
   pub background: Hsla,
   pub cursor: Hsla,
+  /// The bright/dim foreground variants, precomputed alongside the palette.
+  bright_foreground: Hsla,
+  dim_foreground: Hsla,
 }
 
 impl TerminalPalette {
@@ -36,7 +44,32 @@ impl TerminalPalette {
   /// - Magenta is synthesized from the theme's syntax token system because
   ///   [`crate::ThemeColors`] does not carry a dedicated magenta entry.
   /// - Bright variants lighten the base colors; dim variants darken them.
+  /// Returns the palette for `theme`, memoized per [`Theme::revision`]
+  /// (see [`crate::Theme::revision`]): the construction runs one gamut solve
+  /// for magenta plus the bright/dim tone steps, so the render path must not
+  /// repeat it on every prepaint. A cache hit copies the prebuilt value.
   pub fn from_theme(theme: &crate::Theme) -> Self {
+    let revision = theme.revision();
+    {
+      let cached = TERMINAL_PALETTE_CACHE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      if let Some((cached_revision, palette)) = cached.as_ref()
+        && *cached_revision == revision
+      {
+        return *palette;
+      }
+    }
+
+    let built = Self::build(theme);
+    *TERMINAL_PALETTE_CACHE
+      .write()
+      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, built));
+    built
+  }
+
+  /// Builds the palette from the active theme without consulting the cache.
+  fn build(theme: &crate::Theme) -> Self {
     let colors = theme.colors();
     let tokens = theme.tokens();
     let magenta = tokens.syntax_color_in_mode(300.0, theme.is_dark());
@@ -53,16 +86,22 @@ impl TerminalPalette {
     ];
 
     let mut ansi = [black(); ANSI_COLOR_COUNT];
+    let mut dim_ansi = [black(); 8];
     for (index, color) in base.into_iter().enumerate() {
       ansi[index] = color;
       ansi[index + 8] = lighten(color, 0.12);
+      dim_ansi[index] = darken(color, 0.2);
     }
 
+    let foreground = colors.editor_foreground;
     Self {
       ansi,
-      foreground: colors.editor_foreground,
+      dim_ansi,
+      foreground,
       background: colors.editor_background,
       cursor: colors.caret,
+      bright_foreground: lighten(foreground, 0.12),
+      dim_foreground: darken(foreground, 0.2),
     }
   }
 
@@ -127,16 +166,16 @@ impl TerminalPalette {
       NamedColor::Foreground => self.foreground,
       NamedColor::Background => self.background,
       NamedColor::Cursor => self.cursor,
-      NamedColor::DimBlack => darken(self.ansi[0], 0.2),
-      NamedColor::DimRed => darken(self.ansi[1], 0.2),
-      NamedColor::DimGreen => darken(self.ansi[2], 0.2),
-      NamedColor::DimYellow => darken(self.ansi[3], 0.2),
-      NamedColor::DimBlue => darken(self.ansi[4], 0.2),
-      NamedColor::DimMagenta => darken(self.ansi[5], 0.2),
-      NamedColor::DimCyan => darken(self.ansi[6], 0.2),
-      NamedColor::DimWhite => darken(self.ansi[7], 0.2),
-      NamedColor::BrightForeground => lighten(self.foreground, 0.12),
-      NamedColor::DimForeground => darken(self.foreground, 0.2),
+      NamedColor::DimBlack => self.dim_ansi[0],
+      NamedColor::DimRed => self.dim_ansi[1],
+      NamedColor::DimGreen => self.dim_ansi[2],
+      NamedColor::DimYellow => self.dim_ansi[3],
+      NamedColor::DimBlue => self.dim_ansi[4],
+      NamedColor::DimMagenta => self.dim_ansi[5],
+      NamedColor::DimCyan => self.dim_ansi[6],
+      NamedColor::DimWhite => self.dim_ansi[7],
+      NamedColor::BrightForeground => self.bright_foreground,
+      NamedColor::DimForeground => self.dim_foreground,
     }
   }
 
@@ -166,6 +205,14 @@ impl TerminalPalette {
     self
   }
 }
+
+/// Global cache of the theme-derived [`TerminalPalette`], keyed by the active
+/// [`Theme::revision`](crate::Theme::revision). The palette is deterministic
+/// per revision, so a single slot is enough: the render path holds one theme
+/// steady across frames, and a theme switch thrashes at most once.
+type TerminalPaletteCache = RwLock<Option<(u64, TerminalPalette)>>;
+
+static TERMINAL_PALETTE_CACHE: LazyLock<TerminalPaletteCache> = LazyLock::new(|| RwLock::new(None));
 
 /// Converts a GPUI color into the 8-bit RGB representation terminals expect.
 pub fn to_vte_rgb(color: Hsla) -> Rgb {
@@ -226,7 +273,7 @@ fn darken(color: Hsla, amount: f32) -> Hsla {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::Theme;
+  use crate::{Theme, ThemeMode};
 
   #[test]
   fn base_palette_slots() {
@@ -321,5 +368,46 @@ mod tests {
       palette.named_color(NamedColor::Background),
       palette.background
     );
+  }
+
+  #[test]
+  fn dim_and_bright_variants_are_precomputed() {
+    let palette = TerminalPalette::from_theme(&Theme::default());
+    // Dim ANSI colors equal the base color darkened once, not a per-cell
+    // re-solve.
+    assert_eq!(
+      palette.named_color(NamedColor::DimRed),
+      darken(palette.ansi[1], 0.2)
+    );
+    assert_eq!(
+      palette.named_color(NamedColor::DimGreen),
+      darken(palette.ansi[2], 0.2)
+    );
+    assert_eq!(
+      palette.named_color(NamedColor::DimWhite),
+      darken(palette.ansi[7], 0.2)
+    );
+    // The foreground variants are precomputed too.
+    assert_eq!(
+      palette.named_color(NamedColor::BrightForeground),
+      lighten(palette.foreground, 0.12)
+    );
+    assert_eq!(
+      palette.named_color(NamedColor::DimForeground),
+      darken(palette.foreground, 0.2)
+    );
+  }
+
+  #[test]
+  fn palette_is_cached_per_theme_revision() {
+    let light = Theme::default();
+    let dark = light.clone().with_mode(ThemeMode::Dark);
+    let light_palette = TerminalPalette::from_theme(&light);
+    let dark_palette = TerminalPalette::from_theme(&dark);
+    // A mode change yields a different palette.
+    assert_ne!(light_palette, dark_palette);
+    // Re-querying either revision returns the same (cached) palette.
+    assert_eq!(TerminalPalette::from_theme(&light), light_palette);
+    assert_eq!(TerminalPalette::from_theme(&dark), dark_palette);
   }
 }

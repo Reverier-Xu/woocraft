@@ -13,7 +13,8 @@ use gpui::{
   UnderlineStyle, Window, fill, px,
 };
 use woocraft_terminal::{
-  Cell, CellColor, CellFlags, Content, CursorShape, NamedColor, SelectionRange, TerminalBounds,
+  Cell, CellColor, CellFlags, Content, CursorShape, DynamicColors, NamedColor, SelectionRange,
+  TerminalBounds,
 };
 
 use super::{colors::TerminalPalette, view::TerminalView};
@@ -467,7 +468,13 @@ struct GridLayoutKey {
   content_revision: u64,
   font: gpui::Font,
   font_size: Pixels,
-  palette: TerminalPalette,
+  /// The theme revision the palette was resolved from, plus the application's
+  /// OSC color overrides. The palette is a pure function of these two, so the
+  /// key stores them instead of embedding the whole [`TerminalPalette`] — a
+  /// `u64` plus three optional colors compare for far less than a full palette
+  /// copy, and an unchanged theme keeps the cached layout valid.
+  theme_revision: u64,
+  dynamic_colors: DynamicColors,
   link_columns: std::sync::Arc<HashMap<i32, Vec<StdRange<usize>>>>,
 }
 
@@ -1028,9 +1035,12 @@ impl Element for TerminalElement {
         });
 
         // Colors the application set via OSC 10/11/12 override the theme.
-        // Resolved once per frame and shared with paint via `PrepaintState`.
+        // Resolved once per frame and shared with paint via `PrepaintState`;
+        // `from_theme` is memoized per theme revision, so this is a cache hit
+        // (a cheap copy) rather than a re-derivation of the palette.
         let palette =
           TerminalPalette::from_theme(cx.theme()).with_dynamic_colors(&content.dynamic_colors);
+        let theme_revision = cx.theme().revision();
 
         // Annotated links: per-line column ranges for the underline pass.
         // Computed from the snapshot content and cached on the view until the
@@ -1085,7 +1095,8 @@ impl Element for TerminalElement {
           content_revision: content.revision,
           font: font.clone(),
           font_size,
-          palette,
+          theme_revision,
+          dynamic_colors: content.dynamic_colors,
           link_columns: link_columns.clone(),
         };
         let cached_layout = self
