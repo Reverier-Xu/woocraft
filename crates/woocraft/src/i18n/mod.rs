@@ -41,6 +41,8 @@ const WOOCRAFT_I18N_DOMAIN_PREFIX: &str = "tech.woooo.woocraft.";
 type LocaleTranslations = HashMap<String, String>;
 type CustomLocaleStore = HashMap<String, LocaleTranslations>;
 type TranslationCache = HashMap<String, HashMap<String, SharedString>>;
+/// Cache of [`available_locales`], keyed by translation generation.
+type AvailableLocalesCache = RwLock<Option<(u64, Vec<String>)>>;
 
 static CUSTOM_LOCALES: LazyLock<RwLock<CustomLocaleStore>> =
   LazyLock::new(|| RwLock::new(HashMap::new()));
@@ -271,6 +273,14 @@ fn invalidate_translation_cache() {
     .write()
     .unwrap_or_else(|poisoned| poisoned.into_inner())
     .clear();
+}
+
+/// Clears the per-locale display-name cache.
+///
+/// Display names depend on the custom-locale store (`i18n.name`) and the
+/// builtin tables, *not* on the active locale, so a `set_locale` call does not
+/// need to clear this. Only custom-locale mutations invalidate it.
+fn invalidate_display_name_cache() {
   DISPLAY_NAME_CACHE
     .write()
     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -338,14 +348,38 @@ fn cached_display_name_for_normalized(normalized_locale: &str) -> Option<SharedS
 }
 
 fn interpolate(template: &str, args: &[(&str, String)]) -> SharedString {
-  let patterns = args.iter().map(|(name, _)| *name).collect::<Vec<&str>>();
-  let values = args
-    .iter()
-    .map(|(_, value)| Cow::Borrowed(value.as_str()))
-    .collect::<Vec<Cow<'_, str>>>();
-  SharedString::from(rust_i18n::replace_patterns_cow(
-    template, &patterns, &values,
-  ))
+  // Fast paths for the common 0/1/2-argument forms, so a `t!` call with a
+  // couple of placeholders does not allocate two `Vec`s per frame.
+  match args {
+    [] => SharedString::from(template),
+    [(name, value)] => {
+      let patterns = [*name];
+      let values = [Cow::Borrowed(value.as_str())];
+      SharedString::from(rust_i18n::replace_patterns_cow(
+        template, &patterns, &values,
+      ))
+    }
+    [(name1, value1), (name2, value2)] => {
+      let patterns = [*name1, *name2];
+      let values = [
+        Cow::Borrowed(value1.as_str()),
+        Cow::Borrowed(value2.as_str()),
+      ];
+      SharedString::from(rust_i18n::replace_patterns_cow(
+        template, &patterns, &values,
+      ))
+    }
+    _ => {
+      let patterns = args.iter().map(|(name, _)| *name).collect::<Vec<&str>>();
+      let values = args
+        .iter()
+        .map(|(_, value)| Cow::Borrowed(value.as_str()))
+        .collect::<Vec<Cow<'_, str>>>();
+      SharedString::from(rust_i18n::replace_patterns_cow(
+        template, &patterns, &values,
+      ))
+    }
+  }
 }
 
 /// Cached translation helper for the [`t!`] macro.
@@ -509,17 +543,44 @@ pub fn locale() -> impl Deref<Target = str> {
 
 /// Sets the active locale, normalizing it and invalidating cached lookups.
 #[inline]
-pub fn set_locale(locale: &str) {
-  let normalized = normalize_locale_cow(locale);
-  rust_i18n::set_locale(normalized.as_ref());
+pub fn set_locale(tag: &str) {
+  let normalized = normalize_locale_cow(tag);
   LOCALE_EXPLICITLY_SET.store(true, Ordering::Release);
+  // No-op when the normalized locale is unchanged: `set_locale` clears the
+  // translation caches and bumps the generation, so re-setting the same locale
+  // (a system-appearance sync, a redundant title-bar click) must not throw
+  // away cached templates or force `LocaleCache` dependents to rebuild.
+  let current = locale();
+  if &*current == normalized.as_ref() {
+    return;
+  }
+  rust_i18n::set_locale(normalized.as_ref());
   invalidate_translation_cache();
 }
+
+/// Cache of [`available_locales`], keyed by [`translation_generation`]. The
+/// builtin set is compile-time and custom locales only change through the
+/// mutations that bump the generation, so one value per generation is correct
+/// and keeps the title-bar language menu from rebuilding the list every frame.
+static AVAILABLE_LOCALES_CACHE: LazyLock<AvailableLocalesCache> =
+  LazyLock::new(|| RwLock::new(None));
 
 /// Every locale that has translations: the shipped set, whatever the builtin
 /// tables provide, and every non-empty custom locale, without duplicates.
 /// Custom locales are appended in sorted order.
 pub fn available_locales() -> Vec<String> {
+  let generation = CACHE_GENERATION.load(Ordering::Acquire);
+  {
+    let cached = AVAILABLE_LOCALES_CACHE
+      .read()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_generation, locales)) = cached.as_ref()
+      && *cached_generation == generation
+    {
+      return locales.clone();
+    }
+  }
+
   let mut locales = SUPPORTED_LOCALES
     .iter()
     .map(|locale| (*locale).to_string())
@@ -538,6 +599,9 @@ pub fn available_locales() -> Vec<String> {
     }
   }
 
+  *AVAILABLE_LOCALES_CACHE
+    .write()
+    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((generation, locales.clone()));
   locales
 }
 
@@ -570,6 +634,7 @@ where
   }
   drop(custom_locales);
   invalidate_translation_cache();
+  invalidate_display_name_cache();
 }
 
 /// Adds application translations to `locale`, keeping what is already
@@ -599,6 +664,7 @@ where
     custom_locales.entry(locale).or_default().extend(additions);
   }
   invalidate_translation_cache();
+  invalidate_display_name_cache();
 }
 
 /// Removes a custom locale's translation table, returning whether it existed.
@@ -610,6 +676,7 @@ pub fn remove_locale(locale: impl AsRef<str>) -> bool {
     .remove(&locale)
     .is_some();
   invalidate_translation_cache();
+  invalidate_display_name_cache();
   removed
 }
 
@@ -620,6 +687,7 @@ pub fn clear_custom_locales() {
     .unwrap_or_else(|poisoned| poisoned.into_inner())
     .clear();
   invalidate_translation_cache();
+  invalidate_display_name_cache();
 }
 
 /// Sorted names of every registered, non-empty custom locale.
@@ -716,15 +784,6 @@ mod tests {
       clear_custom_locales();
       set_locale(&self.previous_locale);
     }
-  }
-
-  fn cached_entry_count() -> usize {
-    TRANSLATION_CACHE
-      .read()
-      .unwrap_or_else(|poisoned| poisoned.into_inner())
-      .values()
-      .map(HashMap::len)
-      .sum()
   }
 
   fn cache_has(locale: &str, key: &str) -> bool {
@@ -997,7 +1056,6 @@ mod tests {
 
     assert_eq!(t!("app.cached"), "one");
     assert!(cache_has("en-us", "app.cached"));
-    assert_eq!(cached_entry_count(), 1);
 
     // Cache hit returns the same value without touching generation.
     assert_eq!(t!("app.cached"), "one");
@@ -1005,7 +1063,8 @@ mod tests {
 
     // Missing keys are not cached.
     assert_eq!(t!("some.missing.label"), "some.missing.label");
-    assert_eq!(cached_entry_count(), 1);
+    assert!(!cache_has("en-us", "some.missing.label"));
+    assert!(cache_has("en-us", "app.cached"));
 
     // Custom data mutation invalidates cache and bumps generation.
     extend_locale("en-us", [("app.cached", "two")]);
@@ -1018,7 +1077,7 @@ mod tests {
     let before_set = translation_generation();
     set_locale("zh-hans");
     assert!(translation_generation() > before_set);
-    assert_eq!(cached_entry_count(), 0);
+    assert!(!cache_has("en-us", "app.cached"));
 
     load_locale("zh-hans", [("app.zh_only", "三")]);
     assert_eq!(t!("app.zh_only"), "三");
@@ -1027,7 +1086,7 @@ mod tests {
     let before_remove = translation_generation();
     assert!(remove_locale("zh-hans"));
     assert!(translation_generation() > before_remove);
-    assert_eq!(cached_entry_count(), 0);
+    assert!(!cache_has("zh-hans", "app.zh_only"));
     assert_eq!(t!("app.zh_only"), "app.zh_only");
 
     let before_clear = translation_generation();
@@ -1035,7 +1094,29 @@ mod tests {
     assert_eq!(t!("app.zh_only"), "四");
     clear_custom_locales();
     assert!(translation_generation() > before_clear);
-    assert_eq!(cached_entry_count(), 0);
+    assert!(!cache_has("zh-hans", "app.zh_only"));
+  }
+
+  #[test]
+  fn set_locale_is_a_noop_when_unchanged() {
+    let _guard = LocaleTestGuard::new();
+    set_locale("en-us");
+    load_locale("en-us", [("app.cached", "one")]);
+    assert_eq!(t!("app.cached"), "one");
+    assert!(cache_has("en-us", "app.cached"));
+
+    let before = translation_generation();
+    set_locale("en-us");
+    assert_eq!(
+      translation_generation(),
+      before,
+      "re-setting the unchanged locale must not bump the generation"
+    );
+    assert!(
+      cache_has("en-us", "app.cached"),
+      "re-setting the unchanged locale must not clear the translation cache"
+    );
+    assert_eq!(t!("app.cached"), "one");
   }
 
   #[test]

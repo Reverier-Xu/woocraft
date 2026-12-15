@@ -24,7 +24,10 @@
 //! The disabled matcher is evaluated per day cell, so keep matcher predicates
 //! fast.
 
-use std::{rc::Rc, sync::Mutex};
+use std::{
+  rc::Rc,
+  sync::{LazyLock, Mutex},
+};
 
 use chrono::{Datelike, NaiveDate};
 use gpui::{
@@ -105,6 +108,11 @@ static MONTH_NAMES: LocaleCache<[SharedString; 12]> = LocaleCache::new();
 fn month_names() -> [SharedString; 12] {
   MONTH_NAMES.get(|| MONTH_KEYS.map(|key| t!(key)))
 }
+
+/// Day-of-month labels (`"1"`..`"31"`), shared so rendering a month grid does
+/// not allocate a fresh `String` per day cell on every render.
+static DAY_LABELS: LazyLock<[SharedString; 32]> =
+  LazyLock::new(|| std::array::from_fn(|day| SharedString::from(day.to_string())));
 
 /// Cached month day matrices for the calendar day grid.
 ///
@@ -447,7 +455,7 @@ impl Calendar {
     self
       .item_button(
         date_id,
-        day.to_string(),
+        DAY_LABELS[day as usize].clone(),
         is_active,
         is_in_range,
         !is_current_month || disabled,
