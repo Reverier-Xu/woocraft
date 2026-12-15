@@ -64,18 +64,41 @@ type BlankContextMenuBuilder<D> =
 /// - **Multi-Select**: Hold Shift to extend selection; Ctrl/Cmd to toggle cells
 ///
 /// # Example
-/// ```rust,ignore
-/// // Create table state with custom delegate
-/// let table_state = cx.new(|cx| {
-///   TableState::new(my_delegate, cx)
-///     .cell_selectable(true)
-/// });
+/// ```no_run
+/// use gpui::{App, AppContext as _, Context, IntoElement, Window, div};
+/// use woocraft::{Column, Table, TableDelegate, TableState, gpui::TestAppContext};
 ///
-/// // Render the table with visual options
-/// Table::new(&table_state)
-///   .stripe(true)        // Alternate row colors
-///   .bordered(true)      // Show grid lines
-///   .scrollbar_visible(true, true)  // Show both scrollbars
+/// struct EmptyDelegate;
+///
+/// impl TableDelegate for EmptyDelegate {
+///   fn columns_count(&self, _cx: &App) -> usize {
+///     0
+///   }
+///   fn rows_count(&self, _cx: &App) -> usize {
+///     0
+///   }
+///   fn column(&self, _col_ix: usize, _cx: &App) -> Column {
+///     Column::new("column", "Column")
+///   }
+///   fn render_td(
+///     &mut self, _row_ix: usize, _col_ix: usize, _window: &mut Window,
+///     _cx: &mut Context<TableState<Self>>,
+///   ) -> impl IntoElement {
+///     div()
+///   }
+/// }
+///
+/// let app = TestAppContext::single();
+/// app.update(|cx| {
+///   // Create table state with custom delegate.
+///   let table_state = cx.new(|cx| TableState::new(EmptyDelegate, cx).cell_selectable(true));
+///
+///   // Render the table with visual options.
+///   let _ = Table::new(&table_state)
+///     .stripe(true)                 // Alternate row colors
+///     .bordered(true)               // Show grid lines
+///     .scrollbar_visible(true, true); // Show both scrollbars
+/// });
 /// ```
 ///
 /// # Performance Characteristics

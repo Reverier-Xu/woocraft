@@ -22,9 +22,30 @@
 //! - **Clear Button**: Delete button to unset the date
 //!
 //! # Example
-//! ```rust,ignore
-//! let date_picker = cx.new(|cx| DatePickerState::new(window, cx));
-//! let date_range_picker = cx.new(|cx| DatePickerState::range(window, cx));
+//! ```no_run
+//! use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Window, div};
+//! use woocraft::{DatePicker, DatePickerState, gpui::TestAppContext};
+//!
+//! struct Demo {
+//!   date_picker: Entity<DatePickerState>,
+//!   date_range_picker: Entity<DatePickerState>,
+//! }
+//!
+//! impl Render for Demo {
+//!   fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+//!     div().child(DatePicker::new(&self.date_picker))
+//!   }
+//! }
+//!
+//! let mut app = TestAppContext::single();
+//! let _window = app.add_window(|window, cx| {
+//!   let date_picker = cx.new(|cx| DatePickerState::new(window, cx));
+//!   let date_range_picker = cx.new(|cx| DatePickerState::range(window, cx));
+//!   Demo {
+//!     date_picker,
+//!     date_range_picker,
+//!   }
+//! });
 //! ```
 
 use std::rc::Rc;

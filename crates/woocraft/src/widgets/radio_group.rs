@@ -11,8 +11,11 @@
 //! Clicking a parent selects the first leaf of its subtree (in tree order).
 //!
 //! # Example
-//! ```rust,ignore
-//! RadioGroup::new("plan")
+//! ```no_run
+//! use gpui::SharedString;
+//! use woocraft::{RadioGroup, RadioOption};
+//!
+//! let _ = RadioGroup::new("plan")
 //!   .option(
 //!     RadioOption::new("team", "Team")
 //!       .child(RadioOption::new("monthly", "Monthly"))
@@ -21,8 +24,8 @@
 //!   .option(RadioOption::new("free", "Free"))
 //!   .selected(Some("monthly".into()))
 //!   .on_change(|selected: &SharedString, _window, _cx| {
-//!     // Handle selection
-//!   })
+//!     // Handle selection.
+//!   });
 //! ```
 
 use std::rc::Rc;

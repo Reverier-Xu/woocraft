@@ -16,18 +16,18 @@
 //!   mode)
 //!
 //! # Example
-//! ```rust,ignore
-//! // Notification count badge
-//! Avatar::new().child(
-//!   Badge::new()
-//!     .count(5)
-//!     .max(99)
-//! )
+//! ```no_run
+//! use gpui::ParentElement as _;
+//! use woocraft::{Badge, Icon, IconName};
 //!
-//! // Status dot
-//! Icon::new(IconName::User).child(
-//!   Badge::new().dot()
-//! )
+//! // Notification count badge over a user icon.
+//! let _ = Badge::new()
+//!   .count(5)
+//!   .max(99)
+//!   .child(Icon::new(IconName::Person));
+//!
+//! // Status dot over a user icon.
+//! let _ = Badge::new().dot().child(Icon::new(IconName::Person));
 //! ```
 
 use gpui::{

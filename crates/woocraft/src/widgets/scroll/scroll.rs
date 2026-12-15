@@ -22,11 +22,15 @@ use crate::ScrollbarShow;
 /// element the parent lays out — and the content goes into the scroll viewport
 /// inside it:
 ///
-/// ```rust,ignore
-/// Scroll::vertical()
+/// ```no_run
+/// use gpui::{ParentElement as _, Styled, div};
+/// use woocraft::{Scroll, v_flex};
+///
+/// let rows = [div(), div(), div()];
+/// let _ = Scroll::vertical()
 ///   .flex_1()      // bounds the scroll area, exactly like on a `div()`
 ///   .min_h_0()
-///   .child(v_flex().p_6().gap_5().children(rows))
+///   .child(v_flex().p_6().gap_5().children(rows));
 /// ```
 ///
 /// Builder calls are order-independent: there is no "style the content" versus

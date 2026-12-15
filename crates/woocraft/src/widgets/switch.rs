@@ -11,14 +11,16 @@
 //! to one belongs in both.
 //!
 //! # Example
-//! ```rust,ignore
-//! Switch::new("dark_mode")
+//! ```no_run
+//! use woocraft::{Switch, SwitchVariants as _};
+//!
+//! let _ = Switch::new("dark_mode")
 //!   .checked(true)
 //!   .label("Enable Dark Mode")
 //!   .primary()
 //!   .on_click(|enabled, _window, _cx| {
 //!     println!("Dark mode: {}", enabled);
-//!   })
+//!   });
 //! ```
 
 use std::{rc::Rc, time::Duration};

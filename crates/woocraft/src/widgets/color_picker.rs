@@ -18,14 +18,15 @@
 //! - **Popover trigger**: Integrated popover button for space-efficient UI
 //!
 //! # Example
-//! ```rust,ignore
-//! use gpui::{App, Context};
-//! use woocraft::{ColorPickerState, ColorPicker, ColorPickerHct};
+//! ```no_run
+//! use gpui::AppContext as _;
+//! use woocraft::{ColorPicker, ColorPickerState, gpui::TestAppContext};
 //!
-//! let color_picker_state = cx.new(|cx| ColorPickerState::new());
-//!
-//! let picker = ColorPicker::new(&color_picker_state)
-//!   .outline(false);
+//! let app = TestAppContext::single();
+//! app.update(|cx| {
+//!   let color_picker_state = cx.new(|_| ColorPickerState::new());
+//!   let picker = ColorPicker::new(&color_picker_state).outline(false);
+//! });
 //! ```
 //!
 //! # Internals

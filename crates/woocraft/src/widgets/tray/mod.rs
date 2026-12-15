@@ -9,20 +9,24 @@
 //!
 //! ## Usage
 //!
-//! ```rust,ignore
-//! use woocraft::{Tray, TrayAppContext, TrayMenuItem};
+//! ```no_run
+//! use woocraft::{Tray, TrayAppContext, TrayMenuItem, gpui::TestAppContext};
 //!
-//! cx.set_tray(
+//! let app = TestAppContext::single();
+//! app.update(|cx| {
+//!   let logo_png_bytes: &[u8] = &[];
+//!   let _ = cx.set_tray(
 //!     Tray::new()
-//!         .tooltip("WebSocket Reflector X")
-//!         .icon_bytes(logo_png_bytes)
-//!         .menu(vec![
-//!             TrayMenuItem::action("show", "Show"),
-//!             TrayMenuItem::separator(),
-//!             TrayMenuItem::action("quit", "Quit"),
-//!         ]),
-//! )?;
-//! let events = woocraft::tray_events(cx);
+//!       .tooltip("WebSocket Reflector X")
+//!       .icon_bytes(logo_png_bytes)
+//!       .menu(vec![
+//!         TrayMenuItem::action("show", "Show"),
+//!         TrayMenuItem::separator(),
+//!         TrayMenuItem::action("quit", "Quit"),
+//!       ]),
+//!   );
+//!   let events = woocraft::tray_events(cx);
+//! });
 //! ```
 
 #[cfg(target_os = "linux")]

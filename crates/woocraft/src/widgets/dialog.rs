@@ -15,21 +15,38 @@
 //!
 //! # Usage
 //!
-//! ```rust,ignore
-//! // Render a dialog from a view's render method:
-//! Dialog::new("my-dialog")
-//!     .mode(DialogMode::Modal)
-//!     .width(rems(30.))
-//!     .height(rems(20.))
-//!     .title("Confirm Action")
-//!     .open(self.dialog_open)
-//!     .on_close(cx.listener(|this, _, _, cx| {
-//!         this.dialog_open = false;
-//!         cx.notify();
-//!     }))
-//!     .content(|_, _, _| {
-//!         div().child("Dialog body goes here")
-//!     })
+//! ```no_run
+//! use gpui::{AppContext as _, Context, IntoElement, ParentElement as _, Render, Window, div, px};
+//! use woocraft::{Dialog, DialogMode, gpui::TestAppContext};
+//!
+//! struct Demo {
+//!   dialog_open: bool,
+//! }
+//!
+//! impl Render for Demo {
+//!   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+//!     let this = cx.entity().clone();
+//!     Dialog::new("my-dialog")
+//!       .mode(DialogMode::Modal)
+//!       .width(px(520.))
+//!       .height(px(320.))
+//!       .title("Confirm Action")
+//!       .open(self.dialog_open)
+//!       .on_close({
+//!         let this = this.clone();
+//!         move |_window, cx| {
+//!           this.update(cx, |this, cx| {
+//!             this.dialog_open = false;
+//!             cx.notify();
+//!           });
+//!         }
+//!       })
+//!       .content(|_, _, _| div().child("Dialog body goes here"))
+//!   }
+//! }
+//!
+//! let mut app = TestAppContext::single();
+//! let _window = app.add_window(|_, _cx| Demo { dialog_open: false });
 //! ```
 
 use std::rc::Rc;

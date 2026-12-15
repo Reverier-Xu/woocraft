@@ -68,13 +68,24 @@ impl PlayerView {
   /// ([`PlayerTransport::settings_menu`]) or either side of the second row
   /// ([`PlayerTransport::leading`], [`PlayerTransport::trailing`]):
   ///
-  /// ```rust,ignore
-  /// let view = cx.new(|cx| {
-  ///   PlayerView::with_transport(&player, cx, |transport| {
-  ///     transport
-  ///       .hide_control(TransportControl::Fullscreen)
-  ///       .on_control(TransportControl::Settings, |_, _, cx| { /* ... */ })
-  ///   })
+  /// ```no_run
+  /// use gpui::AppContext as _;
+  /// use woocraft::{
+  ///   Player, PlayerOptions, PlayerView, TransportControl, gpui::TestAppContext,
+  /// };
+  ///
+  /// let app = TestAppContext::single();
+  /// app.update(|cx| {
+  ///   let player = cx.new(|cx| Player::new(cx, PlayerOptions::default()).expect("media"));
+  ///   let view = cx.new(|cx| {
+  ///     PlayerView::with_transport(&player, cx, |transport| {
+  ///       transport
+  ///         .hide_control(TransportControl::Fullscreen)
+  ///         .on_control(TransportControl::Settings, |_, _, _cx| {
+  ///           // Handle settings.
+  ///         })
+  ///     })
+  ///   });
   /// });
   /// ```
   ///

@@ -17,13 +17,19 @@
 //! deferred to paint over the frame behind the slider rather than under it.
 //!
 //! # Example
-//! ```rust,ignore
-//! let volume = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0));
-//! let price = cx.new(|_| {
-//!   SliderState::new()
-//!     .min(0.0)
-//!     .max(100.0)
-//!     .default_value((25.0, 75.0))
+//! ```no_run
+//! use gpui::AppContext as _;
+//! use woocraft::{SliderState, gpui::TestAppContext};
+//!
+//! let app = TestAppContext::single();
+//! app.update(|cx| {
+//!   let volume = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0));
+//!   let price = cx.new(|_| {
+//!     SliderState::new()
+//!       .min(0.0)
+//!       .max(100.0)
+//!       .default_value((25.0, 75.0))
+//!   });
 //! });
 //! ```
 

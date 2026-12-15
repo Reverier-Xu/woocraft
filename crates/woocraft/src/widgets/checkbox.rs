@@ -18,13 +18,15 @@
 //! - **Click Handler**: Callback fires when user toggles state
 //!
 //! # Example
-//! ```rust,ignore
-//! Checkbox::new("agree_terms")
+//! ```no_run
+//! use woocraft::Checkbox;
+//!
+//! let _ = Checkbox::new("agree_terms")
 //!   .label("I agree to the terms")
 //!   .checked(false)
 //!   .on_click(|_is_checked, _window, _cx| {
-//!     // Handle toggle
-//!   })
+//!     // Handle toggle.
+//!   });
 //! ```
 
 use std::rc::Rc;

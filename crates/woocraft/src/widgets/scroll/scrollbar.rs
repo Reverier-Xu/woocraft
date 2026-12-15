@@ -270,11 +270,26 @@ impl ScrollbarAxis {
 /// itself, where GPUI would offset it by the scroll offset (see
 /// [`Scroll`](crate::Scroll), which encapsulates that structure).
 ///
-/// ```rust,ignore
-/// div()
+/// ```no_run
+/// use gpui::{
+///   InteractiveElement as _, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _,
+///   Styled, div,
+/// };
+/// use woocraft::Scrollbar;
+///
+/// let handle = ScrollHandle::new();
+/// let content = div();
+/// let _ = div()
 ///   .relative()
-///   .child(div().size_full().overflow_y_scroll().track_scroll(&handle).child(content))
-///   .child(Scrollbar::vertical(&handle))
+///   .child(
+///     div()
+///       .id("scroll-region")
+///       .size_full()
+///       .overflow_y_scroll()
+///       .track_scroll(&handle)
+///       .child(content),
+///   )
+///   .child(Scrollbar::vertical(&handle));
 /// ```
 ///
 /// A region that applies the offset itself — a virtualised body, a

@@ -140,24 +140,20 @@ impl TableVisibleRange {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// let table_state = cx.new(|cx| {
-///     TableState::new(delegate, cx)
-///         .cell_selectable(true)
-///         .row_selectable(true)
-/// });
+/// ```no_run
+/// use woocraft::TableEvent;
 ///
-/// cx.subscribe(&table_state, |this, table, event, cx| {
-///     match event {
-///         TableEvent::SelectCell(row_ix, col_ix) => {
-///             println!("Selected cell: ({}, {})", row_ix, col_ix);
-///         }
-///         TableEvent::DoubleClickedCell(row_ix, col_ix) => {
-///             println!("Double-clicked cell: ({}, {})", row_ix, col_ix);
-///         }
-///         _ => {}
+/// fn handle_event(event: &TableEvent) {
+///   match event {
+///     TableEvent::SelectCell(row_ix, col_ix) => {
+///       println!("Selected cell: ({}, {})", row_ix, col_ix);
 ///     }
-/// });
+///     TableEvent::DoubleClickedCell(row_ix, col_ix) => {
+///       println!("Double-clicked cell: ({}, {})", row_ix, col_ix);
+///     }
+///     _ => {}
+///   }
+/// }
 /// ```
 pub struct TableState<D: TableDelegate> {
   focus_handle: FocusHandle,
@@ -328,11 +324,37 @@ where
   ///
   /// # Example
   ///
-  /// ```rust,ignore
-  /// let table_state = cx.new(|cx| {
-  ///     TableState::new(delegate, cx)
-  ///         .cell_selectable(true)
-  ///         .row_selectable(true)
+  /// ```no_run
+  /// use gpui::{App, AppContext as _, Context, IntoElement, Window, div};
+  /// use woocraft::{Column, TableDelegate, TableState, gpui::TestAppContext};
+  ///
+  /// struct EmptyDelegate;
+  ///
+  /// impl TableDelegate for EmptyDelegate {
+  ///   fn columns_count(&self, _cx: &App) -> usize {
+  ///     0
+  ///   }
+  ///   fn rows_count(&self, _cx: &App) -> usize {
+  ///     0
+  ///   }
+  ///   fn column(&self, _col_ix: usize, _cx: &App) -> Column {
+  ///     Column::new("column", "Column")
+  ///   }
+  ///   fn render_td(
+  ///     &mut self, _row_ix: usize, _col_ix: usize, _window: &mut Window,
+  ///     _cx: &mut Context<TableState<Self>>,
+  ///   ) -> impl IntoElement {
+  ///     div()
+  ///   }
+  /// }
+  ///
+  /// let app = TestAppContext::single();
+  /// app.update(|cx| {
+  ///   let _table_state = cx.new(|cx| {
+  ///     TableState::new(EmptyDelegate, cx)
+  ///       .cell_selectable(true)
+  ///       .row_selectable(true)
+  ///   });
   /// });
   /// ```
   pub fn cell_selectable(mut self, cell_selectable: bool) -> Self {
@@ -514,10 +536,37 @@ where
   ///
   /// # Example
   ///
-  /// ```rust,ignore
-  /// if let Some((row_ix, col_ix)) = table_state.read(cx).selected_cell() {
-  ///     println!("Selected cell: ({}, {})", row_ix, col_ix);
+  /// ```no_run
+  /// use gpui::{App, AppContext as _, Context, IntoElement, Window, div};
+  /// use woocraft::{Column, TableDelegate, TableState, gpui::TestAppContext};
+  ///
+  /// struct EmptyDelegate;
+  ///
+  /// impl TableDelegate for EmptyDelegate {
+  ///   fn columns_count(&self, _cx: &App) -> usize {
+  ///     0
+  ///   }
+  ///   fn rows_count(&self, _cx: &App) -> usize {
+  ///     0
+  ///   }
+  ///   fn column(&self, _col_ix: usize, _cx: &App) -> Column {
+  ///     Column::new("column", "Column")
+  ///   }
+  ///   fn render_td(
+  ///     &mut self, _row_ix: usize, _col_ix: usize, _window: &mut Window,
+  ///     _cx: &mut Context<TableState<Self>>,
+  ///   ) -> impl IntoElement {
+  ///     div()
+  ///   }
   /// }
+  ///
+  /// let app = TestAppContext::single();
+  /// app.update(|cx| {
+  ///   let table_state = cx.new(|cx| TableState::new(EmptyDelegate, cx));
+  ///   if let Some((row_ix, col_ix)) = table_state.read(cx).selected_cell() {
+  ///     println!("Selected cell: ({}, {})", row_ix, col_ix);
+  ///   }
+  /// });
   /// ```
   pub fn selected_cell(&self) -> Option<(usize, usize)> {
     if self.selection_mode.is_cell() {
@@ -534,10 +583,37 @@ where
   ///
   /// # Example
   ///
-  /// ```rust,ignore
-  /// // Select the cell at row 5, column 3
-  /// table_state.update(cx, |state, cx| {
+  /// ```no_run
+  /// use gpui::{App, AppContext as _, Context, IntoElement, Window, div};
+  /// use woocraft::{Column, TableDelegate, TableState, gpui::TestAppContext};
+  ///
+  /// struct EmptyDelegate;
+  ///
+  /// impl TableDelegate for EmptyDelegate {
+  ///   fn columns_count(&self, _cx: &App) -> usize {
+  ///     0
+  ///   }
+  ///   fn rows_count(&self, _cx: &App) -> usize {
+  ///     0
+  ///   }
+  ///   fn column(&self, _col_ix: usize, _cx: &App) -> Column {
+  ///     Column::new("column", "Column")
+  ///   }
+  ///   fn render_td(
+  ///     &mut self, _row_ix: usize, _col_ix: usize, _window: &mut Window,
+  ///     _cx: &mut Context<TableState<Self>>,
+  ///   ) -> impl IntoElement {
+  ///     div()
+  ///   }
+  /// }
+  ///
+  /// let app = TestAppContext::single();
+  /// app.update(|cx| {
+  ///   let table_state = cx.new(|cx| TableState::new(EmptyDelegate, cx));
+  ///   // Select the cell at row 5, column 3.
+  ///   table_state.update(cx, |state, cx| {
   ///     state.set_selected_cell(5, 3, cx);
+  ///   });
   /// });
   /// ```
   pub fn set_selected_cell(&mut self, row_ix: usize, col_ix: usize, cx: &mut Context<Self>) {

@@ -20,12 +20,16 @@
 //! theme radius still lands on the default tier's value.
 //!
 //! # Example
-//! ```rust,ignore
-//! use woocraft::{Theme, ThemeMode, ActiveTheme};
+//! ```no_run
+//! use woocraft::{ActiveTheme, Theme, ThemeMode};
+//! use woocraft::gpui::TestAppContext;
 //!
-//! let is_dark = cx.theme().is_dark();
-//! Theme::set_mode(ThemeMode::Dark, &mut cx);
-//! Theme::sync_system_appearance(&mut cx);
+//! let app = TestAppContext::single();
+//! app.update(|cx| {
+//!   let is_dark = cx.theme().is_dark();
+//!   Theme::set_mode(ThemeMode::Dark, cx);
+//!   Theme::sync_system_appearance(cx);
+//! });
 //! ```
 
 use gpui::{App, Global, Pixels, Rems, WindowAppearance, rems};
@@ -392,8 +396,10 @@ impl Theme {
   /// color — those are solved for the body-text ratio against the page instead.
   ///
   /// # Example
-  /// ```rust,ignore
-  /// let accent = cx.theme().color_for_hue(130.0);
+  /// ```no_run
+  /// use woocraft::Theme;
+  ///
+  /// let accent = Theme::default().color_for_hue(130.0);
   /// ```
   #[inline]
   pub fn color_for_hue(&self, hue: f32) -> gpui::Hsla {

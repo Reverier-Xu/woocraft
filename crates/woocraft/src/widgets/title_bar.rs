@@ -401,7 +401,11 @@ impl TitleBar {
   /// the border, the rounded corners, the drop shadow and the resize edges.
   /// Without it the window has no frame at all.
   ///
-  /// ```ignore
+  /// ```no_run
+  /// use gpui::{WindowBounds, WindowOptions};
+  /// use woocraft::TitleBar;
+  ///
+  /// # let bounds = gpui::Bounds::default();
   /// let options = WindowOptions {
   ///   window_bounds: Some(WindowBounds::Windowed(bounds)),
   ///   ..TitleBar::window_options()

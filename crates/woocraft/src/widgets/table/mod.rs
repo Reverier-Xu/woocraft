@@ -12,17 +12,35 @@
 //! - [`Column`]: column metadata (width, sortability, custom renderers)
 //!
 //! # Example
-//! ```rust,ignore
-//! use woocraft::{Table, TableState, TableDelegate};
+//! ```no_run
+//! use gpui::{App, AppContext as _, Context, IntoElement, Window, div};
+//! use woocraft::{Column, Table, TableDelegate, TableState, gpui::TestAppContext};
 //!
-//! let table_state = cx.new(|cx| {
-//!   let delegate = MyTableDelegate { rows: vec![...] };
-//!   TableState::new(delegate, cx)
+//! struct EmptyDelegate;
+//!
+//! impl TableDelegate for EmptyDelegate {
+//!   fn columns_count(&self, _cx: &App) -> usize {
+//!     0
+//!   }
+//!   fn rows_count(&self, _cx: &App) -> usize {
+//!     0
+//!   }
+//!   fn column(&self, _col_ix: usize, _cx: &App) -> Column {
+//!     Column::new("column", "Column")
+//!   }
+//!   fn render_td(
+//!     &mut self, _row_ix: usize, _col_ix: usize, _window: &mut Window,
+//!     _cx: &mut Context<TableState<Self>>,
+//!   ) -> impl IntoElement {
+//!     div()
+//!   }
+//! }
+//!
+//! let app = TestAppContext::single();
+//! app.update(|cx| {
+//!   let table_state = cx.new(|cx| TableState::new(EmptyDelegate, cx));
+//!   let _ = Table::new(&table_state).stripe(true).bordered(true);
 //! });
-//!
-//! Table::new(&table_state)
-//!   .stripe(true)
-//!   .bordered(true)
 //! ```
 //!
 //! # Performance Notes

@@ -6,27 +6,27 @@
 //! takes part in keyboard tab navigation.
 //!
 //! # Example
-//! ```rust,ignore
-//! use woocraft::{Button, Icon, IconName};
+//! ```no_run
+//! use woocraft::{Button, ButtonVariants as _, Disableable as _, Icon, IconName};
 //!
-//! Button::new("submit_btn")
+//! let _ = Button::new("submit_btn")
 //!   .label("Submit")
 //!   .primary()
-//!   .on_click(|_event, _window, _cx| println!("Form submitted!"))
+//!   .on_click(|_event, _window, _cx| println!("Form submitted!"));
 //!
-//! Button::new("delete_btn")
+//! let _ = Button::new("delete_btn")
 //!   .label("Delete")
 //!   .danger()
-//!   .outline(true)
+//!   .outline(true);
 //!
-//! Button::new("save_btn")
+//! let _ = Button::new("save_btn")
 //!   .label("Saving...")
 //!   .loading(true)
-//!   .disabled(true)
+//!   .disabled(true);
 //!
-//! Button::new("copy_btn")
+//! let _ = Button::new("copy_btn")
 //!   .icon(Icon::new(IconName::Copy))
-//!   .info()
+//!   .info();
 //! ```
 //!
 //! The loading spinner animates through gpui's local `with_animation`, which

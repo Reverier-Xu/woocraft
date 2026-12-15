@@ -19,29 +19,33 @@
 //!   per-corner border policy, size tiers
 //!
 //! # Example
-//! ```rust,ignore
-//! use woocraft::{Input, InputState};
+//! ```no_run
+//! use gpui::AppContext as _;
+//! use woocraft::{Input, InputState, gpui::TestAppContext};
 //!
-//! // Basic text field
-//! let name = cx.new(|cx| {
-//!   InputState::text_field(cx)
-//!     .placeholder("Enter your name")
-//!     .default_value("John")
-//! });
-//! let field = Input::new(&name).cleanable(true);
+//! let app = TestAppContext::single();
+//! app.update(|cx| {
+//!   // Basic text field.
+//!   let name = cx.new(|cx| {
+//!     InputState::text_field(cx)
+//!       .placeholder("Enter your name")
+//!       .default_value("John")
+//!   });
+//!   let _ = Input::new(&name).cleanable(true);
 //!
-//! // Email field with validation
-//! let email = cx.new(|cx| {
-//!   InputState::text_field(cx)
-//!     .placeholder("Email address")
-//!     .validate(|text, _cx| text.contains('@'))
-//! });
+//!   // Email field with validation.
+//!   let _email = cx.new(|cx| {
+//!     InputState::text_field(cx)
+//!       .placeholder("Email address")
+//!       .validate(|text, _cx| text.contains('@'))
+//!   });
 //!
-//! // Password field with masking
-//! let password = cx.new(|cx| {
-//!   InputState::text_field(cx)
-//!     .placeholder("Password")
-//!     .masked(true)
+//!   // Password field with masking.
+//!   let _password = cx.new(|cx| {
+//!     InputState::text_field(cx)
+//!       .placeholder("Password")
+//!       .masked(true)
+//!   });
 //! });
 //! ```
 //!

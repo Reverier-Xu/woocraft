@@ -14,11 +14,12 @@
 //! - **Flexible size**: Inherits from Size trait (Small, Medium, Large)
 //!
 //! # Example
-//! ```rust,ignore
+//! ```no_run
+//! use gpui::{ParentElement as _, red, white};
 //! use woocraft::Tag;
 //!
-//! let tag = Tag::success().rounded_full().child("Featured");
-//! let custom_tag = Tag::custom(red, white, red).child("Critical");
+//! let _ = Tag::success().rounded_full().child("Featured");
+//! let _ = Tag::custom(red(), white(), red()).child("Critical");
 //! ```
 
 use gpui::{

@@ -35,7 +35,9 @@ where
   ///
   /// # Examples
   ///
-  /// ```ignore
+  /// ```
+  /// use woocraft::plot::scale::{Scale as _, ScalePoint};
+  ///
   /// let scale = ScalePoint::new(vec![1, 2, 3], vec![0., 100.]);
   /// assert_eq!(scale.tick(&1), Some(0.));
   /// assert_eq!(scale.tick(&2), Some(50.));

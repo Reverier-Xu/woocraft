@@ -7,10 +7,10 @@
 //! items are dimmed and clickable to jump to parent levels.
 //!
 //! # Example
-//! ```rust,ignore
+//! ```no_run
 //! use woocraft::Breadcrumb;
 //!
-//! let breadcrumbs = Breadcrumb::new()
+//! let _ = Breadcrumb::new()
 //!   .child("Home")
 //!   .child("Products")
 //!   .child("Electronics");

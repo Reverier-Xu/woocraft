@@ -6,15 +6,26 @@
 //! view behind the date picker popup and can also be embedded directly.
 //!
 //! # Example
-//! ```rust,ignore
-//! use woocraft::{Calendar, CalendarState};
+//! ```no_run
+//! use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Window, div};
+//! use woocraft::{Calendar, CalendarState, gpui::TestAppContext};
 //!
-//! // Single date picker - disable weekends
-//! let state = cx.new(|cx| CalendarState::new(window, cx).disabled_matcher(vec![0, 6]));
-//! let calendar = Calendar::new(&state);
+//! struct Demo {
+//!   calendar: Entity<CalendarState>,
+//! }
 //!
-//! // Range picker spanning 2 months
-//! let range_cal = Calendar::new(&range_state).number_of_months(2);
+//! impl Render for Demo {
+//!   fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+//!     div().child(Calendar::new(&self.calendar))
+//!   }
+//! }
+//!
+//! let mut app = TestAppContext::single();
+//! let _window = app.add_window(|window, cx| {
+//!   // Single date picker - disable weekends.
+//!   let calendar = cx.new(|cx| CalendarState::new(window, cx).disabled_matcher(vec![0, 6]));
+//!   Demo { calendar }
+//! });
 //! ```
 //!
 //! # Performance Notes

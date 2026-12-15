@@ -3,11 +3,22 @@
 //! [`PlayerView`] renders one by default; a host composing its own chrome
 //! creates one standalone — it is usable without the view:
 //!
-//! ```rust,ignore
-//! let transport = cx.new(|cx| {
-//!   PlayerTransport::new(&player, cx)
-//!     .hide_control(TransportControl::Settings)
-//!     .on_control(TransportControl::Fullscreen, |_, _, cx| { /* ... */ })
+//! ```no_run
+//! use gpui::AppContext as _;
+//! use woocraft::{
+//!   Player, PlayerOptions, PlayerTransport, TransportControl, gpui::TestAppContext,
+//! };
+//!
+//! let app = TestAppContext::single();
+//! app.update(|cx| {
+//!   let player = cx.new(|cx| Player::new(cx, PlayerOptions::default()).expect("media"));
+//!   let transport = cx.new(|cx| {
+//!     PlayerTransport::new(&player, cx)
+//!       .hide_control(TransportControl::Settings)
+//!       .on_control(TransportControl::Fullscreen, |_, _, _cx| {
+//!         // Handle fullscreen.
+//!       })
+//!   });
 //! });
 //! ```
 //!

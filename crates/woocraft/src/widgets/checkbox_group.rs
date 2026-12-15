@@ -13,8 +13,11 @@
 //! `on_change` payload always lists selected leaf values in tree order.
 //!
 //! # Example
-//! ```rust,ignore
-//! CheckboxGroup::new("frameworks")
+//! ```no_run
+//! use gpui::SharedString;
+//! use woocraft::{CheckboxGroup, CheckboxOption};
+//!
+//! let _ = CheckboxGroup::new("frameworks")
 //!   .option(
 //!     CheckboxOption::new("frontend", "Frontend")
 //!       .child(CheckboxOption::new("react", "React"))
@@ -23,8 +26,8 @@
 //!   .option(CheckboxOption::new("cli", "CLI Tools"))
 //!   .selected(vec!["react".into()])
 //!   .on_change(|selected: &Vec<SharedString>, _window, _cx| {
-//!     // Handle new selection
-//!   })
+//!     // Handle new selection.
+//!   });
 //! ```
 
 use std::rc::Rc;

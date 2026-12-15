@@ -189,10 +189,13 @@ impl Column {
   ///
   /// # Example
   ///
-  /// ```rust,ignore
-  /// Column::new("actions", "Actions")
+  /// ```no_run
+  /// use gpui::px;
+  /// use woocraft::Column;
+  ///
+  /// let _ = Column::new("actions", "Actions")
   ///     .width(px(100.))
-  ///     .selectable(false)  // Prevent selection of action buttons
+  ///     .selectable(false);  // Prevent selection of action buttons
   /// ```
   pub fn selectable(mut self, selectable: bool) -> Self {
     self.selectable = selectable;

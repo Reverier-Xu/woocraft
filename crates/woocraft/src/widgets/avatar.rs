@@ -17,16 +17,20 @@
 //!   display
 //!
 //! # Example
-//! ```rust,ignore
-//! // Image avatar with fallback
-//! Avatar::new()
-//!   .name("Alice Johnson")
-//!   .src("https://example.com/alice.jpg")
+//! ```no_run
+//! use woocraft::{Avatar, Theme};
 //!
-//! // Initials avatar with custom color
-//! Avatar::new()
+//! let theme = Theme::default();
+//!
+//! // Image avatar with fallback.
+//! let _ = Avatar::new()
+//!   .name("Alice Johnson")
+//!   .src("https://example.com/alice.jpg");
+//!
+//! // Initials avatar with custom color.
+//! let _ = Avatar::new()
 //!   .name("Bob Smith")
-//!   .bg_color(theme.primary)
+//!   .bg_color(theme.primary);
 //! ```
 
 use gpui::{

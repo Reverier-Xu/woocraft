@@ -39,14 +39,13 @@
 //!   text.
 //!
 //! # Example
-//! ```rust,ignore
+//! ```no_run
 //! use woocraft::{Markdown, ParsedMarkdown};
 //!
 //! let parsed = ParsedMarkdown::parse("# Hello\n\nSome **bold** text.");
-//! let markdown = Markdown::from_parsed(parsed.clone())
-//!   .on_link_click(|url, _window, cx| {
-//!     cx.open_url(url);
-//!   });
+//! let _ = Markdown::from_parsed(parsed.clone()).on_link_click(|url, _window, cx| {
+//!   cx.open_url(url);
+//! });
 //! ```
 
 use std::{
@@ -102,8 +101,12 @@ pub type MarkdownContextMenuBuilder =
 /// return any element: an `img` element backed by an application asset
 /// source, a cached bitmap, a skeleton while loading, and so on.
 ///
-/// ```rust,ignore
-/// Markdown::new(source).image_handler(|url, alt, _window, _cx| {
+/// ```no_run
+/// use gpui::{IntoElement as _, ParentElement as _, div};
+/// use woocraft::Markdown;
+///
+/// let source = "![alt](https://example.com/image.png)";
+/// let _ = Markdown::new(source).image_handler(|_url, alt, _window, _cx| {
 ///   div().child(alt.to_string()).into_any_element()
 /// });
 /// ```
@@ -961,10 +964,11 @@ pub(super) fn highlighted_runs(
 /// renders its blocks into a vertical stack, filling the available width;
 /// wrap it in a scroll container to make long documents scrollable.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// use gpui::{ParentElement as _, Styled};
 /// use woocraft::{Markdown, Scroll};
 ///
-/// Scroll::vertical().flex_1().child(Markdown::new(
+/// let _ = Scroll::vertical().flex_1().child(Markdown::new(
 ///   "# Title\n\nParagraph with a [link](https://example.com).",
 /// ));
 /// ```
@@ -1061,9 +1065,13 @@ impl Markdown {
   /// window (two panels showing one preview, a diff of itself, …) needs
   /// distinct prefixes, otherwise link and scroll state is shared:
   ///
-  /// ```rust,ignore
-  /// Markdown::from_shared(parsed.clone()).id_prefix("preview-left");
-  /// Markdown::from_shared(parsed.clone()).id_prefix("preview-right");
+  /// ```no_run
+  /// use std::rc::Rc;
+  /// use woocraft::{Markdown, ParsedMarkdown};
+  ///
+  /// let parsed = Rc::new(ParsedMarkdown::parse("# Title"));
+  /// let _ = Markdown::from_shared(parsed.clone()).id_prefix("preview-left");
+  /// let _ = Markdown::from_shared(parsed.clone()).id_prefix("preview-right");
   /// ```
   pub fn id_prefix(mut self, prefix: impl Into<SharedString>) -> Self {
     self.id_prefix = Some(prefix.into());
@@ -1094,10 +1102,13 @@ impl Markdown {
   /// and the current selection text, and returns the menu to show. This keeps
   /// the built-in actions intact while letting an application add its own.
   ///
-  /// ```rust,ignore
-  /// Markdown::new(source).menu(|menu, selected, _window, _cx| {
+  /// ```no_run
+  /// use woocraft::{Markdown, PopupMenuItem};
+  ///
+  /// let source = "# Title";
+  /// let _ = Markdown::new(source).context_menu(|menu, _selected, _window, _cx| {
   ///   menu.separator().item(PopupMenuItem::new("Search selection"))
-  /// }).at_pointer();
+  /// });
   /// ```
   pub fn context_menu(
     mut self,

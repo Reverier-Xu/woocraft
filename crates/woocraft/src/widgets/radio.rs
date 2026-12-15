@@ -17,13 +17,15 @@
 //! - **Click Handler**: Callback fires when user selects
 //!
 //! # Example
-//! ```rust,ignore
-//! Radio::new("plan_free")
+//! ```no_run
+//! use woocraft::Radio;
+//!
+//! let _ = Radio::new("plan_free")
 //!   .label("Free plan")
 //!   .checked(false)
 //!   .on_click(|_is_selected, _window, _cx| {
-//!     // Handle selection
-//!   })
+//!     // Handle selection.
+//!   });
 //! ```
 
 use std::rc::Rc;
