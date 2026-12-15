@@ -667,7 +667,7 @@ impl RenderOnce for NotificationCard {
 
     let card = v_flex()
       .w_full()
-      .popover_style(cx.theme())
+      .popover_style(cx.theme(), window.rem_size())
       .container_padding(self.size)
       .items_start()
       .child(

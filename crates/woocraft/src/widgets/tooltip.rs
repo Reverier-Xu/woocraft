@@ -122,7 +122,7 @@ impl Render for TooltipView {
 
     h_flex()
       .m_3()
-      .tooltip_style(cx.theme())
+      .tooltip_style(cx.theme(), window.rem_size())
       .justify_between()
       .component_padding(self.size)
       .component_gap(self.size)

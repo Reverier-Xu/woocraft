@@ -301,7 +301,7 @@ impl Render for CodeActionMenu {
       .min(window.bounds().size.width - pos.x);
 
     deferred(
-      editor_popover("code-action-menu", cx)
+      editor_popover("code-action-menu", window.rem_size(), cx)
         .absolute()
         .left(pos.x)
         .top(pos.y)

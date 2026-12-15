@@ -1210,7 +1210,7 @@ impl PopupMenu {
                     v_flex()
                       .id("submenu")
                       .occlude()
-                      .popover_style(cx.theme())
+                      .menu_style(cx.theme(), window.rem_size())
                       .container_padding(self.size)
                       .child(menu.clone()),
                   )

@@ -8,7 +8,7 @@ pub(crate) use completion_menu::*;
 pub(crate) use diagnostic_popover::*;
 use gpui::{
   AnyElement, App, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
-  ParentElement as _, SharedString, Stateful, Styled as _, Window, div,
+  ParentElement as _, Pixels, SharedString, Stateful, Styled as _, Window, div,
 };
 pub(crate) use hover_popover::*;
 
@@ -47,12 +47,13 @@ pub(super) fn render_markdown(
     .into_any_element()
 }
 
-pub(super) fn editor_popover(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+pub(super) fn editor_popover(
+  id: impl Into<ElementId>, rem_size: Pixels, cx: &App,
+) -> Stateful<Div> {
   div()
     .id(id)
     .flex_none()
     .occlude()
-    .popover_style(cx.theme())
-    .shadow_md()
+    .menu_style(cx.theme(), rem_size)
     .p_1()
 }

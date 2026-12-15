@@ -290,7 +290,7 @@ impl Popover {
   }
 
   fn render_popover_content(
-    state: &Entity<PopoverState>, anchor: Anchor, size: Size, _: &mut Window, cx: &mut App,
+    state: &Entity<PopoverState>, anchor: Anchor, size: Size, window: &mut Window, cx: &mut App,
   ) -> Stateful<gpui::Div> {
     let state_for_size = state.clone();
     h_flex()
@@ -311,7 +311,7 @@ impl Popover {
       })
       .occlude()
       .tab_group()
-      .popover_style(cx.theme())
+      .popover_style(cx.theme(), window.rem_size())
       .container_padding(size)
       .map(|this| match anchor {
         Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => this.top(size.container_py()),

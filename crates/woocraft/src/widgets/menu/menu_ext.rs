@@ -213,7 +213,7 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
                   if !menu.focus_handle(cx).contains_focused(window, cx) {
                     menu.focus_handle(cx).focus(window, cx);
                   }
-                  this.child(menu_card(cx, menu))
+                  this.child(menu_card(cx, menu, window.rem_size()))
                 }),
             )
             .with_priority(1)
@@ -365,11 +365,10 @@ fn anchor_of_placement(anchor: Anchor) -> Anchor {
   }
 }
 
-fn menu_card(cx: &App, menu: Entity<PopupMenu>) -> AnyElement {
+fn menu_card(cx: &App, menu: Entity<PopupMenu>, rem_size: Pixels) -> AnyElement {
   let theme: &Theme = cx.theme();
   v_flex()
-    .popover_style(theme)
-    .shadow_md()
+    .menu_style(theme, rem_size)
     .container_padding(crate::Size::Medium)
     .child(menu)
     .into_any_element()

@@ -62,8 +62,8 @@ use super::{
 };
 use crate::{
   ActiveTheme as _, Button, ButtonVariants as _, Icon, IconLabel, IconName, PopupMenu,
-  PopupMenuItem, Sizable, Size, Slider, SliderEvent, SliderState, StyleSized, Theme, Tooltip,
-  h_flex, t, v_flex,
+  PopupMenuItem, ShadowLevel, Sizable, Size, Slider, SliderEvent, SliderState, StyleSized, Theme,
+  Tooltip, h_flex, t, v_flex,
 };
 
 /// Playback speeds the default settings menu offers, ascending.
@@ -818,7 +818,10 @@ impl Render for PlayerTransport {
       // apart from a bright frame behind it, the shadow lifts it off the
       // picture. A docked bar needs neither.
       .when(self.floating, |this| {
-        this.border_1().border_color(theme.border).shadow_md()
+        this
+          .border_1()
+          .border_color(theme.border)
+          .shadow(vec![theme.box_shadow(ShadowLevel::Md, window.rem_size())])
       })
       .children(rows)
   }

@@ -35,15 +35,15 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnyElement, App, BoxShadow, Corners, Decorations, DismissEvent, ElementId, EventEmitter,
-  FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-  Pixels, Rems, Render, RenderOnce, SharedString, StyleRefinement, Styled, Subscription, Window,
-  anchored, deferred, div, point, prelude::FluentBuilder as _, px, rems,
+  AnyElement, App, Corners, Decorations, DismissEvent, ElementId, EventEmitter, FocusHandle,
+  Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, Rems,
+  Render, RenderOnce, SharedString, StyleRefinement, Styled, Subscription, Window, anchored,
+  deferred, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::{
   ActiveTheme, Button, ButtonVariants, CardStyle, ColorExt, Easing, Icon, IconLabel, IconName,
-  Presence, Sizable, Size, StyleSized, Transition,
+  Presence, ShadowLevel, Sizable, Size, StyleSized, Transition,
   actions::{Cancel, DIALOG_CONTEXT},
   duration, h_flex, v_flex,
   widgets::window_border::WINDOW_SHADOW_SIZE,
@@ -70,21 +70,6 @@ type DialogContentBuilder = Rc<
 >;
 
 type DialogCloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
-
-/// Elevated shadow cast by the dialog panel. Hoisted to a constant so the
-/// per-render styling work is a single-element `Vec` of a fixed value.
-const DIALOG_PANEL_SHADOW: BoxShadow = BoxShadow {
-  color: Hsla {
-    h: 0.,
-    s: 0.,
-    l: 0.,
-    a: 0.25,
-  },
-  blur_radius: px(24.),
-  spread_radius: px(0.),
-  offset: point(px(0.), px(4.)),
-  inset: false,
-};
 
 // ─── DialogState ────────────────────────────────────────────────────────────
 
@@ -483,8 +468,8 @@ impl RenderOnce for Dialog {
       // Panel size — apply only when set
       .when_some(width, |this: gpui::Stateful<gpui::Div>, w| this.w(w))
       .when_some(height, |this: gpui::Stateful<gpui::Div>, h| this.h(h))
-      // Elevated shadow
-      .shadow(vec![DIALOG_PANEL_SHADOW])
+      // Elevated shadow (dialog = `Lg` elevation).
+      .shadow(vec![cx.theme().box_shadow(ShadowLevel::Lg, window.rem_size())])
       // Enter animation: fade in and rise slightly.
       .opacity(enter)
       .relative()

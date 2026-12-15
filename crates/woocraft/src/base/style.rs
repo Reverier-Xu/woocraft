@@ -689,7 +689,7 @@ impl<T: Styled> StyleSized<T> for T {
   }
 }
 
-use crate::base::theme::Theme;
+use crate::base::theme::{ShadowLevel, Theme};
 
 pub trait CardStyle: Styled + Sized {
   /// Bordered card surface. Reserved for components/popovers that must read as
@@ -715,19 +715,35 @@ pub trait CardStyle: Styled + Sized {
       .rounded(theme.radius_container)
   }
 
-  /// Floating popover surface: borderless + shadow.
+  /// Floating surface elevated by a named [`ShadowLevel`].
+  ///
+  /// The shadow is resolved against the theme's elevation ramp and the active
+  /// mode's ink, converted to device pixels with `rem_size`, so the lift reads
+  /// the same in light and dark and scales with the root font size.
   #[inline]
-  fn popover_style(self, theme: &Theme) -> Self {
+  fn elevated_style(self, theme: &Theme, level: ShadowLevel, rem_size: Pixels) -> Self {
     self
       .container_style(theme)
-      .shadow_sm()
+      .shadow(vec![theme.box_shadow(level, rem_size)])
       .border_1()
       .border_color(theme.border)
   }
 
+  /// Floating popover surface: a raised panel at the `Sm` elevation.
   #[inline]
-  fn tooltip_style(self, theme: &Theme) -> Self {
-    self.popover_style(theme).rounded(theme.radius)
+  fn popover_style(self, theme: &Theme, rem_size: Pixels) -> Self {
+    self.elevated_style(theme, ShadowLevel::Sm, rem_size)
+  }
+
+  /// Floating menu/dropdown surface: a raised panel at the `Md` elevation.
+  #[inline]
+  fn menu_style(self, theme: &Theme, rem_size: Pixels) -> Self {
+    self.elevated_style(theme, ShadowLevel::Md, rem_size)
+  }
+
+  #[inline]
+  fn tooltip_style(self, theme: &Theme, rem_size: Pixels) -> Self {
+    self.popover_style(theme, rem_size).rounded(theme.radius)
   }
 }
 

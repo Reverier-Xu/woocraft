@@ -11,7 +11,7 @@ use woocraft_colors::Contrast;
 
 use crate::{
   ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, Scrollbar,
-  Selectable, Size, StyleSized, StyledExt, TreeEntry, TreeItem, TreeModel,
+  Selectable, ShadowLevel, Size, StyleSized, StyledExt, TreeEntry, TreeItem, TreeModel,
   actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
   h_flex,
 };
@@ -85,14 +85,14 @@ pub(crate) struct DragTreeItem {
 }
 
 impl Render for DragTreeItem {
-  fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     div()
       .px_4()
       .py_1()
       .bg(cx.theme().card)
       .text_color(cx.theme().foreground)
       .opacity(0.9)
-      .shadow_md()
+      .shadow(vec![cx.theme().box_shadow(ShadowLevel::Md, window.rem_size())])
       .rounded_md()
       .max_w(rems(19.))
       .overflow_hidden()

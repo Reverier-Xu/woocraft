@@ -3,7 +3,7 @@ use gpui::{
   SharedString, Styled as _, TextAlign, Window, div, prelude::FluentBuilder, px, rems,
 };
 
-use crate::{ActiveTheme as _, TableThemeExt};
+use crate::{ActiveTheme as _, ShadowLevel, TableThemeExt};
 
 /// Represents a column in a table, used for initializing table columns.
 #[derive(Debug, Clone)]
@@ -285,7 +285,7 @@ pub enum ColumnSort {
 }
 
 impl Render for DragColumn {
-  fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     div()
       .px_4()
       .py_1()
@@ -294,7 +294,7 @@ impl Render for DragColumn {
       .opacity(0.9)
       .border_1()
       .border_color(cx.theme().border)
-      .shadow_md()
+      .shadow(vec![cx.theme().box_shadow(ShadowLevel::Md, window.rem_size())])
       .w(self.width)
       .min_w(rems(6.))
       .max_w(rems(28.))
