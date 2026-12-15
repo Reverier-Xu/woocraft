@@ -696,7 +696,7 @@ impl ControlsWindow {
               .trigger(
                 Button::new("popover-trigger")
                   .label("Open Popover")
-                  .default(),
+                  .with_default(),
               )
               .content({
                 let popover_slider_state = self.popover_slider_state.clone();
@@ -717,7 +717,7 @@ impl ControlsWindow {
                         .items_center()
                         .gap_2()
                         .w(px(240.))
-                        .child(Slider::new("popover-slider", &popover_slider_state))
+                        .child(Slider::new(&popover_slider_state))
                         .child(
                           div()
                             .flex_shrink_0()
@@ -738,7 +738,7 @@ impl ControlsWindow {
             let state = self.popover_slider_state.clone();
             Button::new("menu-slider-trigger")
               .label("Open Menu")
-              .default()
+              .with_default()
               .menu(move |menu, _, _| {
                 let state = state.clone();
                 menu.item(PopupMenuItem::element({
@@ -748,7 +748,7 @@ impl ControlsWindow {
                       .items_center()
                       .gap_2()
                       .w(px(240.))
-                      .child(Slider::new("menu-slider", &state))
+                      .child(Slider::new(&state))
                       .child(
                         div()
                           .flex_shrink_0()
@@ -1009,7 +1009,7 @@ impl ControlsWindow {
           h_flex()
             .items_center()
             .gap_3()
-            .child(Slider::new("demo-slider", &self.slider_state))
+            .child(Slider::new(&self.slider_state))
             .child(Label::new(format!("slider = {:.1}", slider_value))),
         )
         .child(
@@ -1256,7 +1256,7 @@ impl ControlsWindow {
             .child(
               WidgetGroup::new("demo-widget-group")
                 .multiple(true)
-                .default()
+                .with_default()
                 .child(Button::new("bg-0").label("One").selected(self.button_group_selected.contains(&0)))
                 .child(Button::new("bg-1").label("Two").selected(self.button_group_selected.contains(&1)))
                 .child(Button::new("bg-2").label("Three").selected(self.button_group_selected.contains(&2)))
@@ -1652,7 +1652,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
       #[cfg(debug_assertions)]
       setup_inspector_renderer(cx);

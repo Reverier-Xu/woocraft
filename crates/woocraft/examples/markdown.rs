@@ -232,7 +232,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(900.), px(760.)), cx);

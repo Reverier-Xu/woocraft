@@ -290,7 +290,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      woocraft::init(cx);
+      woocraft::init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
       cx.set_menus(vec![
         Menu {

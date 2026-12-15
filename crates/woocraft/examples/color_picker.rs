@@ -73,11 +73,7 @@ impl Render for ColorPickerWindow {
                     .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
                 ),
             )
-            .child(
-              ColorPicker::new("example-color-picker", &self.color_state)
-                .medium()
-                .w(px(320.0)),
-            )
+            .child(ColorPicker::new(&self.color_state).medium().w(px(320.0)))
             .child(div().text_sm().child(format!("HEX: {}", value.rgba_hex)))
             .child(div().text_sm().child(format!(
               "RGBA: r={:.3}, g={:.3}, b={:.3}, a={:.3}",
@@ -100,7 +96,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      woocraft::init(cx);
+      woocraft::init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(680.)), cx);

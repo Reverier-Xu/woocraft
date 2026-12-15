@@ -71,8 +71,8 @@ impl Render for ButtonWindow {
               .child(
                 h_flex()
                   .gap_3()
-                  .child(Button::new("btn-default").label("Default").default())
-                  .child(Button::new("btn-down").label("Down").default())
+                  .child(Button::new("btn-default").label("Default").with_default())
+                  .child(Button::new("btn-down").label("Down").with_default())
                   .child(Button::new("btn-link").label("Link").link())
                   .child(Button::new("btn-flat").label("Flat").flat())
                   .child(
@@ -110,13 +110,13 @@ impl Render for ButtonWindow {
                   .child(
                     Button::new("btn-outline")
                       .label("Outline")
-                      .default()
+                      .with_default()
                       .outline(true),
                   )
                   .child(
                     Button::new("btn-selected")
                       .label("Selected")
-                      .default()
+                      .with_default()
                       .selected(true),
                   )
                   .child(
@@ -128,7 +128,7 @@ impl Render for ButtonWindow {
                   .child(
                     Button::new("btn-loading-custom")
                       .label("Loading Custom")
-                      .default()
+                      .with_default()
                       .loading(true)
                       .icon(Icon::new(IconName::Search)),
                   ),
@@ -154,7 +154,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(900.), px(620.)), cx);

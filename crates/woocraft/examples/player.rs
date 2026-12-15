@@ -1244,7 +1244,7 @@ impl PlayerApp {
                 }),
               )),
           )
-          .child(Slider::new("panel-volume", &self.volume).with_size(size)),
+          .child(Slider::new(&self.volume).with_size(size)),
       )
       .child(slider_setting(
         "balance-slider",
@@ -2257,7 +2257,7 @@ fn slider_setting(
     .child(
       div()
         .w(size.em(SLIDER_WIDTH_EM))
-        .child(Slider::new(id, state).with_size(size)),
+        .child(Slider::new(state).id(id).with_size(size)),
     )
 }
 
@@ -2561,7 +2561,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(move |cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
       Theme::set_mode(ThemeMode::Dark, cx);
       // The control panel is always taller than the window, so keep its

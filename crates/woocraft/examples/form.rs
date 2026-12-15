@@ -177,34 +177,39 @@ impl Render for FormWindow {
                                   cx.notify();
                                 })),
                             )
-                            .child(Button::new("form-reset").default().label("Reset").on_click(
-                              cx.listener(|this, _, window, cx| {
-                                let name_state = this.name_state.clone();
-                                let email_state = this.email_state.clone();
-                                let company_state = this.company_state.clone();
-                                let budget_state = this.budget_state.clone();
-                                let api_host_state = this.api_host_state.clone();
-                                let timeout_state = this.timeout_state.clone();
+                            .child(
+                              Button::new("form-reset")
+                                .with_default()
+                                .label("Reset")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                  let name_state = this.name_state.clone();
+                                  let email_state = this.email_state.clone();
+                                  let company_state = this.company_state.clone();
+                                  let budget_state = this.budget_state.clone();
+                                  let api_host_state = this.api_host_state.clone();
+                                  let timeout_state = this.timeout_state.clone();
 
-                                name_state.update(cx, |state, cx| state.set_value("", window, cx));
-                                email_state.update(cx, |state, cx| state.set_value("", window, cx));
-                                company_state
-                                  .update(cx, |state, cx| state.set_value("", window, cx));
-                                budget_state
-                                  .update(cx, |state, cx| state.set_value("0", window, cx));
-                                api_host_state.update(cx, |state, cx| {
-                                  state.set_value("https://api.acme.dev", window, cx)
-                                });
-                                timeout_state
-                                  .update(cx, |state, cx| state.set_value("30", window, cx));
+                                  name_state
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                  email_state
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                  company_state
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                  budget_state
+                                    .update(cx, |state, cx| state.set_value("0", window, cx));
+                                  api_host_state.update(cx, |state, cx| {
+                                    state.set_value("https://api.acme.dev", window, cx)
+                                  });
+                                  timeout_state
+                                    .update(cx, |state, cx| state.set_value("30", window, cx));
 
-                                this.receive_updates = true;
-                                this.accept_terms = false;
-                                this.production_mode = false;
-                                this.last_submit = "Form reset".to_string();
-                                cx.notify();
-                              }),
-                            ))
+                                  this.receive_updates = true;
+                                  this.accept_terms = false;
+                                  this.production_mode = false;
+                                  this.last_submit = "Form reset".to_string();
+                                  cx.notify();
+                                })),
+                            )
                             .child(
                               Label::new("Submit Count").secondary(self.submit_count.to_string()),
                             ),
@@ -272,7 +277,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      woocraft::init(cx);
+      woocraft::init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1080.), px(760.)), cx);

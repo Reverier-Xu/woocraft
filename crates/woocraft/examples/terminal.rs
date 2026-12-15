@@ -88,7 +88,7 @@ impl TerminalDemo {
       )
       .expect("failed to spawn terminal session");
       let terminal = cx.new(|cx| {
-        let mut view = TerminalView::with_view_options(
+        let mut view = TerminalView::new_with_options(
           session,
           TerminalViewOptions::default().with_cursor_blink_interval(Duration::from_millis(530)),
           window,
@@ -250,7 +250,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(Assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
       // Ctrl+Q quits the demo. The terminal view only consumes keystrokes
       // while the shell is alive, so this fires once the shell has exited.

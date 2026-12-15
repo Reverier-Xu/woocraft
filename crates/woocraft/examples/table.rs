@@ -365,12 +365,12 @@ struct TableWindow {
 }
 
 impl TableWindow {
-  fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
+  fn view(_window: &mut Window, cx: &mut App) -> Entity<Self> {
     let query_state =
       cx.new(|cx| InputState::text_field(cx).placeholder("Filter by name/team/title"));
 
     let table_state = cx.new(|cx| {
-      TableState::new(TableDemoDelegate::new(), window, cx)
+      TableState::new(TableDemoDelegate::new(), cx)
         .cell_selectable(false)
         .row_selectable(true)
         .col_selectable(true)
@@ -531,7 +531,7 @@ impl Render for TableWindow {
             )
             .child(
               Button::new("table-clear-filter")
-                .default()
+                .with_default()
                 .label("Clear")
                 .on_click(cx.listener(|this, _, window, cx| {
                   this
@@ -599,7 +599,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
       let bounds = Bounds::centered(None, GpuiSize::new(px(1200.), px(860.)), cx);

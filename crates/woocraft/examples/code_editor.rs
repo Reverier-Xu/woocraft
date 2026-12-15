@@ -869,7 +869,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
       #[cfg(debug_assertions)]
       setup_inspector_renderer(cx);

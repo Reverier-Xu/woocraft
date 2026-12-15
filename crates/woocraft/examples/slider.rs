@@ -171,7 +171,7 @@ impl Render for SliderDemo {
             ))
             .child(
               div().w_full().child(
-                Slider::new("demo-volume", &self.volume)
+                Slider::new(&self.volume)
                   .with_size(size)
                   .preview(|preview, _, cx| value_preview(preview, cx))
                   .preview_trigger(SliderPreviewTrigger::Thumb),
@@ -184,7 +184,7 @@ impl Render for SliderDemo {
             .child(
               div()
                 .w_full()
-                .child(Slider::new("demo-bass", &self.eq_bass).with_size(size)),
+                .child(Slider::new(&self.eq_bass).with_size(size)),
             )
             .child(Label::new(format!(
               "Mid — major every 2  ({:+.0} dB)",
@@ -193,7 +193,7 @@ impl Render for SliderDemo {
             .child(
               div()
                 .w_full()
-                .child(Slider::new("demo-mid", &self.eq_mid).with_size(size)),
+                .child(Slider::new(&self.eq_mid).with_size(size)),
             )
             .child(Label::new(format!(
               "Treble — origin middle  ({:+.0} dB)",
@@ -202,14 +202,14 @@ impl Render for SliderDemo {
             .child(
               div()
                 .w_full()
-                .child(Slider::new("demo-treble", &self.eq_treble).with_size(size)),
+                .child(Slider::new(&self.eq_treble).with_size(size)),
             )
             .child(Label::new(
               "Scrub — immediate off: hover the rail for a frame preview, drag previews what it will commit",
             ))
             .child(
               div().w_full().child(
-                Slider::new("demo-scrub", &self.scrub)
+                Slider::new(&self.scrub)
                   .with_size(size)
                   .preview(|preview, _, cx| frame_preview(preview, cx)),
               ),
@@ -224,7 +224,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
       Theme::set_mode(ThemeMode::Dark, cx);
 

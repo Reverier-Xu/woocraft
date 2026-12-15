@@ -81,7 +81,7 @@ fn main() {
   gpui_platform::application()
     .with_assets(assets)
     .run(|cx: &mut App| {
-      init(cx);
+      init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
       register_icon("external-star", "external/star.svg");
