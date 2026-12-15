@@ -1,0 +1,260 @@
+//! Column groups, width estimation, resizing, sorting and moving.
+use super::*;
+
+impl<D> TableState<D>
+where
+  D: TableDelegate,
+{
+  pub(super) fn prepare_col_groups(&mut self, cx: &mut Context<Self>) {
+    self.pending_auto_detect_col_width = self.options.auto_detect_col_width;
+    self.col_groups = (0..self.delegate.columns_count(cx))
+      .map(|col_ix| {
+        let column = self.delegate().column(col_ix, cx);
+        let width = if self.options.auto_detect_col_width {
+          self
+            .manual_col_widths
+            .get(&column.key)
+            .copied()
+            .unwrap_or(column.width)
+        } else {
+          column.width
+        };
+        ColGroup {
+          width,
+          preview_width: None,
+          bounds: Bounds::default(),
+          group_name: SharedString::from(format!("resizable-handle:{}", col_ix)),
+          column,
+        }
+      })
+      .collect();
+    cx.notify();
+  }
+
+  fn table_text_style(&self, window: &Window) -> TextStyle {
+    let mut text_style = window.text_style();
+    text_style.font_size = self.options.size.text_size().into();
+    text_style
+  }
+
+  fn shape_line_for_display(&self, text: &str, window: &Window) -> gpui::ShapedLine {
+    let text_style = self.table_text_style(window);
+    let font_size = text_style.font_size.to_pixels(window.rem_size());
+    let runs = [text_style.to_run(text.len())];
+
+    window
+      .text_system()
+      .shape_line(text.to_string().into(), font_size, &runs, None)
+  }
+
+  fn estimate_column_width(
+    &self, col_ix: usize, column: &Column, window: &Window, cx: &App,
+  ) -> Pixels {
+    let sample_rows = self.delegate.rows_count(cx).min(AUTO_WIDTH_SAMPLE_ROWS);
+    let mut max_text_width = self
+      .shape_line_for_display(column.name.as_ref(), window)
+      .width;
+
+    for row_ix in 0..sample_rows {
+      let cell_text = self.delegate.cell_text(row_ix, col_ix, cx);
+      max_text_width = max_text_width.max(self.shape_line_for_display(&cell_text, window).width);
+    }
+
+    let padding = column
+      .paddings
+      .as_ref()
+      .map(|edges| edges.left + edges.right)
+      .unwrap_or_else(|| {
+        let default_padding = self.options.size.container_padding();
+        rems(default_padding.left.0 + default_padding.right.0).to_pixels(window.rem_size())
+      });
+
+    let size = self.options.size;
+    let sort_icon_width = if self.sortable && column.sort.is_some() {
+      // Icon-only button: its full edge plus the header's inner gap.
+      rems(size.component_height().0 + size.component_gap().0).to_pixels(window.rem_size())
+    } else {
+      px(0.)
+    };
+    let estimated =
+      max_text_width + padding + sort_icon_width + rems(2.).to_pixels(window.rem_size());
+
+    estimated.clamp(column.min_width, column.max_width)
+  }
+
+  pub(super) fn apply_auto_detect_col_widths(&mut self, window: &Window, cx: &App) {
+    if !self.options.auto_detect_col_width || !self.pending_auto_detect_col_width {
+      return;
+    }
+
+    for col_ix in 0..self.col_groups.len() {
+      let column = self.col_groups[col_ix].column.clone();
+      if let Some(width) = self.manual_col_widths.get(&column.key).copied() {
+        self.col_groups[col_ix].width = width;
+        self.col_groups[col_ix].preview_width = None;
+        continue;
+      }
+      if let Some(width) = column.auto_width {
+        self.col_groups[col_ix].width = width;
+        self.col_groups[col_ix].preview_width = None;
+        continue;
+      }
+      self.col_groups[col_ix].width = self.estimate_column_width(col_ix, &column, window, cx);
+      self.col_groups[col_ix].preview_width = None;
+    }
+
+    self.pending_auto_detect_col_width = false;
+  }
+
+  pub(super) fn fixed_left_cols_count(&self) -> usize {
+    if !self.col_fixed {
+      return 0;
+    }
+
+    self
+      .col_groups
+      .iter()
+      .filter(|col| col.column.fixed == Some(ColumnFixed::Left))
+      .count()
+  }
+
+  pub(super) fn page_item_count(&self, window: &Window) -> usize {
+    let row_height = self
+      .options
+      .size
+      .table_row_height()
+      .to_pixels(window.rem_size());
+    let height = self.bounds.size.height;
+    let count = (height / row_height).floor() as usize;
+    count.saturating_sub(1).max(1)
+  }
+
+  /// Resizes column `ix` to `size`, clamped to the column's min/max width.
+  pub(super) fn resize_cols(
+    &mut self, ix: usize, size: Pixels, _: &mut Window, cx: &mut Context<Self>,
+  ) {
+    if !self.col_resizable {
+      return;
+    }
+
+    let Some(col_group) = self.col_groups.get_mut(ix) else {
+      return;
+    };
+
+    if !col_group.is_resizable() {
+      return;
+    }
+
+    let new_width = size.clamp(col_group.column.min_width, col_group.column.max_width);
+
+    if col_group.current_width() != new_width {
+      col_group.preview_width = Some(new_width);
+      cx.notify();
+    }
+  }
+
+  pub(super) fn commit_resized_columns(&mut self, cx: &mut Context<Self>) {
+    let mut changed = false;
+    for col_group in &mut self.col_groups {
+      if col_group.commit_preview_width() {
+        if self.options.auto_detect_col_width {
+          self
+            .manual_col_widths
+            .insert(col_group.column.key.clone(), col_group.width);
+        }
+        changed = true;
+      }
+    }
+
+    if !changed {
+      return;
+    }
+
+    let new_widths = self
+      .col_groups
+      .iter()
+      .map(ColGroup::current_width)
+      .collect();
+    cx.emit(TableEvent::ColumnWidthsChanged(new_widths));
+    cx.notify();
+  }
+
+  pub(super) fn perform_sort(
+    &mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>,
+  ) {
+    if !self.sortable {
+      return;
+    }
+
+    let sort = self.col_groups.get(col_ix).and_then(|g| g.column.sort);
+    if sort.is_none() {
+      return;
+    }
+
+    let sort = sort.unwrap();
+    let sort = match sort {
+      ColumnSort::Ascending => ColumnSort::Default,
+      ColumnSort::Descending => ColumnSort::Ascending,
+      ColumnSort::Default => ColumnSort::Descending,
+    };
+
+    for (ix, col_group) in self.col_groups.iter_mut().enumerate() {
+      if ix == col_ix {
+        col_group.column.sort = Some(sort);
+      } else if col_group.column.sort.is_some() {
+        col_group.column.sort = Some(ColumnSort::Default);
+      }
+    }
+
+    self.delegate_mut().perform_sort(col_ix, sort, window, cx);
+
+    cx.notify();
+  }
+
+  pub(super) fn move_column(
+    &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<Self>,
+  ) {
+    if col_ix == to_ix {
+      return;
+    }
+
+    self.delegate.move_column(col_ix, to_ix, window, cx);
+    let col_group = self.col_groups.remove(col_ix);
+    self.col_groups.insert(to_ix, col_group);
+
+    cx.emit(TableEvent::MoveColumn(col_ix, to_ix));
+    cx.notify();
+  }
+
+  /// Returns the shared sizes of the scrolled (non-fixed) columns for the
+  /// horizontal virtual list.
+  ///
+  /// The `Rc` is cached on the state and rebuilt only when some scrolled
+  /// column's bounds size changed since the previous frame.
+  pub(super) fn scrolled_col_sizes(
+    &mut self, left_columns_count: usize,
+  ) -> Rc<Vec<gpui::Size<Pixels>>> {
+    let cached = self.col_sizes.as_ref().filter(|cached| {
+      cached.len() == self.col_groups.len().saturating_sub(left_columns_count)
+        && cached
+          .iter()
+          .enumerate()
+          .all(|(ix, size)| self.col_groups[left_columns_count + ix].bounds.size == *size)
+    });
+
+    if let Some(cached) = cached {
+      return cached.clone();
+    }
+
+    let sizes: Rc<Vec<gpui::Size<Pixels>>> = Rc::new(
+      self
+        .col_groups
+        .iter()
+        .skip(left_columns_count)
+        .map(|col| col.bounds.size)
+        .collect(),
+    );
+    self.col_sizes = Some(sizes.clone());
+    sizes
+  }
+}
