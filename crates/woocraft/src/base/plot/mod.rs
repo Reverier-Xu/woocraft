@@ -9,7 +9,7 @@ use std::{fmt::Debug, ops::Add};
 pub use axis::{AXIS_GAP, AxisText, PlotAxis};
 use gpui::{App, Bounds, Pixels, Point, Window, point};
 pub use grid::Grid;
-pub use label::PlotLabel;
+pub use label::{PlotLabel, PlotText};
 
 pub trait Plot {
   fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App);

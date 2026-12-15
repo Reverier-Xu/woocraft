@@ -1,7 +1,7 @@
 use gpui::{App, Bounds, Hsla, PaintQuad, Pixels, Point, Window, fill, point, px};
 
 use crate::base::plot::{
-  label::{PlotLabel, TEXT_GAP, TEXT_HEIGHT, Text},
+  label::{PlotLabel, PlotText, TEXT_GAP, TEXT_HEIGHT},
   origin_point,
 };
 
@@ -13,7 +13,7 @@ pub struct Bar<T> {
   y0: Box<dyn Fn(&T) -> f32>,
   y1: Box<dyn Fn(&T) -> Option<f32>>,
   fill: Box<dyn Fn(&T) -> Hsla>,
-  label: Option<Box<dyn Fn(&T, Point<Pixels>) -> Vec<Text>>>,
+  label: Option<Box<dyn Fn(&T, Point<Pixels>) -> Vec<PlotText>>>,
 }
 
 impl<T> Default for Bar<T> {
@@ -85,7 +85,7 @@ impl<T> Bar<T> {
   /// Set the label of the Bar.
   pub fn label<F>(mut self, label: F) -> Self
   where
-    F: Fn(&T, Point<Pixels>) -> Vec<Text> + 'static, {
+    F: Fn(&T, Point<Pixels>) -> Vec<PlotText> + 'static, {
     self.label = Some(Box::new(label));
     self
   }

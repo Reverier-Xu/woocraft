@@ -123,10 +123,24 @@ fn build_snapshot(overrides: FontOverrides) -> FontSnapshot {
 /// rendered. Both the primary family and the fallback list are honored by
 /// [`default_font`], the flex layout helpers, and the terminal widget
 /// (whose own font family setting, when set, still takes precedence).
+///
+/// This writes the global snapshot but does not refresh any windows, so a
+/// mid-session change leaves already-rendered text stale until the next
+/// repaint. Prefer [`set_font_overrides_with_app`] when changing overrides
+/// after startup.
 pub fn set_font_overrides(overrides: FontOverrides) {
   *OVERRIDES
     .write()
     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(build_snapshot(overrides));
+}
+
+/// Replaces the font overrides and schedules every window to redraw.
+///
+/// Use this for mid-session changes; [`set_font_overrides`] is the startup
+/// convenience that skips the refresh.
+pub fn set_font_overrides_with_app(overrides: FontOverrides, cx: &mut gpui::App) {
+  set_font_overrides(overrides);
+  cx.refresh_windows();
 }
 
 /// Returns a snapshot of the current application font overrides.

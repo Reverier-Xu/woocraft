@@ -5,8 +5,6 @@ use gpui::{
 
 use crate::{Button, ButtonVariants, Sizable, h_flex, t};
 
-pub fn init(_: &mut App) {}
-
 /// The application menu bar, for Windows and Linux.
 pub struct AppMenuBar {
   menus: Vec<OwnedMenu>,

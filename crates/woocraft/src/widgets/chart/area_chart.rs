@@ -6,7 +6,7 @@ use gpui::{
 use num_traits::{Num, ToPrimitive};
 
 use super::axes::{XTickAlign, paint_axes};
-use crate::{
+use crate::plot::{
   AXIS_GAP, Plot, StrokeStyle,
   scale::{Scale, ScaleLinear, ScalePoint, Sealed},
   shape::Area,

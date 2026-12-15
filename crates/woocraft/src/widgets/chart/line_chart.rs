@@ -7,9 +7,12 @@ use num_traits::{Num, ToPrimitive};
 
 use super::axes::{XTickAlign, paint_axes};
 use crate::{
-  AXIS_GAP, ActiveTheme, Plot, StrokeStyle,
-  scale::{Scale, ScaleLinear, ScalePoint, Sealed},
-  shape::Line,
+  ActiveTheme,
+  plot::{
+    AXIS_GAP, Plot, StrokeStyle,
+    scale::{Scale, ScaleLinear, ScalePoint, Sealed},
+    shape::Line,
+  },
 };
 
 type XAccessor<T, X> = Rc<dyn Fn(&T) -> X>;

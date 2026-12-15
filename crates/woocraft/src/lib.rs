@@ -1,18 +1,24 @@
-// Re-export git dependencies so downstream crates resolve the exact same
-// revisions as `woocraft` itself. Git dependencies are unified by Cargo across
-// a dependency graph only when they point to the same source; importing these
-// crates directly in a consumer can silently pick a different rev (or a
-// semver-incompatible copy), so prefer the re-exports below.
+// Re-export the public dependency crates so downstream consumers resolve the
+// exact same versions `woocraft` is built against, and can name the types that
+// appear in public signatures (`ropey::Rope`, `lsp_types::Position`,
+// `tree_sitter::Language`) without adding — and accidentally pinning a
+// different copy of — those dependencies themselves. GPUI comes from the
+// crates.io `gpui-fast` fork (see the workspace `Cargo.toml`); prefer the
+// re-exports below over importing the underlying crates directly.
 pub use gpui;
 pub use gpui_macros;
 pub use gpui_platform;
 pub use gpui_sum_tree;
+pub use lsp_types;
+pub use ropey;
+pub use tree_sitter;
 
 pub mod actions;
 #[macro_use]
 pub mod base;
+pub mod contexts;
 pub mod i18n;
-mod widgets;
+pub mod widgets;
 
 rust_i18n::i18n!("locales", fallback = "en-us");
 
@@ -56,13 +62,13 @@ pub const SYMBOLS_FONT_FAMILY: &str = "Symbols Nerd Font Mono";
 /// [`terminal_font_fallbacks`].
 pub const TERMINAL_FONT_FAMILY: &str = "Iosevka Term";
 
-pub fn init(cx: &mut gpui::App) {
+pub fn init(cx: &mut gpui::App) -> gpui::Result<()> {
   #[cfg(feature = "resources")]
-  assets::register_fonts(cx.text_system())
-    .expect("failed to register embedded fonts from src/assets/fonts");
+  assets::register_fonts(cx.text_system())?;
 
   i18n::init();
   actions::init(cx);
   base::init(cx);
   widgets::init(cx);
+  Ok(())
 }

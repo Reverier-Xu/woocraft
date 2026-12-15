@@ -11,7 +11,7 @@ pub const TEXT_SIZE: Rems = rems(0.625);
 pub const TEXT_GAP: Rems = rems(0.125);
 pub const TEXT_HEIGHT: Rems = rems(0.75);
 
-pub struct Text {
+pub struct PlotText {
   pub text: SharedString,
   pub origin: Point<Pixels>,
   pub color: Hsla,
@@ -20,7 +20,7 @@ pub struct Text {
   pub align: TextAlign,
 }
 
-impl Text {
+impl PlotText {
   pub fn new<T>(text: impl Into<SharedString>, origin: Point<T>, color: Hsla) -> Self
   where
     T: Default + Clone + Copy + Debug + PartialEq + Into<Pixels>, {
@@ -36,19 +36,19 @@ impl Text {
     }
   }
 
-  /// Set the font size of the Text.
+  /// Set the font size of the PlotText.
   pub fn font_size(mut self, font_size: impl Into<Rems>) -> Self {
     self.font_size = font_size.into();
     self
   }
 
-  /// Set the font weight of the Text.
+  /// Set the font weight of the PlotText.
   pub fn font_weight(mut self, font_weight: FontWeight) -> Self {
     self.font_weight = font_weight;
     self
   }
 
-  /// Set the alignment of the Text.
+  /// Set the alignment of the PlotText.
   pub fn align(mut self, align: TextAlign) -> Self {
     self.align = align;
     self
@@ -57,7 +57,7 @@ impl Text {
 
 impl<I> From<I> for PlotLabel
 where
-  I: Iterator<Item = Text>,
+  I: Iterator<Item = PlotText>,
 {
   fn from(items: I) -> Self {
     Self::new(items.collect())
@@ -65,16 +65,16 @@ where
 }
 
 #[derive(Default)]
-pub struct PlotLabel(Vec<Text>);
+pub struct PlotLabel(Vec<PlotText>);
 
 impl PlotLabel {
-  pub fn new(items: Vec<Text>) -> Self {
+  pub fn new(items: Vec<PlotText>) -> Self {
     Self(items)
   }
 
   /// Paint the Label.
   pub fn paint(&self, bounds: &Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    for Text {
+    for PlotText {
       text,
       origin,
       color,

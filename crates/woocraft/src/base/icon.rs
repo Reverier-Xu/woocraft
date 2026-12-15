@@ -1,9 +1,10 @@
 //! Icon system with support for built-in icons and custom icon registration.
 //!
-//! Provides a comprehensive icon rendering system with 300+ pre-defined icons
-//! from the Feather icon set. Icons can be customized: change size, color (text
-//! color), rotation, and enable/disable colorization. Supports custom icon
-//! registration for user-defined SVG icons beyond the built-in set.
+//! Provides a comprehensive icon rendering system with over 3,000 pre-defined
+//! icons generated from the embedded SVG inventory (`src/assets/icons`). Icons
+//! can be customized: change size, color (text color), rotation, and
+//! enable/disable colorization. Supports custom icon registration for
+//! user-defined SVG icons beyond the built-in set.
 
 #[cfg(debug_assertions)]
 use std::collections::HashSet;
@@ -91,7 +92,8 @@ fn resolve_icon_path(name_or_path: &str) -> SharedString {
 ///
 /// Maps a custom name to an SVG asset path. Once registered, the icon can be
 /// used anywhere by its custom name (name takes precedence over path
-/// resolution).
+/// resolution). This writes the registry but does not refresh windows; prefer
+/// [`register_icon_with_app`] for mid-session changes.
 pub fn register_icon(name: impl Into<SharedString>, path: impl Into<SharedString>) {
   let name = name.into().to_string();
   let path = path.into();
@@ -102,10 +104,19 @@ pub fn register_icon(name: impl Into<SharedString>, path: impl Into<SharedString
   HAS_CUSTOM_ICONS.store(true, Ordering::Release);
 }
 
+/// [`register_icon`] plus a redraw of every window.
+pub fn register_icon_with_app(
+  name: impl Into<SharedString>, path: impl Into<SharedString>, cx: &mut App,
+) {
+  register_icon(name, path);
+  cx.refresh_windows();
+}
+
 /// Unregisters a custom icon from the global registry.
 ///
 /// Returns the previously registered path if found, or None if the icon
-/// was not registered.
+/// was not registered. This writes the registry but does not refresh windows;
+/// prefer [`unregister_icon_with_app`] for mid-session changes.
 pub fn unregister_icon(name: &str) -> Option<SharedString> {
   let mut registry = custom_icon_registry()
     .write()
@@ -115,13 +126,29 @@ pub fn unregister_icon(name: &str) -> Option<SharedString> {
   removed
 }
 
+/// [`unregister_icon`] plus a redraw of every window.
+pub fn unregister_icon_with_app(name: &str, cx: &mut App) -> Option<SharedString> {
+  let removed = unregister_icon(name);
+  cx.refresh_windows();
+  removed
+}
+
 /// Clears all custom icons from the registry.
+///
+/// This writes the registry but does not refresh windows; prefer
+/// [`clear_custom_icons_with_app`] for mid-session changes.
 pub fn clear_custom_icons() {
   let mut registry = custom_icon_registry()
     .write()
     .unwrap_or_else(|poisoned| poisoned.into_inner());
   registry.clear();
   HAS_CUSTOM_ICONS.store(false, Ordering::Release);
+}
+
+/// [`clear_custom_icons`] plus a redraw of every window.
+pub fn clear_custom_icons_with_app(cx: &mut App) {
+  clear_custom_icons();
+  cx.refresh_windows();
 }
 
 /// Looks up a custom icon path by name.
@@ -185,9 +212,9 @@ impl RenderOnce for IconName {
 /// SVG-based icon with customizable size, color, and rotation.
 ///
 /// Icon renders as an inline SVG, defaulting to 1em size and inheriting text
-/// color. Supports 300+ built-in icons from IconName enum, or use custom SVG
-/// paths. Can be rotated, resized, and colorized (or kept as original SVG
-/// colors).
+/// color. Supports 3,000+ built-in icons from the [`IconName`] enum, or use
+/// custom SVG paths. Can be rotated, resized, and colorized (or kept as
+/// original SVG colors).
 pub struct Icon {
   base: Svg,
   style: StyleRefinement,
@@ -201,8 +228,23 @@ pub struct Icon {
   colorized: bool,
 }
 
-impl Default for Icon {
-  fn default() -> Self {
+impl Clone for Icon {
+  fn clone(&self) -> Self {
+    let mut this = Self::new_empty().path(self.path.clone());
+    this.style = self.style.clone();
+    this.transformation = self.transformation;
+    this.size = self.size;
+    this.text_color = self.text_color;
+    this.colorized = self.colorized;
+    this
+  }
+}
+
+impl Icon {
+  /// The base every icon starts from: no path (invisible), the default 1em
+  /// chrome, and colorized enabled. Private so an empty-path icon can only be
+  /// built through [`Icon::empty`] or a real source.
+  fn new_empty() -> Self {
     Self {
       base: svg().flex_none().size_4(),
       style: StyleRefinement::default(),
@@ -213,32 +255,19 @@ impl Default for Icon {
       colorized: true,
     }
   }
-}
 
-impl Clone for Icon {
-  fn clone(&self) -> Self {
-    let mut this = Self::default().path(self.path.clone());
-    this.style = self.style.clone();
-    this.transformation = self.transformation;
-    this.size = self.size;
-    this.text_color = self.text_color;
-    this
-  }
-}
-
-impl Icon {
-  /// Creates a new icon from an IconName enum value or custom path.
+  /// Creates a new icon from an icon source.
   ///
-  /// Can accept:
-  /// - [`IconName`] enum variants (e.g., `IconName::Check`, `IconName::X`)
-  /// - `&str` paths (e.g., `"icons/custom.svg"`)
-  /// - [`SharedString`] paths
-  pub fn new(icon: impl Into<Icon>) -> Self {
-    icon.into()
+  /// Accepts any [`IconNamed`]: an [`IconName`] variant (e.g.
+  /// `IconName::Checkmark`, `IconName::Dismiss`) or a custom asset path as
+  /// `&str` / `String` / [`SharedString`]. An `Icon` itself is not accepted;
+  /// use the existing value directly instead of re-wrapping it.
+  pub fn new(icon: impl IconNamed) -> Self {
+    Self::build(icon)
   }
 
   fn build(name: impl IconNamed) -> Self {
-    Self::default().path(name.path())
+    Self::new_empty().path(name.path())
   }
 
   /// Sets the SVG asset path for this icon.
@@ -267,7 +296,13 @@ impl Icon {
     let text_size = window.text_style().font_size.to_pixels(window.rem_size());
     let has_base_size = style.size.width.is_some() || style.size.height.is_some();
 
-    if colorized {
+    // A non-colourised icon keeps the SVG's own colours, which gpui only
+    // supports through `img`: the `Svg` element paints a monochrome alpha
+    // mask tinted by `text_color`. `Img` has no `with_transformation`, so a
+    // non-colourised icon with a `transform`/`rotate` renders through the
+    // `Svg` path instead — it is tinted with `text_color` in that case, but
+    // the transform is honoured rather than silently dropped.
+    if colorized || transformation.is_some() {
       *base.style() = style;
 
       base
@@ -311,12 +346,13 @@ impl Icon {
 
   /// Returns an empty icon (no path, invisible).
   pub fn empty() -> Self {
-    Self::default()
+    Self::new_empty()
   }
 
   /// Rotates the icon by the specified angle in radians.
   ///
-  /// Example: `Icon::new(IconName::ChevronRight).rotate(90.0.to_radians())`
+  /// Example: `Icon::new(IconName::ChevronRight).rotate(gpui::radians(90.0_f32.
+  /// to_radians()))`
   pub fn rotate(self, radians: impl Into<Radians>) -> Self {
     self.transform(Transformation::rotate(radians))
   }
@@ -324,7 +360,11 @@ impl Icon {
   /// Controls whether the icon is colorized with the text color.
   ///
   /// When `true` (default), the icon inherits the text color from the context.
-  /// When `false`, the icon retains its original SVG colors.
+  /// When `false`, the icon retains its original SVG colors. A non-colorized
+  /// icon that also carries a [`Icon::transform`]/[`Icon::rotate`] renders
+  /// through the colorizing path (gpui's `Img` element cannot be transformed),
+  /// so the transform applies but the original colors are dropped in that
+  /// case.
   pub fn colorized(mut self, colorized: bool) -> Self {
     self.colorized = colorized;
     self
@@ -393,7 +433,7 @@ impl Render for Icon {
 
 #[cfg(test)]
 mod tests {
-  use super::{IconName, IconNamed};
+  use super::{Icon, IconName, IconNamed};
 
   /// The generated `IconName::path` values are compile-time asset paths built
   /// with `SharedString::new_static` (see `build.rs`), so constructing an icon
@@ -408,5 +448,33 @@ mod tests {
       );
       assert!(path.ends_with(".svg"), "{icon:?} -> {path}");
     }
+  }
+
+  /// `Clone` must keep every render-affecting field, in particular
+  /// `colorized(false)` which the derived-style copy used to drop.
+  #[test]
+  fn clone_preserves_colorized_and_transformation() {
+    let original = Icon::new(IconName::Checkmark)
+      .colorized(false)
+      .rotate(gpui::radians(90.0_f32.to_radians()));
+    let cloned = original.clone();
+
+    assert!(!cloned.colorized, "clone must preserve colorized(false)");
+    assert!(
+      cloned.transformation.is_some(),
+      "clone must preserve the rotation transform"
+    );
+    assert_eq!(cloned.path, original.path);
+    assert_eq!(cloned.size, original.size);
+    assert_eq!(cloned.text_color, original.text_color);
+  }
+
+  /// `Icon::empty` is the only empty-path constructor now that `Icon` no
+  /// longer implements `Default`.
+  #[test]
+  fn empty_icon_has_no_path_and_is_colorized() {
+    let empty = Icon::empty();
+    assert!(empty.path.is_empty());
+    assert!(empty.colorized);
   }
 }

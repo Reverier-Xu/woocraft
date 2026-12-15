@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{App, Bounds, IntoElement, Pixels, RenderOnce, Styled, Window, canvas};
 
-use crate::{
+use crate::plot::{
   Plot,
   shape::{Arc, ArcData, Pie},
 };

@@ -1,11 +1,7 @@
 use gpui::{Action, App, KeyBinding, actions};
 use serde::Deserialize;
 
-pub const POPOVER_CONTEXT: &str = "Popover";
-pub const DIALOG_CONTEXT: &str = "Dialog";
-/// Key context of the markdown reader, so its copy/select-all bindings only
-/// apply while a [`crate::Markdown`] has focus.
-pub const MARKDOWN_CONTEXT: &str = "Markdown";
+pub use crate::contexts::{DIALOG_CONTEXT, MARKDOWN_CONTEXT, POPOVER_CONTEXT};
 
 #[derive(Clone, Action, PartialEq, Eq, Deserialize)]
 #[action(namespace = woocraft, no_json)]

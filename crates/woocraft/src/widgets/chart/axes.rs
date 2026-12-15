@@ -7,7 +7,10 @@
 
 use gpui::{App, Bounds, Pixels, SharedString, TextAlign, Window, px};
 
-use crate::{AXIS_GAP, ActiveTheme, AxisText, Grid, PlotAxis};
+use crate::{
+  ActiveTheme,
+  plot::{AXIS_GAP, AxisText, Grid, PlotAxis},
+};
 
 /// Alignment policy for x tick labels.
 pub(super) enum XTickAlign {

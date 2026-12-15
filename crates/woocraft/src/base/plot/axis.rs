@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use super::{
-  label::{PlotLabel, TEXT_GAP, TEXT_SIZE, Text},
+  label::{PlotLabel, PlotText, TEXT_GAP, TEXT_SIZE},
   origin_point,
 };
 
@@ -71,7 +71,7 @@ impl PlotAxis {
       let gap = rems(TEXT_GAP.0 * 3.).to_pixels(rem_size);
       self.x_label = label
         .into_iter()
-        .map(|t| Text {
+        .map(|t| PlotText {
           text: t.text,
           origin: point(t.tick, x + gap),
           color: t.color,
@@ -96,7 +96,7 @@ impl PlotAxis {
       let gap = TEXT_GAP.to_pixels(rem_size);
       self.y_label = label
         .into_iter()
-        .map(|t| Text {
+        .map(|t| PlotText {
           text: t.text,
           origin: point(y + gap, t.tick),
           color: t.color,

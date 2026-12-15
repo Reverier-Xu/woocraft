@@ -7,10 +7,13 @@ use num_traits::{Num, ToPrimitive};
 
 use super::axes::{XTickAlign, paint_axes};
 use crate::{
-  AXIS_GAP, ActiveTheme, Plot,
-  label::Text,
-  scale::{Scale, ScaleBand, ScaleLinear, Sealed},
-  shape::Bar,
+  ActiveTheme,
+  plot::{
+    AXIS_GAP, Plot,
+    label::PlotText,
+    scale::{Scale, ScaleBand, ScaleLinear, Sealed},
+    shape::Bar,
+  },
 };
 
 type XAccessor<T, X> = Rc<dyn Fn(&T) -> X>;
@@ -137,8 +140,8 @@ where
 
     if let Some(label) = self.label.as_ref() {
       let label = label.clone();
-      bar =
-        bar.label(move |d, p| vec![Text::new(label(d), p, label_color).align(TextAlign::Center)]);
+      bar = bar
+        .label(move |d, p| vec![PlotText::new(label(d), p, label_color).align(TextAlign::Center)]);
     }
 
     bar.paint(&bounds, window, cx);
