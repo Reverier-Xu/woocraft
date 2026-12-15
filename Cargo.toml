@@ -144,23 +144,20 @@ woocraft-colors   = { path = "crates/colors", version = "0.10.4" }
 woocraft-terminal = { path = "crates/terminal", version = "0.10.4" }
 
 # GPUI comes from Longbridge's `gpui-fast` fork (crates.io), not from the plain
-# `gpui-pre-*` snapshots: 0.1.19 tracks the `gpui-pre` 0.3.14 revision and adds
-# incremental (retained) rendering plus native window composition
+# `gpui-pre-*` snapshots: it tracks newer zed revisions and adds incremental
+# (retained) rendering plus native window composition
 # (zed-industries/zed#62379) without changing upstream's public API.
 # The fork keeps its additions in `crates/gpui/src/fast/` behind one-line hooks
 # into upstream files and enforces that with a diff budget, which is what makes
 # syncing to newer zed revisions mechanical.
 #
-# Exact pins are required: every 0.1.x release moves the zed revision it tracks
-# and may contain breaking API changes. The helper crates we name follow it:
-# `sum-tree` (and `collections`/`util`/`shared-string`/`refineable`/
-# `http-client`/`bench-metrics`) are the `gpui-pre-*` 0.3.14 snapshots 0.1.19 is
-# built against, while `macros` and the scheduler moved to the `gpui-fast-*`
-# 0.1.19 line.
-gpui          = { version = "=0.1.22", package = "gpui-fast" }
-gpui-macros   = { version = "=0.1.22", package = "gpui-fast-macros" }
-gpui_platform = { version = "=0.1.22", package = "gpui-fast-platform" }
-gpui_sum_tree = { version = "=0.3.16", package = "gpui-pre-sum-tree" }
+# Follow the fork on its `0.1` minor line rather than pinning each patch. Its
+# helper crates moved from the `gpui-pre-*` snapshots to the mainline `gpui_*`
+# 0.3 line, so `gpui_sum_tree` now comes from `gpui_sum_tree` itself.
+gpui          = { version = "0.1", package = "gpui-fast" }
+gpui-macros   = { version = "0.1", package = "gpui-fast-macros" }
+gpui_platform = { version = "0.1", package = "gpui-fast-platform" }
+gpui_sum_tree = { version = "0.3", package = "gpui_sum_tree" }
 
 rust-embed = { version = "8.14", features = [
   "interpolate-folder-path",

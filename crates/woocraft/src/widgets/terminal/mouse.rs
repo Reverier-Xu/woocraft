@@ -67,7 +67,7 @@ impl MouseButtonCode {
   fn from_scroll_delta(delta: ScrollDelta) -> Self {
     let upward = match delta {
       ScrollDelta::Pixels(pixels) => pixels.y > px(0.),
-      ScrollDelta::Lines(lines) => lines.y > 0.,
+      ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => lines.y > 0.,
     };
     if upward {
       Self::ScrollUp
@@ -303,6 +303,39 @@ mod tests {
     .unwrap()
     .collect();
     assert_eq!(reports.len(), 2);
+  }
+
+  #[test]
+  fn scroll_reports_accept_page_deltas() {
+    let mode = Modes::MOUSE_MODE | Modes::SGR_MOUSE;
+    let up: Vec<Vec<u8>> = scroll_reports(
+      GridPoint::new(0, 0),
+      2,
+      ScrollDelta::Pages(Point::new(0., 1.)),
+      mode,
+    )
+    .unwrap()
+    .collect();
+    assert_eq!(up.len(), 2);
+    assert!(
+      up.iter()
+        .all(|report| report.as_slice() == b"\x1b[<64;1;1M")
+    );
+
+    let down: Vec<Vec<u8>> = scroll_reports(
+      GridPoint::new(0, 0),
+      -3,
+      ScrollDelta::Pages(Point::new(0., -1.)),
+      mode,
+    )
+    .unwrap()
+    .collect();
+    assert_eq!(down.len(), 3);
+    assert!(
+      down
+        .iter()
+        .all(|report| report.as_slice() == b"\x1b[<65;1;1M")
+    );
   }
 
   #[test]
