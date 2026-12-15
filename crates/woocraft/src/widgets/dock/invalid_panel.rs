@@ -42,7 +42,7 @@ impl Render for InvalidPanel {
   ) -> impl gpui::IntoElement {
     gpui::div()
       .size_full()
-      .my_6()
+      .my(cx.theme().spacing.lg)
       .flex()
       .flex_col()
       .items_center()

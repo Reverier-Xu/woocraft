@@ -3,8 +3,8 @@ use std::sync::Arc;
 use gpui::{
   Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, Empty, Entity,
   EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
-  Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StyleRefinement,
-  Styled, WeakEntity, Window, div, prelude::FluentBuilder,
+  Pixels, Point, Rems, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+  StyleRefinement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, rems,
 };
 
 use super::{
@@ -71,13 +71,17 @@ pub(crate) enum TabPanelDropZone {
   PanelContent,
 }
 
+/// Width of the panel drag ghost, so a dragged tab reads as a mini tab
+/// rather than a full-width bar.
+const DRAG_PANEL_WIDTH: Rems = rems(12.);
+
 impl Render for DragPanel {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     div()
       .id("drag-panel")
       .cursor_grab()
       .container_py(self.size)
-      .w_48()
+      .w(DRAG_PANEL_WIDTH)
       .text_ellipsis()
       .whitespace_nowrap()
       .border_1()
@@ -1084,7 +1088,7 @@ impl TabPanel {
           .items_center()
           .min_w_0()
           .overflow_hidden()
-          .gap_1()
+          .gap(cx.theme().spacing.x2s)
           .container_size(Size::Medium)
           .when_some(bottom_dock_button, |this, btn| this.child(btn))
           .child(
@@ -1124,7 +1128,7 @@ impl TabPanel {
         .min_w_0()
         .overflow_hidden()
         .items_center()
-        .gap_1()
+        .gap(cx.theme().spacing.x2s)
         .container_size(Size::Medium)
         .when_some(bottom_dock_button, |this, btn| this.child(btn))
         .child(

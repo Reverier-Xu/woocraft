@@ -126,11 +126,11 @@ pub(super) struct RenderContext<'a> {
 }
 
 impl RenderContext<'_> {
-  /// Trailing margin of a block: `mb_2` at the top level, nothing inside a
-  /// quote (whose padding and `gap` own the spacing).
+  /// Trailing margin of a block: one `xs` spacing step at the top level,
+  /// nothing inside a quote (whose padding and `gap` own the spacing).
   pub(super) fn block_margin(&self) -> Rems {
     if self.block_spacing {
-      rems(0.5)
+      self.palette.spacing.xs
     } else {
       rems(0.)
     }
@@ -321,9 +321,9 @@ fn render_block(
 
       v_flex()
         .w_full()
-        .mb_3()
-        .px_3()
-        .py_3()
+        .mb(ctx.palette.spacing.sm)
+        .px(ctx.palette.spacing.sm)
+        .py(ctx.palette.spacing.sm)
         .rounded(ctx.palette.radius)
         .border_l_3()
         .border_color(accent)
@@ -339,7 +339,9 @@ fn render_block(
       render_list(list, list_id, ctx, ids, window, cx)
     }
     MarkdownBlock::Table(table) => render_table(table, ctx, ids, window, cx),
-    MarkdownBlock::Rule => Divider::horizontal().my_4().into_any_element(),
+    MarkdownBlock::Rule => Divider::horizontal()
+      .my(ctx.palette.spacing.md)
+      .into_any_element(),
     // Raw block HTML cannot be rendered without an HTML layout engine, so it
     // is shown as its source text, muted so it reads as "unrendered" rather
     // than as body copy.
@@ -352,7 +354,7 @@ fn render_block(
     MarkdownBlock::FootnoteDefinition { label, blocks } => v_flex()
       .w_full()
       .mb(ctx.block_margin())
-      .gap_1()
+      .gap(ctx.palette.spacing.x2s)
       .child(
         div()
           .text_color(ctx.palette.muted_foreground)
@@ -361,7 +363,7 @@ fn render_block(
       .child(
         v_flex()
           .w_full()
-          .pl_3()
+          .pl(ctx.palette.spacing.sm)
           .children(render_blocks(blocks, ctx, ids, window, cx)),
       )
       .into_any_element(),
@@ -382,7 +384,7 @@ pub(super) fn render_heading(
     MarkdownHeadingLevel::H5 => text.text_base().font_semibold(),
     MarkdownHeadingLevel::H6 => text.text_sm().font_semibold(),
   }
-  .mt_4()
+  .mt(ctx.palette.spacing.md)
   .mb(ctx.block_margin())
   .into_any_element()
 }
@@ -449,8 +451,8 @@ pub(super) fn render_code_block(
           .w_full()
           .items_center()
           .justify_between()
-          .px_3()
-          .py_1()
+          .px(ctx.palette.spacing.sm)
+          .py(ctx.palette.spacing.x2s)
           .border_b_1()
           .border_color(ctx.palette.input_border)
           .when(!language.is_empty(), |row| {
@@ -469,17 +471,24 @@ pub(super) fn render_code_block(
         .w_full()
         .id(ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64))
         .overflow_x_scroll()
-        .child(div().whitespace_nowrap().min_w_full().px_3().py_2().child(
-          // Code is selectable through the same path as prose.
-          selectable_text(
-            styled.into_any_element(),
-            code_layout,
-            &block.code,
-            ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64 + 2),
-            ctx,
-            window,
-          ),
-        )),
+        .child(
+          div()
+            .whitespace_nowrap()
+            .min_w_full()
+            .px(ctx.palette.spacing.sm)
+            .py(ctx.palette.spacing.xs)
+            .child(
+              // Code is selectable through the same path as prose.
+              selectable_text(
+                styled.into_any_element(),
+                code_layout,
+                &block.code,
+                ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64 + 2),
+                ctx,
+                window,
+              ),
+            ),
+        ),
     )
     .into_any_element()
 }
@@ -511,13 +520,11 @@ pub(super) fn render_list(
   let mut items = Vec::with_capacity(list.items.len());
 
   for (index, item) in list.items.iter().enumerate() {
-    let content = v_flex().flex_1().min_w_0().gap_1().children(render_blocks(
-      &item.blocks,
-      ctx,
-      ids,
-      window,
-      cx,
-    ));
+    let content = v_flex()
+      .flex_1()
+      .min_w_0()
+      .gap(ctx.palette.spacing.x2s)
+      .children(render_blocks(&item.blocks, ctx, ids, window, cx));
 
     // Each item is its own hover group, so only the marker under the pointer
     // brightens to full opacity instead of the whole list. The list id keeps
@@ -581,7 +588,7 @@ pub(super) fn render_list(
         ))
         .w_full()
         .items_start()
-        .gap_2()
+        .gap(ctx.palette.spacing.xs)
         .group(group)
         .child(marker)
         .child(content),
@@ -744,7 +751,7 @@ fn render_image(
   v_flex()
     .w_full()
     .mb(ctx.block_margin())
-    .gap_1()
+    .gap(ctx.palette.spacing.x2s)
     .items_center()
     .child(
       gpui::img(url.to_string())
@@ -778,8 +785,8 @@ fn render_image_placeholder(url: &str, title: &str, ctx: &RenderContext<'_>) -> 
   v_flex()
     .w_full()
     .mb(ctx.block_margin())
-    .gap_1()
-    .p_3()
+    .gap(ctx.palette.spacing.x2s)
+    .p(ctx.palette.spacing.sm)
     .rounded(ctx.palette.radius)
     .border_1()
     .border_dashed()
@@ -787,11 +794,11 @@ fn render_image_placeholder(url: &str, title: &str, ctx: &RenderContext<'_>) -> 
     .bg(ctx.palette.placeholder_background)
     .child(
       h_flex()
-        .gap_2()
+        .gap(ctx.palette.spacing.xs)
         .items_center()
         .child(
           div()
-            .px_1()
+            .px(ctx.palette.spacing.x2s)
             .rounded_sm()
             .bg(ctx.palette.border)
             .text_color(ctx.palette.muted_foreground)

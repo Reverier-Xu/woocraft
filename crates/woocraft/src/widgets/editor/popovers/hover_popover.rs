@@ -170,7 +170,7 @@ impl Element for Popover {
         .when(!is_open, |s| s.invisible())
         .flex_none()
         .occlude()
-        .p_1()
+        .p(Theme::global(cx).spacing.x2s)
         .popover_style(Theme::global(cx), window.rem_size())
         .max_w(max_width)
         .max_h(max_height)

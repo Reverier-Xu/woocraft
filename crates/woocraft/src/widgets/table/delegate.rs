@@ -1,12 +1,15 @@
 use std::ops::Range;
 
 use gpui::{
-  App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Stateful,
-  Styled as _, Window,
+  App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Stateful,
+  Styled as _, Window, rems,
 };
 
 use super::{Column, ColumnSort, TableState, loading::Loading};
 use crate::{ActiveTheme as _, Icon, IconLabel, IconName, PopupMenu, Size, h_flex};
+
+/// Size of the large icon shown in the empty-table state.
+const EMPTY_STATE_ICON: Rems = rems(3.);
 
 /// A delegate trait for providing data and rendering for a table.
 #[allow(unused)]
@@ -98,7 +101,7 @@ pub trait TableDelegate: Sized + 'static {
           .muted_foreground
           .opacity(crate::opacity::DISABLED),
       )
-      .child(Icon::new(IconName::Table).size_12())
+      .child(Icon::new(IconName::Table).size(EMPTY_STATE_ICON))
       .into_any_element()
   }
 
@@ -145,7 +148,7 @@ pub trait TableDelegate: Sized + 'static {
   fn render_last_empty_col(
     &mut self, window: &mut Window, cx: &mut Context<TableState<Self>>,
   ) -> impl IntoElement {
-    h_flex().w_3().h_full().flex_shrink_0()
+    h_flex().w(cx.theme().spacing.sm).h_full().flex_shrink_0()
   }
 
   /// Called when the visible range of the rows changed.

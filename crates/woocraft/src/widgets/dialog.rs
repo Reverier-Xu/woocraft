@@ -469,7 +469,9 @@ impl RenderOnce for Dialog {
       .when_some(width, |this: gpui::Stateful<gpui::Div>, w| this.w(w))
       .when_some(height, |this: gpui::Stateful<gpui::Div>, h| this.h(h))
       // Elevated shadow (dialog = `Lg` elevation).
-      .shadow(vec![cx.theme().box_shadow(ShadowLevel::Lg, window.rem_size())])
+      .shadow(vec![
+        cx.theme().box_shadow(ShadowLevel::Lg, window.rem_size()),
+      ])
       // Enter animation: fade in and rise slightly.
       .opacity(enter)
       .relative()

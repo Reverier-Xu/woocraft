@@ -446,6 +446,17 @@ impl NotificationState {
   }
 }
 
+/// Default width of the notification toast column.
+///
+/// Wide enough for a title plus a one-line body at the default root size; a
+/// host can override it with [`NotificationCenter::width`].
+const DEFAULT_WIDTH: Rems = rems(23.);
+/// Maximum height of the stacked notification column before it scrolls.
+const MAX_HEIGHT: Rems = rems(35.);
+/// Default outer margin of the column: one base spacing step
+/// (`ThemeSpacing::md`, 1rem).
+const DEFAULT_MARGIN: Rems = rems(1.);
+
 #[derive(IntoElement)]
 pub struct NotificationCenter {
   state: Entity<NotificationState>,
@@ -465,11 +476,11 @@ impl NotificationCenter {
       state: state.clone(),
       style: StyleRefinement::default(),
       placement: NotificationPlacement::TopRight,
-      margin_top: rems(1.),
-      margin_right: rems(1.),
-      margin_bottom: rems(1.),
-      margin_left: rems(1.),
-      width: rems(23.),
+      margin_top: DEFAULT_MARGIN,
+      margin_right: DEFAULT_MARGIN,
+      margin_bottom: DEFAULT_MARGIN,
+      margin_left: DEFAULT_MARGIN,
+      width: DEFAULT_WIDTH,
       size: Size::Medium,
     }
   }
@@ -548,7 +559,7 @@ impl RenderOnce for NotificationCenter {
         |this| this.bottom(self.margin_bottom).left_1_2().ml(half_width),
       )
       .w(self.width)
-      .max_h(rems(35.))
+      .max_h(MAX_HEIGHT)
       .container_gap(self.size)
       .when(placement.is_bottom(), |this| this.flex_col_reverse())
       .refine_style(&self.style);
@@ -635,6 +646,7 @@ impl NotificationCard {
 impl RenderOnce for NotificationCard {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let icon_color = self.data.type_.color(cx.theme());
+    let spacing = cx.theme().spacing;
     let icon = self.data.icon.unwrap_or_else(|| self.data.type_.icon());
     let progress_ratio = self.state.read(cx).progress_ratio(self.id);
 
@@ -736,7 +748,7 @@ impl RenderOnce for NotificationCard {
         this.child(
           div()
             .w_full()
-            .h(rems(0.125))
+            .h(spacing.x3s)
             .rounded(px(1.))
             .bg(crate::track_color(cx.theme()))
             .child(

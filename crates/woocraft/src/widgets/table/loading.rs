@@ -51,21 +51,17 @@ impl RenderOnce for LoadingRow {
   fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
     let paddings = self.size.container_padding();
     let height = self.size.table_row_height() * 0.5;
+    let spacing = cx.theme().spacing;
+    let radius = self.size.component_radius();
     let placeholder_color = if self.header {
       cx.theme().state.active
     } else {
       cx.theme().state.hover
     };
-    let placeholder = |w| {
-      div()
-        .h(height)
-        .w(w)
-        .rounded(rems(0.25))
-        .bg(placeholder_color)
-    };
+    let placeholder = |w| div().h(height).w(w).rounded(radius).bg(placeholder_color);
 
     h_flex()
-      .gap_3()
+      .gap(spacing.sm)
       .h(self.size.table_row_height())
       .overflow_hidden()
       .pt(paddings.top)
@@ -78,7 +74,7 @@ impl RenderOnce for LoadingRow {
       .when(self.header, |this| this.bg(cx.theme().table_head()))
       .child(
         h_flex()
-          .gap_3()
+          .gap(spacing.sm)
           .flex_1()
           .child(placeholder(rems(6.)))
           .child(placeholder(rems(12.)))

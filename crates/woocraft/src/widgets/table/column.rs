@@ -1,9 +1,18 @@
 use gpui::{
-  Bounds, Context, Edges, Empty, EntityId, IntoElement, ParentElement as _, Pixels, Render,
+  Bounds, Context, Edges, Empty, EntityId, IntoElement, ParentElement as _, Pixels, Rems, Render,
   SharedString, Styled as _, TextAlign, Window, div, prelude::FluentBuilder, px, rems,
 };
 
 use crate::{ActiveTheme as _, ShadowLevel, TableThemeExt};
+
+/// Default width of a column when the caller does not set one.
+const DEFAULT_COLUMN_WIDTH: Pixels = px(100.);
+/// Minimum width a column can be resized down to.
+const MIN_COLUMN_WIDTH: Pixels = px(20.);
+/// Width limits of the column drag ghost, kept proportional to the root font
+/// size like the rest of the table chrome.
+const DRAG_MIN_WIDTH: Rems = rems(6.);
+const DRAG_MAX_WIDTH: Rems = rems(28.);
 
 /// Represents a column in a table, used for initializing table columns.
 #[derive(Debug, Clone)]
@@ -61,13 +70,13 @@ impl Default for Column {
       align: TextAlign::Left,
       sort: None,
       paddings: None,
-      width: px(100.),
+      width: DEFAULT_COLUMN_WIDTH,
       auto_width: None,
       fixed: None,
       resizable: true,
       movable: true,
       selectable: true,
-      min_width: px(20.),
+      min_width: MIN_COLUMN_WIDTH,
       max_width: px(f32::MAX),
     }
   }
@@ -286,18 +295,21 @@ pub enum ColumnSort {
 
 impl Render for DragColumn {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let spacing = cx.theme().spacing;
     div()
-      .px_4()
-      .py_1()
+      .px(spacing.md)
+      .py(spacing.x2s)
       .bg(cx.theme().table_head())
       .text_color(cx.theme().table_head_foreground())
       .opacity(0.9)
       .border_1()
       .border_color(cx.theme().border)
-      .shadow(vec![cx.theme().box_shadow(ShadowLevel::Md, window.rem_size())])
+      .shadow(vec![
+        cx.theme().box_shadow(ShadowLevel::Md, window.rem_size()),
+      ])
       .w(self.width)
-      .min_w(rems(6.))
-      .max_w(rems(28.))
+      .min_w(DRAG_MIN_WIDTH)
+      .max_w(DRAG_MAX_WIDTH)
       .child(self.name.clone())
   }
 }

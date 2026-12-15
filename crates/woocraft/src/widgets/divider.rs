@@ -142,6 +142,7 @@ impl_styled!(Divider);
 impl RenderOnce for Divider {
   fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
     let color = self.color.unwrap_or(cx.theme().border);
+    let spacing = cx.theme().spacing;
     let axis = self.axis;
     let line_style = self.line_style;
 
@@ -168,8 +169,8 @@ impl RenderOnce for Divider {
         .child(
           div()
             .flex_shrink_0()
-            .px_2()
-            .py_1()
+            .px(spacing.xs)
+            .py(spacing.x2s)
             .text_color(cx.theme().foreground)
             .child(label),
         )

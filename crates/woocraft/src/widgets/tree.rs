@@ -10,7 +10,7 @@ use gpui::{
 use woocraft_colors::Contrast;
 
 use crate::{
-  ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, Scrollbar,
+  ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, RemsExt, Scrollbar,
   Selectable, ShadowLevel, Size, StyleSized, StyledExt, TreeEntry, TreeItem, TreeModel,
   actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
   h_flex,
@@ -84,17 +84,23 @@ pub(crate) struct DragTreeItem {
   pub(crate) label: SharedString,
 }
 
+/// Maximum width of the drag ghost while dragging a tree item.
+const DRAG_MAX_WIDTH: Rems = rems(19.);
+
 impl Render for DragTreeItem {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let spacing = cx.theme().spacing;
     div()
-      .px_4()
-      .py_1()
+      .px(spacing.md)
+      .py(spacing.x2s)
       .bg(cx.theme().card)
       .text_color(cx.theme().foreground)
       .opacity(0.9)
-      .shadow(vec![cx.theme().box_shadow(ShadowLevel::Md, window.rem_size())])
+      .shadow(vec![
+        cx.theme().box_shadow(ShadowLevel::Md, window.rem_size()),
+      ])
       .rounded_md()
-      .max_w(rems(19.))
+      .max_w(DRAG_MAX_WIDTH)
       .overflow_hidden()
       .text_ellipsis()
       .child(self.label.clone())
@@ -291,7 +297,7 @@ impl TreeState {
   }
 
   fn render_list_item(
-    &self, ix: usize, entry: &TreeEntry, content: AnyElement, _cx: &mut Context<Self>,
+    &self, ix: usize, entry: &TreeEntry, content: AnyElement, cx: &mut Context<Self>,
   ) -> ListItem {
     let expand_icon = if entry.is_expanded() {
       IconName::ChevronDown
@@ -309,7 +315,7 @@ impl TreeState {
         .relative()
         .items_center()
         .component_gap(Size::Medium)
-        .pl(rems(entry.depth() as f32))
+        .pl(cx.theme().spacing.md.scale(entry.depth() as f32))
         .child(Icon::new(entry.icon_or_default()))
         .child(div().flex_1().truncate().min_w_0().child(content))
         .when(is_folder && !is_loading, |this| {

@@ -449,9 +449,10 @@ struct WindowControls {
 }
 
 impl RenderOnce for WindowControls {
-  fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+  fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let is_linux = cfg!(target_os = "linux");
     let is_windows = cfg!(target_os = "windows");
+    let spacing = cx.theme().spacing;
 
     if cfg!(target_os = "macos") {
       return div().id("window-controls");
@@ -548,7 +549,7 @@ impl RenderOnce for WindowControls {
       .id("window-controls")
       .items_center()
       .flex_shrink_0()
-      .gap_1()
+      .gap(spacing.x2s)
       .child(minimize_button)
       .child(maximize_button)
       .child(close_button)
@@ -703,6 +704,7 @@ impl RenderOnce for TitleBar {
       window.set_traffic_light_position(traffic_light_position(window.rem_size()));
     }
     let window_radius = cx.theme().radius_container;
+    let spacing = cx.theme().spacing;
     let title = title.unwrap_or_else(|| {
       let window_title = window.window_title();
       if window_title.is_empty() {
@@ -796,7 +798,7 @@ impl RenderOnce for TitleBar {
           h_flex()
             .id("bar")
             .window_control_area(WindowControlArea::Drag)
-            .when(window.is_fullscreen(), |this| this.pl_3())
+            .when(window.is_fullscreen(), |this| this.pl(spacing.sm))
             .when(
               is_macos && !window.is_fullscreen() && !window.is_simple_fullscreen(),
               |this| {
@@ -810,7 +812,7 @@ impl RenderOnce for TitleBar {
             )
             .h_full()
             .justify_start()
-            .gap_2()
+            .gap(spacing.xs)
             .flex_shrink_0()
             .flex_1()
             .child(title_display)
@@ -836,7 +838,7 @@ impl RenderOnce for TitleBar {
           h_flex()
             .id("title-bar-actions")
             .items_center()
-            .gap_1()
+            .gap(spacing.x2s)
             .flex_shrink_0()
             .when(language_button_enabled, |this| {
               let current_locale = locale().to_string();

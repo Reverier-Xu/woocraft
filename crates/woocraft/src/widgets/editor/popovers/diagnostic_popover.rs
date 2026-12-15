@@ -6,7 +6,10 @@ use gpui::{
 };
 
 use super::{Popover, render_markdown};
-use crate::widgets::editor::{InputState, highlighter::DiagnosticEntry};
+use crate::{
+  ActiveTheme as _,
+  widgets::editor::{InputState, highlighter::DiagnosticEntry},
+};
 
 pub struct DiagnosticPopover {
   state: Entity<InputState>,
@@ -77,8 +80,8 @@ impl Render for DiagnosticPopover {
       move |window, cx| render_markdown("message", message.clone(), window, cx),
     )
     .when(!self.open, |this| this.invisible())
-    .px_1()
-    .py_0p5()
+    .px(cx.theme().spacing.x2s)
+    .py(cx.theme().spacing.x3s)
     .bg(bg)
     .text_color(fg)
     .border_1()

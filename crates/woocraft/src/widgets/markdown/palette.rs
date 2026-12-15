@@ -148,7 +148,7 @@ use super::{
   element::inline_code_pad_x,
   parser::{MarkdownBlockQuoteKind, MarkdownInline},
 };
-use crate::{HighlightTheme, Size, Theme, default_font, step, toward_surface};
+use crate::{HighlightTheme, Size, Theme, ThemeSpacing, default_font, step, toward_surface};
 
 pub(super) struct MarkdownPalette {
   pub(super) foreground: Hsla,
@@ -184,6 +184,9 @@ pub(super) struct MarkdownPalette {
   pub(super) list_marker: Hsla,
   /// Marker color of the item under the pointer, at full opacity.
   pub(super) list_marker_hovered: Hsla,
+  /// Layout spacing scale, from the theme, so block spacing follows the same
+  /// grid as the rest of the design system.
+  pub(super) spacing: ThemeSpacing,
   /// Line height used by [`crate::Editor`] for code.
   pub(super) code_line_height: Rems,
 }
@@ -218,6 +221,7 @@ impl MarkdownPalette {
       // back toward the page as any other faded state.
       list_marker: toward_surface(theme.background, theme.primary, step::TOWARD),
       list_marker_hovered: theme.primary,
+      spacing: theme.spacing,
       code_line_height: Size::Medium.text_line_height(),
     }
   }

@@ -19,6 +19,13 @@ use crate::{Placement, Size, StyledExt};
 /// They need a larger minimum width than the generic panel minimum to prevent
 /// title/content overflow.
 const SIDE_DOCK_MIN_SIZE: Rems = rems(16.);
+/// Default width/height of an uncollapsed dock.
+const DEFAULT_DOCK_SIZE: Rems = rems(13.);
+/// Width of a collapsed left/right dock (just the tab rail).
+///
+/// `2.5rem` is one large spacing step ([`crate::ThemeSpacing::x2l`]); the
+/// extra device pixel is the hairline border the collapsed rail keeps.
+const COLLAPSED_DOCK_WIDTH: Rems = rems(2.5);
 
 #[derive(Clone)]
 pub(super) struct ResizePanel;
@@ -104,7 +111,7 @@ impl Dock {
       dock_area,
       region,
       collapsed: false,
-      size: rems(13.).to_pixels(window.rem_size()),
+      size: DEFAULT_DOCK_SIZE.to_pixels(window.rem_size()),
       tab_bar_direction,
       preview_size: None,
       resizing: false,
@@ -419,7 +426,7 @@ impl Render for Dock {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
     self.apply_pending_resize(window, cx);
 
-    let collapsed_width = rems(2.5).to_pixels(window.rem_size()) + px(1.);
+    let collapsed_width = COLLAPSED_DOCK_WIDTH.to_pixels(window.rem_size()) + px(1.);
     let collapsed_height = Size::Medium.container_height().to_pixels(window.rem_size()) + px(1.);
     let view = cx.entity().clone();
 

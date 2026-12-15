@@ -783,6 +783,9 @@ impl RailGeometry {
 /// the gap is the sliver of track left unpainted beside the thumb.
 pub(crate) const TRACK_THUMB_GAP: Pixels = px(2.);
 
+/// Default length of a vertical slider's track, in rems.
+const DEFAULT_VERTICAL_HEIGHT: Rems = rems(8.);
+
 /// The room a pill takes on each side of its own centre.
 ///
 /// Its overhang at the widest it ever gets, plus the gap that separates it from
@@ -1479,7 +1482,9 @@ impl RenderOnce for Slider {
         this.h(self.size.component_height()).w_full()
       })
       .when(matches!(axis, Axis::Vertical), |this| {
-        this.w(self.size.component_height()).h(rems(8.))
+        this
+          .w(self.size.component_height())
+          .h(DEFAULT_VERTICAL_HEIGHT)
       })
       .items_center()
       .justify_center()

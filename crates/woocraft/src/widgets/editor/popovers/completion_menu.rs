@@ -104,8 +104,8 @@ impl RenderOnce for CompletionMenuItem {
 
     h_flex()
       .id(self.ix)
-      .gap_2()
-      .p_1()
+      .gap(cx.theme().spacing.xs)
+      .p(cx.theme().spacing.x2s)
       .line_height(relative(1.))
       .rounded(cx.theme().radius.half())
       .when(item.deprecated.unwrap_or(false), |this| this.line_through())
@@ -421,7 +421,7 @@ impl Render for CompletionMenu {
             div().child(
               editor_popover("completion-menu", window.rem_size(), cx)
                 .w(MAX_MENU_WIDTH)
-                .px_2()
+                .px(cx.theme().spacing.xs)
                 .child(render_markdown("doc", doc, window, cx)),
             ),
           )

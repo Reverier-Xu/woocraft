@@ -26,6 +26,11 @@ type OpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// in; the direction is always away from the trigger.
 const ENTER_SLIDE: f32 = 6.0;
 
+/// How far a popover is kept clear of the window edge when snapped, in device
+/// pixels. This is a window-edge safety margin (geometry), not a design token:
+/// it stays a fixed pixel count so a settled popover never clips at any zoom.
+const SNAP_MARGIN: Pixels = px(8.);
+
 #[derive(IntoElement)]
 pub struct Popover {
   id: ElementId,
@@ -281,7 +286,7 @@ impl Popover {
     // safety net for a viewport that shrank under a settled popover.
     deferred(
       anchored()
-        .snap_to_window_with_margin(px(8.))
+        .snap_to_window_with_margin(SNAP_MARGIN)
         .anchor(corner)
         .position(position)
         .child(div().relative().child(content)),

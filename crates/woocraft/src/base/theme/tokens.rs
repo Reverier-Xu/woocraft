@@ -253,8 +253,10 @@ mod tests {
   /// override any step without losing it on reload.
   #[test]
   fn spacing_round_trips_through_serde() {
-    let mut s = ThemeSpacing::default();
-    s.x3s = gpui::rems(0.2);
+    let s = ThemeSpacing {
+      x3s: gpui::rems(0.2),
+      ..ThemeSpacing::default()
+    };
     let json = serde_json::to_string(&s).expect("spacing should serialize");
     let round_tripped: ThemeSpacing =
       serde_json::from_str(&json).expect("spacing should deserialize");
@@ -273,8 +275,8 @@ mod tests {
       shadows.get(ShadowLevel::Xl),
     ];
     for pair in levels.windows(2) {
-      assert!(pair[1].offset_y > pair[0].offset_y);
-      assert!(pair[1].blur_radius > pair[0].blur_radius);
+      assert!(pair[1].offset_y.0 > pair[0].offset_y.0);
+      assert!(pair[1].blur_radius.0 > pair[0].blur_radius.0);
     }
   }
 }

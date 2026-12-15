@@ -10,6 +10,10 @@ use crate::{ActiveTheme as _, AxisExt, RemsExt, Size, StyledExt, h_flex, v_flex}
 
 type FieldElementBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
+/// Default label column width, so fields align across a form without a host
+/// having to set every label explicitly.
+const DEFAULT_LABEL_WIDTH: Rems = rems(9.);
+
 #[derive(Clone, Copy)]
 pub(super) struct FieldProps {
   pub(super) size: Size,
@@ -25,7 +29,7 @@ impl Default for FieldProps {
       size: Size::default(),
       layout: Axis::Vertical,
       columns: 1,
-      label_width: Some(rems(9.)),
+      label_width: Some(DEFAULT_LABEL_WIDTH),
       label_text_size: None,
     }
   }
@@ -265,12 +269,12 @@ impl RenderOnce for Field {
                 })
                 .text_color(cx.theme().foreground)
                 .font_medium()
-                .gap_1()
+                .gap(cx.theme().spacing.x2s)
                 .items_center()
                 .when_some(self.label, |this, builder| {
                   this.child(
                     h_flex()
-                      .gap_1()
+                      .gap(cx.theme().spacing.x2s)
                       .child(div().overflow_x_hidden().child(builder.render(window, cx)))
                       .when(self.required, |this| {
                         this.child(div().text_color(cx.theme().danger).child("*"))

@@ -1845,7 +1845,7 @@ where
           // Empty row selector cell for fake rows.
           this.child(
             div()
-              .w(rems(2.5))
+              .w(cx.theme().spacing.x2l)
               .h_full()
               .flex_shrink_0()
               .component_size(self.options.size),

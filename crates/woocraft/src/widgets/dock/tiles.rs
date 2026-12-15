@@ -733,7 +733,7 @@ impl Tiles {
         .size_full()
         .justify_center()
         .items_center()
-        .gap_2()
+        .gap(cx.theme().spacing.xs)
         .bg(cx.theme().tiles)
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(icon).size_5())

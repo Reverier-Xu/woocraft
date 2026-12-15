@@ -27,6 +27,11 @@ use crate::{
 pub(crate) type MenuBuilderFn =
   dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
+/// How far a menu is kept clear of the window edge when snapped, in device
+/// pixels. Window-edge safety margin (geometry), not a design token: it stays
+/// a fixed pixel count so a settled menu never clips at any zoom.
+const SNAP_MARGIN: Pixels = px(8.);
+
 /// Attaches a menu to an element.
 ///
 /// Where the menu opens is a knob on the returned [`MenuPopover`]:
@@ -207,7 +212,7 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
             deferred(
               anchored()
                 .position(position)
-                .snap_to_window_with_margin(px(8.))
+                .snap_to_window_with_margin(SNAP_MARGIN)
                 .anchor(anchor_of_placement(anchor))
                 .when_some(menu_view, |this, menu| {
                   if !menu.focus_handle(cx).contains_focused(window, cx) {

@@ -87,8 +87,8 @@ impl RenderOnce for MenuItem {
 
     h_flex()
       .id(self.ix)
-      .gap_2()
-      .p_1()
+      .gap(cx.theme().spacing.xs)
+      .p(cx.theme().spacing.x2s)
       .line_height(relative(1.))
       .rounded(cx.theme().radius.half())
       // A popover is painted on the card, and the theme solves the hover state

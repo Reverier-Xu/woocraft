@@ -31,7 +31,7 @@ use gpui::{
   App, ClickEvent, Context, Div, ElementId, Empty, Entity, EventEmitter, FocusHandle,
   InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString, Stateful,
   StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
-  relative, rems,
+  relative,
 };
 
 use crate::{
@@ -429,6 +429,7 @@ impl Calendar {
     &self, day_date: &NaiveDate, offset_month: usize, month: u32, window: &mut Window, cx: &App,
   ) -> Stateful<Div> {
     let state = self.state.read(cx);
+    let spacing = cx.theme().spacing;
     let day = day_date.day();
     let is_current_month = day_date.month() == month;
     let is_active = state.date.is_active(day_date);
@@ -462,12 +463,12 @@ impl Calendar {
             .absolute()
             .left_0()
             .right_0()
-            .bottom(rems(0.25))
+            .bottom(spacing.x2s)
             .flex()
             .justify_center()
             .child(
               div()
-                .size(rems(0.125))
+                .size(spacing.x3s)
                 .rounded_full()
                 .bg(cx.theme().primary),
             ),
@@ -508,13 +509,14 @@ impl Calendar {
 
   fn render_header(&self, window: &mut Window, cx: &App) -> impl IntoElement {
     let state = self.state.read(cx);
+    let spacing = cx.theme().spacing;
     let current_year = state.current_year;
     let view_mode = state.view_mode;
     let disable_month_nav = view_mode.is_month();
     let multiple_months = self.number_of_months > 1;
 
     h_flex()
-      .gap_0p5()
+      .gap(spacing.x3s)
       .justify_between()
       .items_center()
       .child(
@@ -672,6 +674,7 @@ impl Calendar {
 
   fn render_days(&self, window: &mut Window, cx: &App) -> impl IntoElement {
     let state = self.state.read(cx);
+    let spacing = cx.theme().spacing;
     let week_keys = [
       "calendar.week.sunday",
       "calendar.week.monday",
@@ -692,16 +695,16 @@ impl Calendar {
         // visible month instead of once per day cell.
         let (_, month) = state.offset_year_month(offset_month);
         v_flex()
-          .gap_0p5()
+          .gap(spacing.x3s)
           .child(
-            h_flex().gap_0p5().justify_between().children(
+            h_flex().gap(spacing.x3s).justify_between().children(
               week_keys
                 .iter()
                 .map(|week| self.render_week(t!(*week), window, cx)),
             ),
           )
           .children(days.iter().map(|week| {
-            h_flex().gap_0p5().justify_between().children(
+            h_flex().gap(spacing.x3s).justify_between().children(
               week
                 .iter()
                 .map(|day_date| self.render_day(day_date, offset_month, month, window, cx)),
@@ -724,11 +727,12 @@ impl Calendar {
 
   fn render_months(&self, window: &mut Window, cx: &App) -> impl IntoElement {
     let state = self.state.read(cx);
+    let spacing = cx.theme().spacing;
     let months = state.months();
     let current_month = state.current_month;
 
     h_flex()
-      .gap_0p5()
+      .gap(spacing.x3s)
       // Row gap and top margin track the size tier (0.75em), and the grid
       // width is 17em of the tier, so it stays in step with the day grid.
       .mt(self.size.em(0.75))
@@ -763,12 +767,13 @@ impl Calendar {
 
   fn render_years(&self, window: &mut Window, cx: &App) -> impl IntoElement {
     let state = self.state.read(cx);
+    let spacing = cx.theme().spacing;
     let current_year = state.current_year;
     let current_page_years = &state.years[state.year_page as usize];
 
     h_flex()
       .id("years")
-      .gap_0p5()
+      .gap(spacing.x3s)
       // Same tier-relative metrics as the months grid (0.75em row gap and
       // margin, 17em width).
       .mt(self.size.em(0.75))
@@ -811,6 +816,7 @@ impl RenderOnce for Calendar {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let view_mode = self.state.read(cx).view_mode;
     let number_of_months = self.number_of_months;
+    let spacing = cx.theme().spacing;
     self.state.update(cx, |state, _| {
       // Write back only on change to avoid a redundant state update every
       // frame, then refresh the cached day grids for the new month window.
@@ -824,8 +830,8 @@ impl RenderOnce for Calendar {
       .id(self.id.clone())
       .track_focus(&self.state.read(cx).focus_handle)
       .rounded(cx.theme().radius_container)
-      .p_3()
-      .gap_0p5()
+      .p(spacing.sm)
+      .gap(spacing.x3s)
       .refine_style(&self.style)
       .child(self.render_header(window, cx))
       .when(view_mode.is_day(), |this| {

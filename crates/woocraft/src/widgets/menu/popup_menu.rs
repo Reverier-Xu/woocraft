@@ -22,6 +22,11 @@ const CONTEXT: &str = "PopupMenu";
 /// Every menu is at least this wide, so short labels never produce a cramped
 /// sliver of a menu next to its trigger.
 const MENU_MIN_WIDTH_EM: f32 = 16.;
+/// Default maximum menu width.
+const DEFAULT_MAX_WIDTH: Rems = rems(31.);
+/// Default maximum menu height: roughly half a screen at the default root
+/// size, so a long menu scrolls rather than filling the window.
+const DEFAULT_MAX_HEIGHT: Rems = rems(28.);
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type ElementRenderer = dyn Fn(&mut Window, &mut App) -> AnyElement;
@@ -964,7 +969,10 @@ impl PopupMenu {
 
   #[inline]
   fn max_width(&self, rem_size: Pixels) -> Pixels {
-    self.max_width.unwrap_or(rems(31.)).to_pixels(rem_size)
+    self
+      .max_width
+      .unwrap_or(DEFAULT_MAX_WIDTH)
+      .to_pixels(rem_size)
   }
 
   /// Calculate the anchor corner and offset for child submenu
@@ -1017,7 +1025,9 @@ impl PopupMenu {
     let left_icon = Self::render_icon(has_left_icon, is_left_check, Self::item_icon(item));
 
     match item {
-      PopupMenuItem::Separator => Divider::horizontal().my_1().into_any_element(),
+      PopupMenuItem::Separator => Divider::horizontal()
+        .my(cx.theme().spacing.x2s)
+        .into_any_element(),
       PopupMenuItem::Label(label) => {
         let label = label.clone();
         IconLabel::new(("label", ix))
@@ -1258,7 +1268,7 @@ impl Render for PopupMenu {
 
     let max_height = self.max_height.unwrap_or_else(|| {
       let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
-      window_half_height.min(rems(28.).to_pixels(window.rem_size()))
+      window_half_height.min(DEFAULT_MAX_HEIGHT.to_pixels(window.rem_size()))
     });
 
     let has_left_icon = self

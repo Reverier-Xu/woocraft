@@ -671,6 +671,7 @@ impl RenderOnce for ColorPicker {
     // Reads the value cache maintained by `set_hct`; this render-hot path
     // performs no color space conversions.
     let resolved = self.state.read(cx).value();
+    let spacing = cx.theme().spacing;
     let state_id = self.state.entity_id();
     let swatch_color = gpui::Rgba {
       r: resolved.rgba.r,
@@ -690,10 +691,10 @@ impl RenderOnce for ColorPicker {
           .items_center()
           .justify_between()
           .child(
-            h_flex().items_center().gap(rems(0.5)).child(
+            h_flex().items_center().gap(spacing.xs).child(
               div()
                 .size(rems(0.875))
-                .rounded(rems(0.25))
+                .rounded(cx.theme().radius)
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(Hsla::from(swatch_color)),
@@ -726,7 +727,7 @@ impl RenderOnce for ColorPicker {
           state.sync_hex_input_display(window, cx);
         });
         let hex_input = state.read(cx).hex_input();
-        let mut content = v_flex().gap(rems(0.5));
+        let mut content = v_flex().gap(cx.theme().spacing.xs);
 
         if let Some(hex_input) = hex_input {
           content = content.child(Input::new(&hex_input));
@@ -751,7 +752,7 @@ impl RenderOnce for ColorPicker {
           h_flex()
             .w_full()
             .items_start()
-            .gap(rems(0.75))
+            .gap(cx.theme().spacing.sm)
             .child(sliders)
             .child(render_plane(&state, current, kind, size, cx)),
         )

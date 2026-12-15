@@ -414,6 +414,7 @@ impl DatePicker {
 impl RenderOnce for DatePicker {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let number_of_months = self.number_of_months.max(1);
+    let spacing = cx.theme().spacing;
     self.state.update(cx, |state, cx| {
       // Write back only on change to avoid a redundant state update every
       // frame.
@@ -462,7 +463,7 @@ impl RenderOnce for DatePicker {
           // button is rendered at `self.size`, so the reservation must use the
           // same tier's `component_height` (not the smaller one).
           .when(show_clean, |this| {
-            this.pr(self.size.component_height() + rems(0.25))
+            this.pr(self.size.component_height() + spacing.x2s)
           })
           .child(
             div()
@@ -535,28 +536,32 @@ impl RenderOnce for DatePicker {
         .trigger(trigger)
         .content(move |_, _window, cx| {
           h_flex()
-            .gap_3()
+            .gap(cx.theme().spacing.sm)
             .items_start()
             .when_some(presets.clone(), |this, presets| {
-              this.child(v_flex().my_1().gap_2().justify_end().children(
-                presets.into_iter().enumerate().map(|(ix, preset)| {
-                  Button::new(("preset", ix))
-                    // Presets are part of the picker popover, so they follow
-                    // the picker's size tier like the trigger and calendar.
-                    .with_size(size)
-                    .flat()
-                    .tab_stop(false)
-                    .label(preset.label.clone())
-                    .on_click({
-                      let state = state_for_popover.clone();
-                      move |_, window, cx| {
-                        state.update(cx, |state, cx| {
-                          state.select_preset(&preset, window, cx);
-                        });
-                      }
-                    })
-                }),
-              ))
+              this.child(
+                v_flex()
+                  .my(cx.theme().spacing.x2s)
+                  .gap(cx.theme().spacing.xs)
+                  .justify_end()
+                  .children(presets.into_iter().enumerate().map(|(ix, preset)| {
+                    Button::new(("preset", ix))
+                      // Presets are part of the picker popover, so they follow
+                      // the picker's size tier like the trigger and calendar.
+                      .with_size(size)
+                      .flat()
+                      .tab_stop(false)
+                      .label(preset.label.clone())
+                      .on_click({
+                        let state = state_for_popover.clone();
+                        move |_, window, cx| {
+                          state.update(cx, |state, cx| {
+                            state.select_preset(&preset, window, cx);
+                          });
+                        }
+                      })
+                  })),
+              )
             })
             .child(
               Calendar::new(&state_for_popover.read(cx).calendar)
