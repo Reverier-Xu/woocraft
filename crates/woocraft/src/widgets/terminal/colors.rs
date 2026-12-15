@@ -37,9 +37,9 @@ impl TerminalPalette {
   ///   [`crate::ThemeColors`] does not carry a dedicated magenta entry.
   /// - Bright variants lighten the base colors; dim variants darken them.
   pub fn from_theme(theme: &crate::Theme) -> Self {
-    let colors = &theme.colors;
-    let tokens = &theme.tokens;
-    let magenta = tokens.syntax_color_in_mode(300.0, theme.mode.is_dark());
+    let colors = theme.colors();
+    let tokens = theme.tokens();
+    let magenta = tokens.syntax_color_in_mode(300.0, theme.is_dark());
 
     let base = [
       colors.editor_background, // black

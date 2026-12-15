@@ -219,7 +219,7 @@ impl RenderOnce for Switch {
     // The same tint a slider's pill takes, at the same translucency: the rail's
     // fill shows through the pill instead of being covered by an opaque block,
     // and hover makes it a little more solid as well as a little longer.
-    let thumb_color = crate::thumb_color(&cx.theme().colors, active_color, hover_t)
+    let thumb_color = crate::thumb_color(cx.theme().colors(), active_color, hover_t)
       .opacity(crate::THUMB_OPACITY_REST + crate::THUMB_OPACITY_HOVER * hover_t);
 
     // One normalized progress drives the thumb slide and the filled track.

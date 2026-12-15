@@ -712,7 +712,7 @@ impl RenderOnce for TitleBar {
       }
     });
     let icon = icon.unwrap_or_else(|| Icon::new(IconName::Apps));
-    let theme_icon = if cx.theme().mode.is_dark() {
+    let theme_icon = if cx.theme().is_dark() {
       IconName::WeatherSunny
     } else {
       IconName::WeatherMoon
@@ -909,7 +909,7 @@ impl RenderOnce for TitleBar {
                       handler(event, window, cx);
                       window.refresh();
                     } else {
-                      let next = if cx.theme().mode.is_dark() {
+                      let next = if cx.theme().is_dark() {
                         ThemeMode::Light
                       } else {
                         ThemeMode::Dark

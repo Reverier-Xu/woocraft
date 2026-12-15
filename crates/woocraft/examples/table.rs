@@ -420,7 +420,7 @@ impl TableWindow {
 
 impl Render for TableWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().mode.is_dark();
+    let is_dark = cx.theme().is_dark();
     let selected_info = {
       let table = self.table_state.read(cx);
       if let Some((row, col)) = table.selected_cell() {

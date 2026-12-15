@@ -172,6 +172,13 @@ impl<E: Styled> StyledExt for E {}
 
 /// Component sizing scale ordered `Small < Medium < Large`; the derived [`Ord`]
 /// matches the variant order, which [`Size::max`]/[`Size::min`] rely on.
+///
+/// [`Size`] owns the *component and container tier* geometry (text/icon size,
+/// control height, padding, gap, radius, border) per step. Global
+/// surface/container radii, spacing, elevation and semantic tokens belong to
+/// [`crate::Theme`]; the two stay coherent because `Theme::radius` equals
+/// `Size::Medium::component_radius()` and `Theme::radius_container` equals
+/// `Size::Medium::container_radius()`.
 #[derive(Clone, Default, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 pub enum Size {
   Small,

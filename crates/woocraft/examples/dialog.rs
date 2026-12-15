@@ -23,7 +23,7 @@ impl DialogWindow {
 impl Render for DialogWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let this = cx.entity().clone();
-    let is_dark = cx.theme().mode.is_dark();
+    let is_dark = cx.theme().is_dark();
 
     window_border().child(
       v_flex()

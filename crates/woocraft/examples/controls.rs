@@ -628,7 +628,7 @@ impl ControlsWindow {
   }
 
   fn render_overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().mode.is_dark();
+    let is_dark = cx.theme().is_dark();
 
     v_flex().gap_4()
     .child(

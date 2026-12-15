@@ -129,8 +129,8 @@ struct HighlightThemeSource {
 impl HighlightThemeSource {
   fn new(theme: &crate::Theme) -> Self {
     Self {
-      mode: theme.mode,
-      tokens: theme.tokens,
+      mode: theme.mode(),
+      tokens: *theme.tokens(),
     }
   }
 }

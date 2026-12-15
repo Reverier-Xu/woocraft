@@ -621,7 +621,7 @@ impl HighlightTheme {
   }
 
   pub fn from_theme(theme: &crate::Theme) -> Self {
-    Self::from_tokens_with_mode(theme.tokens, theme.mode)
+    Self::from_tokens_with_mode(*theme.tokens(), theme.mode())
   }
 
   pub fn default_dark() -> Arc<Self> {

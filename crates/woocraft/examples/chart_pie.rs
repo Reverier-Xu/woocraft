@@ -81,13 +81,13 @@ impl Render for ChartWindow {
               .child(
                 woocraft::Button::new("pie-theme-light")
                   .label("Light")
-                  .selected(!cx.theme().mode.is_dark())
+                  .selected(!cx.theme().is_dark())
                   .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
               )
               .child(
                 woocraft::Button::new("pie-theme-dark")
                   .label("Dark")
-                  .selected(cx.theme().mode.is_dark())
+                  .selected(cx.theme().is_dark())
                   .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
               ),
           ),
@@ -99,7 +99,7 @@ impl Render for ChartWindow {
           .child(
             v_flex()
               .flex_1()
-              .rounded(cx.theme().radius_lg)
+              .rounded(cx.theme().radius_container)
               .border_1()
               .border_color(cx.theme().border)
               .bg(cx.theme().card)
@@ -116,7 +116,7 @@ impl Render for ChartWindow {
           .child(
             v_flex()
               .flex_1()
-              .rounded(cx.theme().radius_lg)
+              .rounded(cx.theme().radius_container)
               .border_1()
               .border_color(cx.theme().border)
               .bg(cx.theme().card)
@@ -133,7 +133,7 @@ impl Render for ChartWindow {
       )
       .child(
         v_flex()
-          .rounded(cx.theme().radius_lg)
+          .rounded(cx.theme().radius_container)
           .border_1()
           .border_color(cx.theme().border)
           .bg(cx.theme().card)

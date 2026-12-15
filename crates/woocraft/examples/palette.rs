@@ -438,7 +438,7 @@ fn section(title: &'static str, colors: Vec<(&'static str, Hsla)>, cx: &App) -> 
 }
 
 fn syntax_sections(theme: &Theme) -> Vec<(&'static str, Vec<(&'static str, Hsla)>)> {
-  let s: SyntaxTokenHues = theme.tokens.syntax;
+  let s: SyntaxTokenHues = theme.tokens().syntax;
   let c = |hue: f32| theme.color_for_hue(hue);
   vec![(
     "Syntax Hues",
@@ -490,9 +490,9 @@ fn syntax_sections(theme: &Theme) -> Vec<(&'static str, Vec<(&'static str, Hsla)
 impl Render for PaletteWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let theme = cx.theme();
-    let colors = theme.colors;
-    let tokens = theme.tokens;
-    let is_dark = theme.mode.is_dark();
+    let colors = theme.colors();
+    let tokens = theme.tokens();
+    let is_dark = theme.is_dark();
 
     let sections = vec![
       (
@@ -646,7 +646,7 @@ impl Render for PaletteWindow {
                     tokens.info,
                   )),
               )
-              .child(hue_bar(&tokens, is_dark, cx))
+              .child(hue_bar(tokens, is_dark, cx))
               .children(
                 sections
                   .into_iter()

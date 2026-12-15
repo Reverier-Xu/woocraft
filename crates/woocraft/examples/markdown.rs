@@ -134,7 +134,7 @@ impl MarkdownWindow {
 
 impl Render for MarkdownWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().mode.is_dark();
+    let is_dark = cx.theme().is_dark();
     let last_link = self.last_link.clone();
     let last_clicked = self
       .last_link

@@ -112,7 +112,7 @@ impl Render for MenuWindow {
             Button::new("theme-toggle")
               .label("Toggle Theme")
               .on_click(|_, _, cx| {
-                let mode = if cx.theme().mode.is_dark() {
+                let mode = if cx.theme().is_dark() {
                   ThemeMode::Light
                 } else {
                   ThemeMode::Dark

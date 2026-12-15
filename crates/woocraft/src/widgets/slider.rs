@@ -1271,14 +1271,14 @@ impl RenderOnce for Slider {
       // The control's own ink, tinted with the fill it belongs to — the same
       // thumb a switch draws, so the two controls cannot drift apart. The pill
       // is translucent so the rail's fill shows through it.
-      color: crate::thumb_color(&cx.theme().colors, cx.theme().primary, hover_t)
+      color: crate::thumb_color(cx.theme().colors(), cx.theme().primary, hover_t)
         .opacity(THUMB_OPACITY_REST + THUMB_OPACITY_HOVER * hover_t),
     };
 
     // The same pill tinted with the warning colour, so a pending value reads as
     // a thumb rather than as a different kind of mark.
     let pending_pill = ThumbPill {
-      color: crate::thumb_color(&cx.theme().colors, cx.theme().warning, hover_t)
+      color: crate::thumb_color(cx.theme().colors(), cx.theme().warning, hover_t)
         .opacity(THUMB_OPACITY_REST + THUMB_OPACITY_HOVER),
       ..pill
     };

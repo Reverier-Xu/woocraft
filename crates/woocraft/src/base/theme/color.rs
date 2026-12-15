@@ -192,6 +192,28 @@ pub struct ThemeColors {
   pub drag_border: Hsla,
   pub drop_target: Hsla,
   pub tiles: Hsla,
+  /// A recessed surface one step below the page — an input well, an inset
+  /// code block, a table header. Solved, not an alpha, so it recesses the same
+  /// amount on the page and inside a popover.
+  pub sunken: Hsla,
+  /// A faint recessed surface for de-emphasised regions — inline code, image
+  /// placeholders, alternating table stripes, block-quote fills.
+  pub muted: Hsla,
+  /// Background of inline code; alias of [`Self::muted`].
+  pub inline_code: Hsla,
+  /// Text colour of placeholders (empty-input hints, missing assets): the
+  /// secondary-text tone, solved against the page.
+  pub placeholder: Hsla,
+  /// Background of an alternating table row; alias of [`Self::muted`].
+  pub table_stripe: Hsla,
+  /// The focus ring drawn around a focused control. Belongs to the focus
+  /// language, like the caret.
+  pub focus_ring: Hsla,
+  /// The modal scrim. A translucent black overlay: it composites over
+  /// *arbitrary* content, so it cannot be solved against a known surface and
+  /// is one of the few tokens that is translucent by design (see
+  /// [`super::tokens::opacity`]).
+  pub scrim: Hsla,
 }
 
 /// Syntax token hues used by the editor highlighter.
@@ -760,6 +782,13 @@ pub fn thumb_color(colors: &ThemeColors, fill: Hsla, hover: f32) -> Hsla {
 /// How far a thumb is tinted toward the fill it belongs to.
 const THUMB_TINT: f64 = 0.2;
 
+/// Opacity of the modal scrim.
+///
+/// A scrim composites over arbitrary content (the whole window behind a modal),
+/// so unlike a solved surface token it has no single surface to solve against:
+/// it dims by a fixed amount in both modes. See [`ThemeColors::scrim`].
+const SCRIM_ALPHA: f32 = 0.5;
+
 /// Multiplies a color's alpha by `factor` instead of replacing it.
 fn scale_alpha(color: Hsla, factor: f32) -> Hsla {
   Hsla {
@@ -959,6 +988,28 @@ impl ThemeColors {
     let drag_border = hct_to_hsla(primary, 1.0);
     let tiles = hct_to_hsla(card, 1.0);
 
+    // The surface hierarchy below the page. `sunken` is a full recess (an
+    // input well, a code block); `muted` is a faint recess that text can sit
+    // on (inline code, table stripes, quotes). Both are solved washes, so they
+    // recess by the same amount in both modes and on any surface.
+    let sunken = hct_to_hsla(background.foreground(Contrast::SURFACE), 1.0);
+    let muted = hct_to_hsla(background.foreground(Contrast::HINT), 1.0);
+    let inline_code = muted;
+    let table_stripe = muted;
+    // Placeholder text is the same secondary-text tone as `muted_foreground`;
+    // the two names read the same, so a placeholder never competes with a
+    // label but stays legible.
+    let placeholder = muted_foreground;
+    // The focus ring is the focus language, one with the caret.
+    let focus_ring = hct_to_hsla(primary, 1.0);
+    // The modal scrim: a translucent black overlay. It dims arbitrary content,
+    // so there is no single surface to solve against — a documented constant,
+    // not a solved tone.
+    let scrim = Hsla {
+      a: SCRIM_ALPHA,
+      ..Hsla::black()
+    };
+
     Self {
       background: hct_to_hsla(background, 1.0),
       foreground: hct_to_hsla(foreground, 1.0),
@@ -1012,6 +1063,13 @@ impl ThemeColors {
       drag_border,
       drop_target,
       tiles,
+      sunken,
+      muted,
+      inline_code,
+      placeholder,
+      table_stripe,
+      focus_ring,
+      scrim,
     }
   }
 
@@ -1075,6 +1133,13 @@ impl ThemeColors {
       drag_border: scale_alpha(self.drag_border, alpha),
       drop_target: scale_alpha(self.drop_target, alpha),
       tiles: scale_alpha(self.tiles, alpha),
+      sunken: scale_alpha(self.sunken, alpha),
+      muted: scale_alpha(self.muted, alpha),
+      inline_code: scale_alpha(self.inline_code, alpha),
+      placeholder: scale_alpha(self.placeholder, alpha),
+      table_stripe: scale_alpha(self.table_stripe, alpha),
+      focus_ring: scale_alpha(self.focus_ring, alpha),
+      scrim: scale_alpha(self.scrim, alpha),
     }
   }
 
@@ -1905,6 +1970,14 @@ mod tests {
         ("scrollbar", colors.scrollbar, page, Contrast::SURFACE),
         ("drop_target", colors.drop_target, page, Contrast::SURFACE),
         ("selection", colors.selection, page, Contrast::SELECTION),
+        ("sunken", colors.sunken, page, Contrast::SURFACE),
+        ("muted", colors.muted, page, Contrast::HINT),
+        (
+          "placeholder",
+          colors.placeholder,
+          page,
+          Contrast::SECONDARY_TEXT,
+        ),
         (
           "tab_bar_segmented",
           colors.tab_bar_segmented,
@@ -2007,6 +2080,12 @@ mod tests {
         drag_border,
         drop_target,
         tiles,
+        sunken,
+        muted,
+        inline_code,
+        placeholder,
+        table_stripe,
+        focus_ring,
       );
     }
   }
@@ -2511,6 +2590,64 @@ mod tests {
           "series {a}° and {b}° are only {distance:.1} apart"
         );
       }
+    }
+  }
+
+  /// The recessed surfaces sit below the page by their declared contract.
+  #[test]
+  fn the_surface_hierarchy_is_recessed() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      let page = hct_of_hsla(colors.background).tone().value();
+
+      for (name, surface) in [("sunken", colors.sunken), ("muted", colors.muted)] {
+        let tone = hct_of_hsla(surface).tone().value();
+        if is_dark {
+          assert!(
+            tone > page,
+            "{name} is recessed (lighter) on a dark page: {tone:.1} vs {page:.1}"
+          );
+        } else {
+          assert!(
+            tone < page,
+            "{name} is recessed (darker) on a light page: {tone:.1} vs {page:.1}"
+          );
+        }
+      }
+
+      // The aliases are the same colour, not near-misses.
+      assert_eq!(colors.inline_code, colors.muted);
+      assert_eq!(colors.table_stripe, colors.muted);
+    }
+  }
+
+  /// The focus ring and placeholder follow the focus/secondary conventions.
+  #[test]
+  fn focus_ring_and_placeholder_follow_their_conventions() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      assert_eq!(colors.focus_ring, colors.caret);
+      assert_eq!(colors.focus_ring, colors.primary);
+      assert_eq!(colors.placeholder, colors.muted_foreground);
+    }
+  }
+
+  /// The scrim is a translucent black overlay in both modes.
+  #[test]
+  fn the_scrim_is_a_translucent_black_overlay() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      let scrim = colors.scrim;
+      assert!(
+        scrim.a > 0.0 && scrim.a < 1.0,
+        "the scrim is translucent, got alpha {} (dark: {is_dark})",
+        scrim.a
+      );
+      let rgb = scrim.to_rgb();
+      assert!(
+        rgb.r <= 0.001 && rgb.g <= 0.001 && rgb.b <= 0.001,
+        "the scrim is black ink, not a tint (dark: {is_dark})"
+      );
     }
   }
 }

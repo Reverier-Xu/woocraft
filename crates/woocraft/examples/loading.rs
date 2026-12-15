@@ -133,7 +133,7 @@ impl LoadingWindow {
 
 impl Render for LoadingWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().mode.is_dark();
+    let is_dark = cx.theme().is_dark();
     window_border().child(
       v_flex()
         .size_full()

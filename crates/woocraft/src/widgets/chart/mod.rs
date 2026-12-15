@@ -34,8 +34,8 @@ pub(super) fn palette(index: usize, cx: &App) -> Hsla {
   if index == 0 {
     theme.primary
   } else {
-    let series = theme.tokens.series;
+    let series = theme.tokens().series;
     let hue = series[(index - 1) % series.len()];
-    theme.tokens.fill_color_in_mode(hue, theme.mode.is_dark())
+    theme.tokens().fill_color_in_mode(hue, theme.is_dark())
   }
 }

@@ -534,7 +534,7 @@ impl Render for EditorDockExample {
               Button::new("dock-theme")
                 .label("Toggle Theme")
                 .on_click(|_, _, cx| {
-                  let next = if cx.theme().mode.is_dark() {
+                  let next = if cx.theme().is_dark() {
                     ThemeMode::Light
                   } else {
                     ThemeMode::Dark

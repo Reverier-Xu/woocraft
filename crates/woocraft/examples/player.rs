@@ -2563,7 +2563,7 @@ fn main() {
       // The control panel is always taller than the window, so keep its
       // scrollbar visible instead of fading it out: without it the clipped
       // bottom edge reads as broken layout rather than as scrollable content.
-      Theme::global_mut(cx).scrollbar_show = ScrollbarShow::Always;
+      Theme::set_scrollbar_show(ScrollbarShow::Always, cx);
 
       let bounds = Bounds::centered(None, gpui::Size::new(px(960.0), px(640.0)), cx);
       let launch = launch.clone();
