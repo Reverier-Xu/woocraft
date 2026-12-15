@@ -148,10 +148,15 @@ fn write_generated_file(out: &mut fs::File, entries: &[(String, String)]) -> std
   writeln!(out, "    fn path(self) -> SharedString {{")?;
   writeln!(out, "        match self {{")?;
   for (variant, path) in entries {
-    writeln!(out, "            Self::{variant} => \"{path}\",")?;
+    // The asset paths are compile-time string literals, so build them with
+    // `new_static`: paths exceed the inline `SmolStr` length, so a plain
+    // `.into()` would allocate on every `Icon::new(IconName::…)`.
+    writeln!(
+      out,
+      "            Self::{variant} => SharedString::new_static(\"{path}\"),"
+    )?;
   }
   writeln!(out, "        }}")?;
-  writeln!(out, "        .into()")?;
   writeln!(out, "    }}")?;
   writeln!(out, "}}")?;
 

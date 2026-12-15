@@ -54,26 +54,67 @@ impl FontOverrides {
 
 /// Immutable snapshot of the current font configuration, shared by `Arc` so
 /// render-path readers clone a pointer instead of deep-copying the override
-/// family list on every call. `override_fallbacks` is prebuilt from
-/// [`FontOverrides::fallbacks`] at write time (see [`set_font_overrides`])
-/// so readers never rebuild it; `None` means no fallback override is set and
-/// the platform default applies.
+/// family list on every call. The derived values — the fully-built default
+/// [`Font`] and the terminal fallback chain — are prebuilt at write time (see
+/// [`set_font_overrides`]) so `default_font` and `terminal_font_fallbacks`
+/// clone instead of re-running the platform probe on every call.
 #[derive(Clone, Default)]
 struct FontSnapshot {
   overrides: FontOverrides,
   override_fallbacks: Option<FontFallbacks>,
+  /// The default UI font, including its fallback chain.
+  default_font: Font,
+  /// The terminal fallback chain (icon family + monospace platform chain),
+  /// cached so a terminal prepaint does not rebuild it per frame.
+  terminal_font_fallbacks: Option<FontFallbacks>,
 }
 
 static OVERRIDES: LazyLock<RwLock<Arc<FontSnapshot>>> =
-  LazyLock::new(|| RwLock::new(Arc::new(FontSnapshot::default())));
+  LazyLock::new(|| RwLock::new(Arc::new(build_snapshot(FontOverrides::default()))));
 
 /// Returns the current font snapshot, cloning an `Arc` rather than the
 /// configuration itself.
 fn font_snapshot() -> Arc<FontSnapshot> {
   OVERRIDES
     .read()
-    .expect("font overrides lock should not be poisoned")
+    .unwrap_or_else(|poisoned| poisoned.into_inner())
     .clone()
+}
+
+/// Builds the complete font snapshot from an override set, precomputing the
+/// default font and terminal fallback chain so readers never re-run the
+/// platform probe.
+fn build_snapshot(overrides: FontOverrides) -> FontSnapshot {
+  let override_fallbacks = overrides
+    .fallbacks
+    .as_ref()
+    .map(|fallbacks| FontFallbacks::from_fonts(fallbacks.clone()));
+
+  let default_font = Font {
+    family: overrides
+      .family
+      .clone()
+      .unwrap_or_else(|| SharedString::from(DEFAULT_FONT_FAMILY)),
+    weight: FontWeight::NORMAL,
+    style: FontStyle::Normal,
+    features: FontFeatures::default(),
+    fallbacks: match &override_fallbacks {
+      Some(fallbacks) => Some(fallbacks.clone()),
+      None => platform_font_fallbacks(),
+    },
+  };
+
+  let terminal_font_fallbacks = match &override_fallbacks {
+    Some(fallbacks) => Some(fallbacks.clone()),
+    None => terminal_fallback_chain(),
+  };
+
+  FontSnapshot {
+    overrides,
+    override_fallbacks,
+    default_font,
+    terminal_font_fallbacks,
+  }
 }
 
 /// Replaces the application-wide font overrides.
@@ -83,16 +124,9 @@ fn font_snapshot() -> Arc<FontSnapshot> {
 /// [`default_font`], the flex layout helpers, and the terminal widget
 /// (whose own font family setting, when set, still takes precedence).
 pub fn set_font_overrides(overrides: FontOverrides) {
-  let override_fallbacks = overrides
-    .fallbacks
-    .as_ref()
-    .map(|fallbacks| FontFallbacks::from_fonts(fallbacks.clone()));
   *OVERRIDES
     .write()
-    .expect("font overrides lock should not be poisoned") = Arc::new(FontSnapshot {
-    overrides,
-    override_fallbacks,
-  });
+    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(build_snapshot(overrides));
 }
 
 /// Returns a snapshot of the current application font overrides.
@@ -110,23 +144,11 @@ pub fn font_fallbacks_with(platform_default: Option<FontFallbacks>) -> Option<Fo
 }
 
 /// The default UI font: the overridden or embedded primary family, with
-/// overridden or platform-discovered fallbacks.
+/// overridden or platform-discovered fallbacks. The result is cached in the
+/// font snapshot, so this clones a prebuilt [`Font`] instead of re-running the
+/// platform probe.
 pub fn default_font() -> Font {
-  let snapshot = font_snapshot();
-  Font {
-    family: snapshot
-      .overrides
-      .family
-      .clone()
-      .unwrap_or_else(|| SharedString::from(DEFAULT_FONT_FAMILY)),
-    weight: FontWeight::NORMAL,
-    style: FontStyle::Normal,
-    features: FontFeatures::default(),
-    fallbacks: match &snapshot.override_fallbacks {
-      Some(fallbacks) => Some(fallbacks.clone()),
-      None => platform_font_fallbacks(),
-    },
-  }
+  font_snapshot().default_font.clone()
 }
 
 /// Results of the fontconfig probe for `sans-serif`, kept for the life of the
@@ -194,8 +216,16 @@ pub fn platform_monospace_font_fallbacks() -> Option<FontFallbacks> {
 /// icon codepoints resolve through this single shared fallback face instead
 /// of being duplicated into every text face of the family. Application
 /// fallback overrides ([`set_font_overrides`]) replace the whole chain —
-/// including the icon family — when set.
+/// including the icon family — when set. The result is cached in the font
+/// snapshot, so a terminal prepaint clones it instead of rebuilding the
+/// icon+CJK chain per frame.
 pub fn terminal_font_fallbacks() -> Option<FontFallbacks> {
+  font_snapshot().terminal_font_fallbacks.clone()
+}
+
+/// The terminal fallback chain (icon family + monospace platform chain),
+/// built once when the font snapshot is constructed.
+fn terminal_fallback_chain() -> Option<FontFallbacks> {
   // The embedded icon family goes first so Nerd Font codepoints resolve
   // before the CJK chain; fontconfig's monospace families only exist on
   // Linux, so elsewhere the symbol font stands alone.
@@ -316,6 +346,17 @@ mod tests {
       fallbacks.fallback_list().first().map(String::as_str),
       Some(crate::SYMBOLS_FONT_FAMILY),
     );
+  }
+
+  /// The default snapshot prebuilds the default font, so `default_font` returns
+  /// the embedded family (not an empty `Font::default()` from an unbuilt
+  /// snapshot) and the terminal fallback chain is populated up front.
+  #[test]
+  fn default_font_is_the_embedded_family_from_the_snapshot() {
+    let font = default_font();
+    assert_eq!(font.family.as_ref(), DEFAULT_FONT_FAMILY);
+    assert_eq!(font.weight, FontWeight::NORMAL);
+    assert_eq!(font.style, FontStyle::Normal);
   }
 
   #[cfg(target_os = "linux")]

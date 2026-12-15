@@ -57,7 +57,7 @@ fn debug_validate_icon_path(path: &SharedString, cx: &App) {
   {
     let validated = validated_icon_paths()
       .read()
-      .expect("icon validation cache poisoned");
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
     if validated.contains(path) {
       return;
     }
@@ -67,7 +67,7 @@ fn debug_validate_icon_path(path: &SharedString, cx: &App) {
     Ok(Some(_)) => {
       let mut validated = validated_icon_paths()
         .write()
-        .expect("icon validation cache poisoned");
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
       validated.insert(path.clone());
     }
     Ok(None) => {
@@ -97,7 +97,7 @@ pub fn register_icon(name: impl Into<SharedString>, path: impl Into<SharedString
   let path = path.into();
   let mut registry = custom_icon_registry()
     .write()
-    .expect("custom icon registry poisoned");
+    .unwrap_or_else(|poisoned| poisoned.into_inner());
   registry.insert(name, path);
   HAS_CUSTOM_ICONS.store(true, Ordering::Release);
 }
@@ -109,7 +109,7 @@ pub fn register_icon(name: impl Into<SharedString>, path: impl Into<SharedString
 pub fn unregister_icon(name: &str) -> Option<SharedString> {
   let mut registry = custom_icon_registry()
     .write()
-    .expect("custom icon registry poisoned");
+    .unwrap_or_else(|poisoned| poisoned.into_inner());
   let removed = registry.remove(name);
   HAS_CUSTOM_ICONS.store(!registry.is_empty(), Ordering::Release);
   removed
@@ -119,7 +119,7 @@ pub fn unregister_icon(name: &str) -> Option<SharedString> {
 pub fn clear_custom_icons() {
   let mut registry = custom_icon_registry()
     .write()
-    .expect("custom icon registry poisoned");
+    .unwrap_or_else(|poisoned| poisoned.into_inner());
   registry.clear();
   HAS_CUSTOM_ICONS.store(false, Ordering::Release);
 }
@@ -133,7 +133,7 @@ pub fn custom_icon_path(name: &str) -> Option<SharedString> {
   }
   let registry = custom_icon_registry()
     .read()
-    .expect("custom icon registry poisoned");
+    .unwrap_or_else(|poisoned| poisoned.into_inner());
   registry.get(name).cloned()
 }
 
@@ -388,5 +388,25 @@ impl Render for Icon {
       self.style.clone(),
       window,
     )
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{IconName, IconNamed};
+
+  /// The generated `IconName::path` values are compile-time asset paths built
+  /// with `SharedString::new_static` (see `build.rs`), so constructing an icon
+  /// does not allocate a fresh path string per render.
+  #[test]
+  fn every_builtin_icon_has_a_static_asset_path() {
+    for icon in IconName::all() {
+      let path = (*icon).path();
+      assert!(
+        path.starts_with("tech.woooo.woocraft/assets/icons/"),
+        "{icon:?} -> {path}"
+      );
+      assert!(path.ends_with(".svg"), "{icon:?} -> {path}");
+    }
   }
 }
