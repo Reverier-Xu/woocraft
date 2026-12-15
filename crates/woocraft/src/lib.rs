@@ -23,8 +23,9 @@ mod assets;
 pub use assets::*;
 pub use base::*;
 pub use i18n::{
-  SUPPORTED_LOCALES, WOOCRAFT_I18N_DOMAIN, available_locales, extend_locale, load_locale, locale,
-  locale_display_name, normalize_locale, set_locale, translate, translate_in_locale,
+  DEFAULT_LOCALE, SUPPORTED_LOCALES, WOOCRAFT_I18N_DOMAIN, available_locales, clear_custom_locales,
+  custom_locales, custom_translations, detect_locale, extend_locale, has_translation, load_locale,
+  locale, locale_display_name, normalize_locale, remove_locale, set_locale, translation_generation,
 };
 pub use widgets::*;
 #[cfg(feature = "terminal")]

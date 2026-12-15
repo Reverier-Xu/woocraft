@@ -36,7 +36,7 @@ on crates.io:
 
 ```toml
 [dependencies]
-woocraft = "0.8"
+woocraft = "0.11"
 ```
 
 To use directly from this repository:
@@ -86,31 +86,58 @@ Example sources are located in `crates/woocraft/examples/`.
 ## Internationalization (i18n)
 
 Built-in locales: the 28 entries of `woocraft::SUPPORTED_LOCALES` (East
-Asian, major European and major South-East Asian languages). Applications
-narrow that list or add their own with `load_locale` / `extend_locale`.
+Asian, major European and major South-East Asian languages).
+`woocraft::DEFAULT_LOCALE` is `en-us`.
 
-By default, locale is detected from `LC_ALL` / `LANG` and normalized to one of
-the supported values above.
-
-Component strings are looked up with `woocraft::translate`. It accepts a bare
-key (`menu.file`), a fully qualified key, or an application key registered
-through `load_locale` / `extend_locale`, and returns anything it cannot resolve
-unchanged — so widgets that take a label can be handed either a key or literal
-text.
-
-You can also switch locale at runtime:
+Component strings are translated with the `t!` macro:
 
 ```rust
-woocraft::set_locale("zh-CN");
-let current = woocraft::locale();
+let title = woocraft::t!("title_bar.untitled");
+let greeting = woocraft::t!("Hello %{name}", name);
+let count = woocraft::t!("app.count", count = 3, item = "files");
+let localized = woocraft::t!("app.greeting", locale = "zh-hans", name = "世界");
 ```
 
-Load custom locale data and extend existing translations at runtime:
+`t!` accepts a bare key (`menu.file`), a fully qualified key, or an
+application key registered through `load_locale` / `extend_locale`. It returns
+a `gpui::SharedString`, caches resolved templates per `(locale, key)`, and
+interpolates `%{name}` placeholders (unmatched placeholders are left intact).
+Keys that do not resolve are returned unchanged, with interpolation applied,
+so widgets that take a label can be handed either a key or literal text.
+
+Locale handling:
+
+- `detect_locale` reads `LC_ALL`, `LC_MESSAGES` and `LANG` in that order;
+  `woocraft::init` applies it unless `set_locale` was called first.
+- `normalize_locale` trims, lowercases and hyphenates tags, aliases
+  language-only tags (`zh` → `zh-hans`, `pt` → `pt-br`), maps the POSIX
+  `C`/`POSIX` names to `en-us`, and preserves regional variants such as
+  `fr-ca` and `en-gb`.
+- `set_locale` switches the active locale at runtime; `locale` reads it,
+  defaulting to `en-us` before `init` or an explicit `set_locale`.
+- `available_locales` lists builtin and registered custom locales, while
+  `locale_display_name` returns a locale's native display name.
+- `load_locale` replaces a locale's translation table and `extend_locale`
+  merges into it; both accept any iterator of `(key, value)` pairs. Keys in
+  woocraft's domain may be written bare (`menu.file`) or fully qualified
+  (`tech.woooo.woocraft.menu.file`) — both are equivalent — and application
+  entries may override builtin translations.
+- `remove_locale` drops one custom locale, `clear_custom_locales` drops all of
+  them, and `custom_locales` / `custom_translations` inspect what is
+  registered.
+- `has_translation` checks whether a key resolves for a locale, while
+  `translation_generation` is a counter bumped whenever translations or the
+  active locale change.
+
+You can switch the locale at runtime and register custom translations:
 
 ```rust
 use std::collections::HashMap;
 
-let mut custom = HashMap::new();
+woocraft::set_locale("zh-CN");
+let current = woocraft::locale();
+
+let mut custom = HashMap::<String, String>::new();
 custom.insert("title_bar.untitled".into(), "Sans titre".into());
 woocraft::load_locale("fr-fr", custom);
 
@@ -140,7 +167,7 @@ Disable default features:
 
 ```toml
 [dependencies]
-woocraft = { version = "0.1.0", default-features = false }
+woocraft = { version = "0.11.0", default-features = false }
 ```
 
 ## Repository Layout

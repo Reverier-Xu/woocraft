@@ -16,7 +16,7 @@ use super::{
 use crate::{
   ActiveTheme, Disableable, ElementExt, Icon, IconName, Selectable, Sizable, Size, StyleSized as _,
   actions::SelectUp,
-  h_flex, translate, v_flex,
+  h_flex, t, v_flex,
   widgets::{
     button::{Button, ButtonVariants as _},
     editor::{
@@ -557,7 +557,7 @@ impl Render for SearchPanel {
             )
             .child(
               Button::new("replace-one")
-                .label(translate("editor.search.replace"))
+                .label(t!("editor.search.replace"))
                 .disabled(!has_matches)
                 .on_click(cx.listener(|this, _, window, cx| {
                   this.replace_next(window, cx);
@@ -565,7 +565,7 @@ impl Render for SearchPanel {
             )
             .child(
               Button::new("replace-all")
-                .label(translate("editor.search.replace_all"))
+                .label(t!("editor.search.replace_all"))
                 .disabled(!has_matches)
                 .on_click(cx.listener(|this, _, window, cx| {
                   this.replace_all(window, cx);

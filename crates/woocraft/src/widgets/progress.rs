@@ -18,7 +18,7 @@ use gpui::{
   StyleRefinement, Styled, Window, canvas, div, point, relative,
 };
 
-use crate::{ActiveTheme, Size, StyleSized, StyledExt, h_flex, translate, v_flex};
+use crate::{ActiveTheme, Size, StyleSized, StyledExt, h_flex, t, v_flex};
 
 #[derive(IntoElement)]
 /// Linear progress bar showing completion percentage.
@@ -51,7 +51,7 @@ impl Progress {
       color: None,
       track_color: None,
       text_color: None,
-      label: translate("common.loading").into(),
+      label: t!("common.loading"),
       style: StyleRefinement::default(),
       size: Size::default(),
     }

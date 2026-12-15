@@ -9,7 +9,7 @@ use gpui::{
 use super::player::{Player, Track, TrackKind};
 use crate::{
   ActiveTheme as _, Icon, IconLabel, IconName, Label, Sizable, Size, StyleSized, StyledExt,
-  TableThemeExt, Theme, h_flex, translate, v_flex,
+  TableThemeExt, Theme, h_flex, t, v_flex,
 };
 
 /// Width of the reserved leading marker slot of each row, in ems of the
@@ -85,7 +85,7 @@ impl RenderOnce for PlayerTrackMenu {
           .child(section_header(
             ("player-tracks-audio-header", id),
             IconName::Speaker2,
-            translate("media.audio").into(),
+            t!("media.audio"),
             size,
             &theme,
           ))
@@ -94,7 +94,7 @@ impl RenderOnce for PlayerTrackMenu {
             size,
             &theme,
             audio_selected.is_none(),
-            translate("media.off").into(),
+            t!("media.off"),
             None,
             {
               let player = player.clone();
@@ -128,7 +128,7 @@ impl RenderOnce for PlayerTrackMenu {
           .child(section_header(
             ("player-tracks-subtitle-header", id),
             IconName::ClosedCaption,
-            translate("media.subtitles").into(),
+            t!("media.subtitles"),
             size,
             &theme,
           ))
@@ -137,7 +137,7 @@ impl RenderOnce for PlayerTrackMenu {
             size,
             &theme,
             subtitle_selected.is_none(),
-            translate("media.off").into(),
+            t!("media.off"),
             None,
             {
               let player = player.clone();
@@ -181,7 +181,7 @@ fn track_label(track: &Track) -> SharedString {
     .clone()
     .or_else(|| track.lang.clone())
     .map(SharedString::from)
-    .unwrap_or_else(|| format!("{} {}", translate("media.track"), track.id).into())
+    .unwrap_or_else(|| format!("{} {}", t!("media.track"), track.id).into())
 }
 
 /// The secondary text a track row shows: the language when the title is the

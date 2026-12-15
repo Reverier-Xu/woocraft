@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::{
   Button, ButtonVariants as _, Disableable, Icon, IconName, PopupMenuItem, Sizable, Size,
-  StyleSized, StyledExt, Tooltip, h_flex, translate,
+  StyleSized, StyledExt, Tooltip, h_flex, t,
 };
 
 type PageClickHandler = dyn Fn(&usize, &mut Window, &mut App);
@@ -78,14 +78,14 @@ impl Pagination {
     let (id, label, icon, disabled) = if is_prev {
       (
         "prev",
-        SharedString::from(translate("pagination.previous")),
+        t!("pagination.previous"),
         IconName::ChevronLeft,
         current_page <= 1,
       )
     } else {
       (
         "next",
-        SharedString::from(translate("pagination.next")),
+        t!("pagination.next"),
         IconName::ChevronRight,
         current_page >= total_pages,
       )

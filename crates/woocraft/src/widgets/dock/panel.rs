@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::{DockArea, PanelInfo, PanelState, TabPanel, invalid_panel::InvalidPanel};
-use crate::{Button, IconName, PopupMenu, translate};
+use crate::{Button, IconName, PopupMenu, t};
 
 type PanelBuilderFn = dyn Fn(
   WeakEntity<DockArea>,
@@ -86,7 +86,7 @@ pub trait Panel: EventEmitter<PanelEvent> + Render + Focusable {
 
   /// The title of the panel
   fn title(&self, cx: &App) -> SharedString {
-    translate("dock.unnamed").into()
+    t!("dock.unnamed")
   }
 
   /// The icon of the panel, default is `IconName::Grid`

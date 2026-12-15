@@ -63,7 +63,7 @@ use super::{
 use crate::{
   ActiveTheme as _, Button, ButtonVariants as _, Icon, IconLabel, IconName, PopupMenu,
   PopupMenuItem, Sizable, Size, Slider, SliderEvent, SliderState, StyleSized, Theme, Tooltip,
-  h_flex, translate, v_flex,
+  h_flex, t, v_flex,
 };
 
 /// Playback speeds the default settings menu offers, ascending.
@@ -837,7 +837,7 @@ fn control_button(
 
 /// A translated tooltip label.
 fn tooltip(key: &str) -> SharedString {
-  translate(key).into()
+  t!(key)
 }
 
 /// The default settings menu: playback speed, checked against the live

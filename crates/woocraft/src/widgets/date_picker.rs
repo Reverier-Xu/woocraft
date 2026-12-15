@@ -41,7 +41,7 @@ use crate::{
   ActiveTheme, Button, ButtonVariants as _, Calendar, CalendarEvent, CalendarState, Date,
   Disableable, Icon, IconName, LocaleCache, Matcher, Popover, Sizable, Size, StyledExt as _,
   actions::{Cancel, Confirm},
-  h_flex, translate, v_flex,
+  h_flex, t, v_flex,
 };
 
 const CONTEXT: &str = "DatePicker";
@@ -59,7 +59,7 @@ static PLACEHOLDER: LocaleCache<SharedString> = LocaleCache::new();
 /// Translated default placeholder for the active locale, cached per locale so
 /// the per-frame render path avoids translation lookups and allocations.
 fn placeholder_text() -> SharedString {
-  PLACEHOLDER.get(|| SharedString::from(translate("date_picker.placeholder")))
+  PLACEHOLDER.get(|| t!("date_picker.placeholder"))
 }
 
 pub(crate) fn init(cx: &mut App) {

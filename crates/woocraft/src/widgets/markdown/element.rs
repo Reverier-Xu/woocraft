@@ -78,7 +78,7 @@ use super::{
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable as _, Divider, HighlightTheme,
   MenuExt as _, PopupMenu, PopupMenuItem, Sizable as _, StyledExt as _, SyntaxHighlighter, h_flex,
-  translate, v_flex,
+  t, v_flex,
 };
 
 /// Callback type used by [`Markdown::on_link_click`].
@@ -421,7 +421,7 @@ pub(super) fn render_code_block(
       ctx.id_prefix.clone(),
       id as u64 + 1,
     ))
-    .label(translate("markdown.copy_code"))
+    .label(t!("markdown.copy_code"))
     .small()
     .flat()
     .on_click(move |_, _, cx| {
@@ -795,7 +795,7 @@ fn render_image_placeholder(url: &str, title: &str, ctx: &RenderContext<'_>) -> 
             .rounded_sm()
             .bg(ctx.palette.border)
             .text_color(ctx.palette.muted_foreground)
-            .child(translate("markdown.image")),
+            .child(t!("markdown.image")),
         )
         .child(div().font_semibold().child(title.to_string())),
     )
@@ -1214,7 +1214,7 @@ impl RenderOnce for Markdown {
 
             let copy = {
               let selection = selection.clone();
-              PopupMenuItem::new(translate("markdown.copy"))
+              PopupMenuItem::new(t!("markdown.copy"))
                 .disabled(!has_selection)
                 .on_click(move |_, _, cx| {
                   if let Some(text) = selection.selected_text() {
@@ -1226,14 +1226,14 @@ impl RenderOnce for Markdown {
             // A link under the pointer gets its own copy action, matching what
             // readers expect from a right-click on a hyperlink.
             let copy_link = selection.hovered_link().map(|url| {
-              PopupMenuItem::new(translate("markdown.copy_link")).on_click(move |_, _, cx| {
+              PopupMenuItem::new(t!("markdown.copy_link")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
               })
             });
 
             let select_all = {
               let selection = selection.clone();
-              PopupMenuItem::new(translate("markdown.select_all")).on_click(move |_, _, cx| {
+              PopupMenuItem::new(t!("markdown.select_all")).on_click(move |_, _, cx| {
                 selection.select_all();
                 cx.refresh_windows();
               })

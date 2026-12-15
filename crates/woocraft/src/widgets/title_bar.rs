@@ -13,8 +13,8 @@ use gpui::{
 use crate::{
   ActiveTheme, Button, ButtonVariants, Icon, IconLabel, IconName, Popover, PopupMenu,
   PopupMenuItem, Sizable as _, Size, Slider, SliderEvent, SliderState, StyleSized, StyledExt,
-  Theme, ThemeMode, available_locales, h_flex, locale, locale_display_name, normalize_locale,
-  set_locale, translate,
+  Theme, ThemeMode, available_locales, h_flex, i18n::locale_candidates, locale,
+  locale_display_name, normalize_locale, set_locale, t,
 };
 
 type CloseWindowHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -88,6 +88,31 @@ where
     }
   }
   normalized
+}
+
+/// Returns the menu entry that represents `current_locale` in `languages`.
+///
+/// An exact normalized match wins; otherwise the first listed language along
+/// the locale's resolution chain is selected, so a regional tag such as
+/// `fr-CA` checks the shipped `fr-fr` entry unless the language menu offers
+/// `fr-ca` itself.
+fn selected_language(current_locale: &str, languages: &[String]) -> Option<String> {
+  let normalized = normalize_locale(current_locale);
+  if let Some(exact) = languages
+    .iter()
+    .find(|locale| locale.as_str() == normalized)
+  {
+    return Some(exact.clone());
+  }
+
+  locale_candidates(&normalized)
+    .into_iter()
+    .find_map(|candidate| {
+      languages
+        .iter()
+        .find(|locale| locale.as_str() == candidate)
+        .cloned()
+    })
 }
 
 /// Returns the zoom factor stepped towards `up` by [`ZOOM_STEP`], clamped to
@@ -681,7 +706,7 @@ impl RenderOnce for TitleBar {
     let title = title.unwrap_or_else(|| {
       let window_title = window.window_title();
       if window_title.is_empty() {
-        translate("title_bar.untitled").into()
+        t!("title_bar.untitled")
       } else {
         window_title.into()
       }
@@ -818,6 +843,7 @@ impl RenderOnce for TitleBar {
               let languages = languages
                 .or(languages_override)
                 .unwrap_or_else(available_locales);
+              let selected = selected_language(&current_locale, &languages);
               this.child(
                 Button::new("title-bar-language")
                   .flat()
@@ -830,8 +856,7 @@ impl RenderOnce for TitleBar {
                     let mut menu = menu;
                     for locale_name in &languages {
                       let locale_name = locale_name.clone();
-                      let is_selected = current_locale == locale_name
-                        || current_locale.starts_with(&(locale_name.clone() + "-"));
+                      let is_selected = selected.as_deref() == Some(locale_name.as_str());
                       let label = locale_display_name(&locale_name);
                       let on_language_button_click = on_language_button_click.clone();
                       menu = menu.item(PopupMenuItem::new(label).checked(is_selected).on_click(
@@ -988,5 +1013,53 @@ mod tests {
       TitleBar::clear_languages_override(cx);
       assert_eq!(TitleBar::languages_override(cx), None);
     });
+  }
+
+  #[test]
+  fn selected_language_prefers_exact_regional_entry() {
+    let languages = vec!["fr-ca".to_string(), "fr-fr".to_string()];
+    assert_eq!(
+      selected_language("fr-ca", &languages),
+      Some("fr-ca".to_string())
+    );
+    assert_eq!(
+      selected_language("fr_CA.UTF-8", &languages),
+      Some("fr-ca".to_string())
+    );
+  }
+
+  #[test]
+  fn selected_language_maps_regional_variants_to_shipped_defaults() {
+    let languages = vec![
+      "en-us".to_string(),
+      "fr-fr".to_string(),
+      "zh-hans".to_string(),
+      "zh-hant".to_string(),
+    ];
+    assert_eq!(
+      selected_language("fr-CA", &languages),
+      Some("fr-fr".to_string())
+    );
+    assert_eq!(
+      selected_language("fr_CA.UTF-8", &languages),
+      Some("fr-fr".to_string())
+    );
+    assert_eq!(
+      selected_language("en-GB", &languages),
+      Some("en-us".to_string())
+    );
+    assert_eq!(
+      selected_language("zh-TW", &languages),
+      Some("zh-hant".to_string())
+    );
+  }
+
+  #[test]
+  fn selected_language_returns_none_for_unknown_locale() {
+    let languages = vec!["en-us".to_string(), "fr-fr".to_string()];
+    assert_eq!(selected_language("xx-unknown", &languages), None);
+    // A locale whose language has no shipped entry anywhere in the menu also
+    // has no selection.
+    assert_eq!(selected_language("pt-PT", &languages), None);
   }
 }

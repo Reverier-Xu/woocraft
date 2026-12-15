@@ -36,8 +36,7 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Date, Disableable as _, Icon, IconName, Matcher,
-  Selectable, Sizable, Size, StyledExt as _, h_flex, local_today, month_days, opacity, translate,
-  v_flex,
+  Selectable, Sizable, Size, StyledExt as _, h_flex, local_today, month_days, opacity, t, v_flex,
 };
 
 /// i18n keys of the twelve month names, January first.
@@ -58,11 +57,13 @@ const MONTH_KEYS: [&str; 12] = [
 
 /// Single-entry per-locale cache for render-path translations.
 ///
-/// `translate` normalizes the locale and allocates a fresh `String` per call,
-/// which adds up on widgets that translate labels every frame. Cached values
-/// are rebuilt when the active locale changes.
+/// `t!` normalizes the locale and looks up the translation cache on every
+/// call, which adds up on widgets that translate labels every frame. Cached
+/// values are rebuilt when the active locale changes or when a runtime
+/// translation mutation bumps [`crate::translation_generation`], so
+/// `load_locale` / `extend_locale` overrides are picked up immediately.
 pub(crate) struct LocaleCache<T: Clone> {
-  cached: Mutex<Option<(String, T)>>,
+  cached: Mutex<Option<(u64, String, T)>>,
 }
 
 impl<T: Clone> LocaleCache<T> {
@@ -72,9 +73,11 @@ impl<T: Clone> LocaleCache<T> {
     }
   }
 
-  /// Returns the cached value for the active locale, rebuilding it via `build`
-  /// when the locale changed or nothing was cached yet.
+  /// Returns the cached value for the active locale and translation
+  /// generation, rebuilding it via `build` when either changed or nothing was
+  /// cached yet.
   pub(crate) fn get(&self, build: impl FnOnce() -> T) -> T {
+    let generation = crate::translation_generation();
     let locale = crate::locale();
     let locale: &str = &locale;
     let mut cached = self
@@ -82,10 +85,14 @@ impl<T: Clone> LocaleCache<T> {
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner());
     match cached.as_ref() {
-      Some((cached_locale, value)) if cached_locale.as_str() == locale => value.clone(),
+      Some((cached_generation, cached_locale, value))
+        if *cached_generation == generation && cached_locale.as_str() == locale =>
+      {
+        value.clone()
+      }
       _ => {
         let value = build();
-        *cached = Some((locale.to_string(), value.clone()));
+        *cached = Some((generation, locale.to_string(), value.clone()));
         value
       }
     }
@@ -96,7 +103,7 @@ static MONTH_NAMES: LocaleCache<[SharedString; 12]> = LocaleCache::new();
 
 /// Translated month names for the active locale, cached per locale.
 fn month_names() -> [SharedString; 12] {
-  MONTH_NAMES.get(|| MONTH_KEYS.map(|key| SharedString::from(translate(key))))
+  MONTH_NAMES.get(|| MONTH_KEYS.map(|key| t!(key)))
 }
 
 /// Cached month day matrices for the calendar day grid.
@@ -694,7 +701,7 @@ impl Calendar {
             h_flex().gap_0p5().justify_between().children(
               week_keys
                 .iter()
-                .map(|week| self.render_week(translate(*week), window, cx)),
+                .map(|week| self.render_week(t!(*week), window, cx)),
             ),
           )
           .children(days.iter().map(|week| {

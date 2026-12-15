@@ -17,7 +17,7 @@ use gpui::{
 pub use crate::widgets::editor::{InputEvent, InputState};
 use crate::{
   ActiveTheme as _, Button, ButtonVariants as _, Icon, IconName, MenuExt, PopupMenu, PopupMenuItem,
-  Sizable, Size, StyleSized as _, StyledExt as _, h_flex, translate,
+  Sizable, Size, StyleSized as _, StyledExt as _, h_flex, t,
   widgets::editor::{Copy, Cut, Paste, SelectAll},
 };
 
@@ -349,7 +349,7 @@ impl RenderOnce for Input {
           let select_all_state = input_state.clone();
           menu = menu
             .item(
-              PopupMenuItem::new(translate("input.context_menu.cut"))
+              PopupMenuItem::new(t!("input.context_menu.cut"))
                 .icon(IconName::Cut)
                 .disabled(!(is_enabled && has_selection))
                 .action(Box::new(Cut))
@@ -360,7 +360,7 @@ impl RenderOnce for Input {
                 }),
             )
             .item(
-              PopupMenuItem::new(translate("input.context_menu.copy"))
+              PopupMenuItem::new(t!("input.context_menu.copy"))
                 .icon(IconName::Copy)
                 .disabled(!has_selection)
                 .action(Box::new(Copy))
@@ -371,7 +371,7 @@ impl RenderOnce for Input {
                 }),
             )
             .item(
-              PopupMenuItem::new(translate("input.context_menu.paste"))
+              PopupMenuItem::new(t!("input.context_menu.paste"))
                 .icon(IconName::ClipboardPaste)
                 .disabled(!has_paste)
                 .action(Box::new(Paste))
@@ -383,7 +383,7 @@ impl RenderOnce for Input {
             )
             .separator()
             .item(
-              PopupMenuItem::new(translate("input.context_menu.select_all"))
+              PopupMenuItem::new(t!("input.context_menu.select_all"))
                 .icon(IconName::SelectAllOn)
                 .action(Box::new(SelectAll))
                 .on_click(move |_, window, cx| {

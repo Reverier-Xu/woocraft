@@ -48,7 +48,7 @@ use woocraft_colors::{Cam16, Hct, Tone, ViewingConditions};
 
 use crate::{
   ActiveTheme, Button, ButtonVariant, ButtonVariants, Disableable, ElementExt, Input, InputEvent,
-  InputState, Popover, Sizable, Size, StyledExt, contrasting_neutral, h_flex, translate, v_flex,
+  InputState, Popover, Sizable, Size, StyledExt, contrasting_neutral, h_flex, t, v_flex,
 };
 
 /// Upper bound of the chroma slider.
@@ -395,7 +395,7 @@ impl ColorPickerState {
     let initial_hex = self.resolved.rgba_hex.to_string();
     let hex_input = cx.new(|cx| {
       InputState::text_field(cx)
-        .placeholder(translate("color_picker.hex_placeholder"))
+        .placeholder(t!("color_picker.hex_placeholder"))
         .default_value(initial_hex.clone())
     });
     // Subscribing in-window lets the input event handler sync the display
@@ -1162,7 +1162,7 @@ fn render_plane(
       div()
         .text_size(size.text_size())
         .text_color(label)
-        .child(SharedString::from(translate(title))),
+        .child(t!(title)),
     )
     // Square: the plane is a chart of two equal-weight axes, so an oblong box
     // would distort the shape of the gamut boundary. The side is fixed rather
@@ -1257,7 +1257,7 @@ fn render_channel_row(
         .justify_between()
         .text_size(size.text_size())
         .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(translate(channel.i18n_key())))
+        .child(t!(channel.i18n_key()))
         .child(
           h_flex().items_center().gap(rems(0.375)).child(
             div()
@@ -1647,7 +1647,7 @@ fn normalize_degrees(value: f32) -> f32 {
 
 fn format_channel_value(channel: PickerChannel, value: f32) -> String {
   match channel {
-    PickerChannel::Hue => format!("{value:.0} {}", translate("color_picker.hue_unit")),
+    PickerChannel::Hue => format!("{value:.0} {}", t!("color_picker.hue_unit")),
     _ => format!("{value:.3}"),
   }
 }

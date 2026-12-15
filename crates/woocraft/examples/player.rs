@@ -94,7 +94,7 @@ use woocraft::{
   PlayerTrackMenu, PlayerTransport, PlayerView, PopupMenuItem, Presence, PropertyValue, Scroll,
   ScrollbarShow, SeekPreview, Sizable, Size, Slider, SliderEvent, SliderOrigin, SliderState,
   StyleSized, Switch, Theme, ThemeMode, TitleBar, Tooltip, Track, TrackKind, Transition,
-  TransportControl, VideoTransport, h_flex, init, translate, v_flex, window_border,
+  TransportControl, VideoTransport, h_flex, init, v_flex, window_border,
 };
 
 /// The decoder menu entries, as mpv `hwdec` values: the four generic modes
@@ -2303,7 +2303,7 @@ fn with_tooltip(button: Button, tooltip: String) -> Button {
 
 /// Translates one `media.*` string of this example.
 fn t(key: &str) -> String {
-  translate(key)
+  woocraft::t!(key).to_string()
 }
 
 /// A transport's display name.

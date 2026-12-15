@@ -3,7 +3,7 @@ use gpui::{
   ParentElement, Render, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use crate::{Button, ButtonVariants, Sizable, h_flex, translate};
+use crate::{Button, ButtonVariants, Sizable, h_flex, t};
 
 pub fn init(_: &mut App) {}
 
@@ -44,7 +44,7 @@ impl Render for AppMenuBar {
       .children(self.menus.iter().enumerate().map(|(ix, menu)| {
         // `cx.set_menus` takes i18n keys, so the bar itself has to resolve
         // them; otherwise every top-level title shows its raw key.
-        let menu_name = translate(menu.name.as_ref());
+        let menu_name = t!(menu.name.as_ref());
         let menu_items = menu.items.clone();
         Button::new(("app-menu", ix))
           .medium()

@@ -24,8 +24,7 @@ use super::{
   video::MIN_RENDER_SIZE,
 };
 use crate::{
-  ActiveTheme as _, Icon, IconLabel, IconName, Sizable, Size, StyleSized, Theme, h_flex, translate,
-  v_flex,
+  ActiveTheme as _, Icon, IconLabel, IconName, Sizable, Size, StyleSized, Theme, h_flex, t, v_flex,
 };
 
 /// What a [`PlayerView`] slot builds: an element from a fresh
@@ -343,7 +342,7 @@ fn placeholder_stage(
               snapshot
                 .title
                 .clone()
-                .unwrap_or_else(|| translate("media.nothing_playing")),
+                .unwrap_or_else(|| t!("media.nothing_playing").to_string()),
             ),
         )
         // The artist reads as secondary information: muted colour at the

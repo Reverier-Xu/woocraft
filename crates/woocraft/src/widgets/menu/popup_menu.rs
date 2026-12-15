@@ -13,7 +13,7 @@ use crate::{
   ActiveTheme, CardStyle, Disableable, Divider, ElementExt, Icon, IconLabel, IconName, Kbd,
   Selectable, Size, StyleSized,
   actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
-  h_flex, translate, v_flex,
+  h_flex, t, v_flex,
   widgets::{Button, ButtonVariants, Scrollbar, ScrollbarAxis},
 };
 
@@ -643,13 +643,13 @@ impl PopupMenu {
           // but `PopupMenu` itself takes literal labels. Resolve them here so
           // the app menu never shows a raw key, while literal labels (custom
           // context menus) pass through untouched.
-          self = self.menu(translate(name.as_str()), action.boxed_clone())
+          self = self.menu(t!(name.as_str()), action.boxed_clone())
         }
         OwnedMenuItem::Separator => {
           self = self.separator();
         }
         OwnedMenuItem::Submenu(submenu) => {
-          let translated_name = translate(submenu.name.as_str());
+          let translated_name = t!(submenu.name.as_str());
           self = self.submenu(translated_name, window, cx, move |menu, window, cx| {
             menu.with_menu_items(submenu.items.clone(), window, cx)
           })

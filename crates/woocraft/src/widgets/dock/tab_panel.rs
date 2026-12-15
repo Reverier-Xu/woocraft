@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
   ActiveTheme, Disableable, Divider, ElementExt, Icon, IconLabel, IconName, Placement, Selectable,
-  Size, StyleSized, Tooltip, h_flex, translate, v_flex,
+  Size, StyleSized, Tooltip, h_flex, t, v_flex,
 };
 
 /// Whether the tab rail stacks vertically.
@@ -843,19 +843,14 @@ impl TabPanel {
       })
       .map(|this| {
         let value = if zoomed {
-          Some((
-            "zoom-out",
-            IconName::ArrowMinimize,
-            translate("dock.zoom_out"),
-          ))
+          Some(("zoom-out", IconName::ArrowMinimize, t!("dock.zoom_out")))
         } else if zoomable_toolbar_visible {
-          Some(("zoom-in", IconName::Maximize, translate("dock.zoom_in")))
+          Some(("zoom-in", IconName::Maximize, t!("dock.zoom_in")))
         } else {
           None
         };
 
         if let Some((id, icon, tooltip)) = value {
-          let tooltip = SharedString::from(tooltip.to_string());
           this.child(
             Button::new(id)
               .icon(Icon::new(icon))
@@ -887,9 +882,9 @@ impl TabPanel {
                   .separator()
                   .menu_with_icon_and_disabled(
                     if zoomed {
-                      translate("dock.zoom_out")
+                      t!("dock.zoom_out")
                     } else {
-                      translate("dock.zoom_in")
+                      t!("dock.zoom_in")
                     },
                     if zoomed {
                       IconName::ArrowMinimize
@@ -901,7 +896,7 @@ impl TabPanel {
                   )
                   .when(closable, |this| {
                     this.separator().menu_with_icon(
-                      translate("dock.close"),
+                      t!("dock.close"),
                       IconName::Dismiss,
                       Box::new(ClosePanel),
                     )
@@ -983,14 +978,11 @@ impl TabPanel {
         .tab_stop(false)
         .disabled(!dock_has_panels)
         .tooltip({
-          let label = SharedString::from(
-            if is_collapsed {
-              translate("dock.expand")
-            } else {
-              translate("dock.collapse")
-            }
-            .to_string(),
-          );
+          let label = if is_collapsed {
+            t!("dock.expand")
+          } else {
+            t!("dock.collapse")
+          };
           move |window, cx| Tooltip::new(label.clone()).build(window, cx)
         })
         .when(dock_has_panels, |this: Button| {
@@ -1036,14 +1028,11 @@ impl TabPanel {
         .tab_stop(false)
         .disabled(!has_panels)
         .tooltip({
-          let label = SharedString::from(
-            if is_collapsed {
-              translate("dock.expand")
-            } else {
-              translate("dock.collapse")
-            }
-            .to_string(),
-          );
+          let label = if is_collapsed {
+            t!("dock.expand")
+          } else {
+            t!("dock.collapse")
+          };
           move |window, cx| Tooltip::new(label.clone()).build(window, cx)
         })
         .when(has_panels, |this: Button| {

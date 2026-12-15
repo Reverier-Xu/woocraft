@@ -8,8 +8,7 @@ use gpui::{
 
 use super::state::{CONTEXT, Copy, Cut, InputState, Paste, SelectAll};
 use crate::{
-  ActiveTheme, IconName, MenuExt, PopupMenu, Sizable, Size, StyleSized as _, StyledExt, translate,
-  v_flex,
+  ActiveTheme, IconName, MenuExt, PopupMenu, Sizable, Size, StyleSized as _, StyledExt, t, v_flex,
 };
 
 type ContextMenuBuilder =
@@ -328,26 +327,26 @@ impl RenderOnce for Editor {
         if default_context_menu {
           menu = menu
             .menu_with_icon_and_disabled(
-              translate("editor.context_menu.cut"),
+              t!("editor.context_menu.cut"),
               IconName::Cut,
               Box::new(Cut),
               !(is_writable && has_selection),
             )
             .menu_with_icon_and_disabled(
-              translate("editor.context_menu.copy"),
+              t!("editor.context_menu.copy"),
               IconName::Copy,
               Box::new(Copy),
               !has_selection,
             )
             .menu_with_icon_and_disabled(
-              translate("editor.context_menu.paste"),
+              t!("editor.context_menu.paste"),
               IconName::ClipboardPaste,
               Box::new(Paste),
               !has_paste,
             )
             .separator()
             .menu_with_icon(
-              translate("editor.context_menu.select_all"),
+              t!("editor.context_menu.select_all"),
               IconName::SelectAllOn,
               Box::new(SelectAll),
             );
