@@ -715,7 +715,7 @@ impl Calendar {
       // Same tier-relative cell edge (2.25em) as the day cells so the
       // weekday header row aligns with the day grid.
       .size(self.size.em(2.25))
-      .rounded(cx.theme().radius)
+      .rounded(self.size.component_radius())
       .justify_center()
       .text_color(cx.theme().muted_foreground)
       .text_size(self.size.text_size())

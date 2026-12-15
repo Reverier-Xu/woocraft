@@ -430,7 +430,10 @@ impl RenderOnce for WidgetGroup {
                   })
                   .border_1()
                   .border_color(cx.theme().input)
-                  .corner_radius(Self::corner_pixels(corners, cx.theme().radius)),
+                  .corner_radius(Self::corner_pixels(
+                    corners,
+                    effective_size.component_radius(),
+                  )),
                 !is_first,
                 !is_last,
                 self.layout,
