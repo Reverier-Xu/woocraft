@@ -47,6 +47,10 @@ Reach for these first instead of `grep`, `find` and `cat`.
     lifecycle events).
   - `docs/media.md`, `docs/media-gpu.md`: how to use the media components and the
     GPU transport.
+  - `docs/README.md`: documentation layout and the traceability rule — every
+    future audit/change must leave a record under `docs/audits/` or
+    `docs/worklog/`.
+  - `docs/audits/`: dated audit reports; `docs/worklog/`: dated task records.
 - Build output lives in `target/`; do not commit it.
 
 ## Key technical constraints
