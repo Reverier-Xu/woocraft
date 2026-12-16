@@ -11,7 +11,61 @@ split into four independent streams:
 
 No P0 issues were found. The findings below are the consolidated backlog.
 Line numbers refer to the `0.11.0` state (`a03a8ce`); re-check them when
-starting a finding because later work may shift code.
+starting a finding because later work may shift code. The resolution status is
+recorded below and in the dated worklogs; source references in the original
+findings describe the pre-fix state.
+
+## Resolution status (2026-12-16)
+
+All P1 correctness/performance findings and all P2 hygiene findings in this
+audit have been resolved on `master` or explicitly documented as accepted
+residuals. Final independent reviews found no blockers; their concrete
+follow-ups (media stage-change notification, media example depth parser/CI
+coverage, dock side-dock default/min invariant, stable tray SNI id, focus-ring
+adoption, static theme HCT caches) were closed in the phase 6 polish pass.
+
+| Audit area | Status | Primary worklogs |
+| --- | --- | --- |
+| §1 Theme / colour / design tokens / metrics | **Resolved** | `../worklog/2026-12-16-phase2-theme-core.md`, `phase2-theme-widgets.md`, `phase2-theme-metrics.md`, `phase6-polish.md` |
+| §2 Public API / architecture | **Resolved** | `phase1-terminal-core.md`, `phase1-terminal-tray.md`, `phase4-api-a.md`, `phase4-api-b.md`, `phase4-docs-examples.md`, `phase5-mod-*.md` |
+| §3 Performance / caching / concurrency | **Resolved** | `phase3-perf-a.md`, `phase3-perf-b.md`, `phase6-polish.md` |
+| §4 Correctness / code quality / platform / tests / docs / CI | **Resolved** | `phase1-core-logic.md`, `phase1-colors.md`, `phase1-terminal-core.md`, `phase1-docs-ci.md`, `phase4-api-b.md`, `phase4-docs-examples.md`, `phase5-mod-*.md`, `phase6-polish.md` |
+
+Accepted residuals / design notes (all documented in their worklogs, none are
+unfixed audit contracts):
+
+- `ThemeColors.red/green/blue/orange` remain as documented wheel aliases of
+  their semantic fills and are still used by terminal ANSI and a matched-prefix
+  highlight.
+- Caller-supplied or variant-specific dynamic fills (e.g. non-primary switch
+  tracks, slider thumbs at live hover values, arbitrary progress values) still
+  solve their colour per render by design; theme-owned static values now use
+  tokens/revision caches.
+- Off-scale geometry constants and justified canvas/drag/device-pixel `px()`
+  values remain where they are geometry, not design metrics.
+- `woocraft::widgets` and `woocraft::contexts` namespaces were added while the
+  historical root glob re-exports are retained for compatibility.
+- `EditorState`/`EditorEvent` remain aliases of `InputState`/`InputEvent`; the
+  5,600-line editor state implementation was split into a module tree.
+- Seven structural macro/seed doc snippets remain `ignore` (not the audited
+  `rust,ignore` widget examples); all convertible widget/API doctests compile.
+- macOS/Windows tray checks were added to the CI matrix but cannot be run on
+  this Linux host; Linux media/tray paths and feature combinations are covered.
+
+Final verification gates (all green on the closeout HEAD):
+
+```sh
+cargo +nightly fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p woocraft-colors --all-features
+cargo check -p woocraft --features tray --all-targets
+cargo check -p woocraft --features media --all-targets
+cargo test -p woocraft --features media --example player
+cargo check --workspace --all-targets --no-default-features
+cargo test -p woocraft --all-features --lib
+cargo test -p woocraft --all-features --doc
+```
 
 ## Executive summary
 
