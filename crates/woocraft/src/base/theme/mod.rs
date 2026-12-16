@@ -316,20 +316,15 @@ impl Theme {
     self.revision
   }
 
-  /// Resolves a named elevation level to a GPUI [`gpui::BoxShadow`], using the
-  /// mode's ink (black in light mode, white in dark mode) at the level's
-  /// opacity. `rem_size` converts the `rem` offsets/blur to device pixels.
+  /// Resolves a named elevation level to a GPUI [`gpui::BoxShadow`], using
+  /// black ink at the level's opacity in both light and dark modes. `rem_size`
+  /// converts the `rem` offsets/blur to device pixels.
   pub fn box_shadow(&self, level: ShadowLevel, rem_size: Pixels) -> gpui::BoxShadow {
     let shadow = self.shadows.get(level);
-    let ink = if self.is_dark() {
-      gpui::Hsla::white()
-    } else {
-      gpui::Hsla::black()
-    };
     gpui::BoxShadow {
       color: gpui::Hsla {
         a: shadow.ink_alpha,
-        ..ink
+        ..gpui::Hsla::black()
       },
       offset: gpui::point(gpui::px(0.), shadow.offset_y.to_pixels(rem_size)),
       blur_radius: shadow.blur_radius.to_pixels(rem_size),
@@ -645,11 +640,9 @@ mod tests {
     assert!(dark.revision() > light.revision());
   }
 
-  /// The shadow ramp keeps the same shape in both modes but swaps its ink:
-  /// black in light mode, white in dark mode, so an elevated surface stays
-  /// legible against either page.
+  /// Shadows are always cast with black ink, regardless of light/dark mode.
   #[test]
-  fn box_shadow_uses_the_mode_ink() {
+  fn box_shadow_always_uses_black_ink() {
     let light = Theme::default();
     let dark = light.clone().with_mode(ThemeMode::Dark);
     let rem_size = gpui::px(16.);
@@ -662,13 +655,11 @@ mod tests {
     ] {
       let light_shadow = light.box_shadow(level, rem_size);
       let dark_shadow = dark.box_shadow(level, rem_size);
-      assert_eq!(light_shadow.color.h, 0.0);
-      assert_eq!(light_shadow.color.s, 0.0);
-      assert_eq!(light_shadow.color.l, 0.0);
-      assert_eq!(dark_shadow.color.h, 0.0);
-      assert_eq!(dark_shadow.color.s, 0.0);
-      assert_eq!(dark_shadow.color.l, 1.0);
-      // Same geometry, same ink opacity, only the ink luminance differs.
+      for shadow in [&light_shadow, &dark_shadow] {
+        assert_eq!(shadow.color.h, 0.0);
+        assert_eq!(shadow.color.s, 0.0);
+        assert_eq!(shadow.color.l, 0.0);
+      }
       assert_eq!(light_shadow.offset, dark_shadow.offset);
       assert_eq!(light_shadow.blur_radius, dark_shadow.blur_radius);
       assert_eq!(light_shadow.spread_radius, dark_shadow.spread_radius);

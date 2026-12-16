@@ -152,11 +152,11 @@ impl Default for ThemeSpacing {
 
 /// One elevation level of the shadow ramp.
 ///
-/// Shadows are geometric (offset/blur/spread) plus an ink opacity; the ink is
-/// taken from the active mode when the shadow is resolved, so the ramp is the
-/// same shape in both modes. Offsets and radii are `rem` and convert to
-/// device pixels through [`super::Theme::box_shadow`], keeping them in step
-/// with the rest of the rem-based geometry.
+/// Shadows are geometric (offset/blur/spread) plus a black ink opacity; the
+/// ink stays black in both light and dark modes, so the ramp is the same shape
+/// and colour in both modes. Offsets and radii are `rem` and convert to device
+/// pixels through [`super::Theme::box_shadow`], keeping them in step with the
+/// rest of the rem-based geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ThemeShadow {
   /// Vertical offset, in `rem` (shadows cast downward).
@@ -168,7 +168,7 @@ pub struct ThemeShadow {
   /// Spread radius, in `rem`.
   #[serde(with = "rems_serde")]
   pub spread_radius: Rems,
-  /// Opacity of the shadow's ink (black in light mode, white in dark mode).
+  /// Opacity of the shadow's black ink.
   pub ink_alpha: f32,
 }
 

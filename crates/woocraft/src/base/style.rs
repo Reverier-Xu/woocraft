@@ -717,9 +717,9 @@ pub trait CardStyle: Styled + Sized {
 
   /// Floating surface elevated by a named [`ShadowLevel`].
   ///
-  /// The shadow is resolved against the theme's elevation ramp and the active
-  /// mode's ink, converted to device pixels with `rem_size`, so the lift reads
-  /// the same in light and dark and scales with the root font size.
+  /// The shadow is resolved against the theme's elevation ramp with black ink
+  /// and converted to device pixels with `rem_size`, so the lift reads the same
+  /// in light and dark and scales with the root font size.
   #[inline]
   fn elevated_style(self, theme: &Theme, level: ShadowLevel, rem_size: Pixels) -> Self {
     self
