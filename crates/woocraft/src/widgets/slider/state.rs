@@ -162,11 +162,11 @@ impl SliderState {
   }
 
   /// Records where the rail was laid out, for mapping pointer positions back to
-  /// values and for anchoring previews.
+  /// values, anchoring previews, and computing the pixel widths of the linear
+  /// rail layout.
   ///
-  /// The rail itself is positioned with relative shares, so painting does not
-  /// depend on these bounds; they are only needed once the pointer interacts
-  /// with a slider that has been laid out.
+  /// The first frame has no measured width and draws no rail; prepaint sets
+  /// these bounds and requests one more frame when they change.
   pub(super) fn set_geometry(&mut self, bounds: Bounds<Pixels>, travel_inset: Pixels) {
     self.bounds = bounds;
     self.travel_inset = travel_inset;

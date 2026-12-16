@@ -1,13 +1,16 @@
 //! Numeric slider with one thumb (a value) or two (a range).
 //!
-//! Every piece of the rail is pinned between two absolute positions derived
-//! from the travel range: a span knows where it starts and ends, and a pill
-//! stands on its value's position. Nothing is sized by the layout, so no piece
-//! has to agree with its neighbours and a rounding error cannot accumulate into
-//! a gap.
+//! The rail is a single flat linear layout: a leading stub, the travel range
+//! split into spans of exact pixel widths computed from the rail's measured
+//! size, and a trailing stub. A thumb is a zero-width slot cut in between two
+//! spans, so the flow places it on its value and nothing positions it with an
+//! absolute offset or a percentage. The rail draws nothing until its width has
+//! been measured, and prepaint requests the frame that paints it.
 //!
 //! The travel range is inset from the component's edges by the pill's
-//! clearance, so a thumb at 0% or 100% has its own edge flush with the rail's.
+//! clearance, so a thumb at 0% or 100% keeps its gap from the rail's end.
+//! Ticks are decorative overlays and are painted absolutely at computed pixel
+//! positions.
 //!
 //! A preview ([`Slider::preview`]) is not a tooltip bound to a pill: it is an
 //! overlay anchored to the value under the pointer, or to the thumb a drag is
@@ -120,6 +123,8 @@ pub(crate) const THUMB_OPACITY_HOVER: f32 = opacity::QUIET - opacity::DISABLED;
 /// differs between them is a bug in one of them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RailShape {
+  /// The rail's own length, from its leading edge to its trailing one.
+  pub(crate) length: Pixels,
   /// The rail's thickness across the axis it runs along.
   pub(crate) thickness: Rems,
   /// The corner radius of the rail's own ends.
@@ -128,24 +133,30 @@ pub(crate) struct RailShape {
   pub(crate) debug: &'static str,
 }
 
-/// A point on a rail resolved by layout: a share of the rail plus a fixed
-/// pixel offset.
+/// One span of the track, pinned between two positions on the rail.
 ///
-/// Using a relative share and a margin keeps absolute-positioned rail pieces
-/// correct on the very first frame, before the rail's bounds are known.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RailPoint {
-  pub(crate) share: f32,
-  pub(crate) offset: Pixels,
-}
-
-fn rail_span_base(axis: Axis, rail: RailShape, color: Hsla, caps: (bool, bool)) -> Div {
-  let RailShape { radius, debug, .. } = rail;
+/// `from` and `to` are distances from the rail's leading edge. Setting both
+/// ends means the span stretches to whatever the rail turns out to be: no span
+/// carries a width, and none of them depend on the ones beside it. The
+/// positions are rounded by the caller, so neighbours meet exactly.
+///
+/// `caps` says which ends are the rail's own ends: those are rounded, and only
+/// those. A span in the middle meets its neighbours squarely.
+pub(crate) fn rail_span(
+  axis: Axis, from: Pixels, to: Pixels, rail: RailShape, color: Hsla, caps: (bool, bool),
+) -> Div {
+  let RailShape {
+    length,
+    thickness,
+    radius,
+    debug,
+  } = rail;
+  let half = thickness / 2.0;
   let span = div()
     .absolute()
     .bg(color)
     .debug_selector(move || debug.into());
-  match (caps, matches!(axis, Axis::Horizontal)) {
+  let span = match (caps, matches!(axis, Axis::Horizontal)) {
     ((true, true), true) => span.rounded_l(radius).rounded_r(radius),
     ((true, false), true) => span.rounded_l(radius),
     ((false, true), true) => span.rounded_r(radius),
@@ -153,85 +164,18 @@ fn rail_span_base(axis: Axis, rail: RailShape, color: Hsla, caps: (bool, bool)) 
     ((true, false), false) => span.rounded_b(radius),
     ((false, true), false) => span.rounded_t(radius),
     _ => span,
-  }
-}
-
-/// One span of the track, pinned between two pixel positions on a rail of
-/// `length`.
-///
-/// Used by fixed-size rails such as the switch, where the length is known
-/// before layout. `caps` says which ends are the rail's own ends: those are
-/// rounded, and only those.
-pub(crate) fn rail_span(
-  axis: Axis, from: Pixels, to: Pixels, length: Pixels, rail: RailShape, color: Hsla,
-  caps: (bool, bool),
-) -> Div {
-  let span = rail_span_base(axis, rail, color, caps);
-  let half = rail.thickness / 2.0;
+  };
   match axis {
     Axis::Horizontal => span
       .left(from)
       .right(length - to)
-      .h(rail.thickness)
+      .h(thickness)
       .top(relative(0.5))
       .mt(-half),
     Axis::Vertical => span
       .bottom(from)
       .top(length - to)
-      .w(rail.thickness)
-      .left(relative(0.5))
-      .ml(-half),
-  }
-}
-
-/// One span of a rail whose length is only known by layout.
-///
-/// Both ends are `RailPoint`s, so the span paints the right place on the first
-/// frame without waiting for a measurement pass.
-pub(crate) fn rail_span_relative(
-  axis: Axis, from: RailPoint, to: RailPoint, rail: RailShape, color: Hsla, caps: (bool, bool),
-) -> Div {
-  let span = rail_span_base(axis, rail, color, caps);
-  let half = rail.thickness / 2.0;
-  match axis {
-    Axis::Horizontal => span
-      .left(relative(from.share))
-      .ml(from.offset)
-      .right(relative(1.0 - to.share))
-      .mr(-to.offset)
-      .h(rail.thickness)
-      .top(relative(0.5))
-      .mt(-half),
-    Axis::Vertical => span
-      .bottom(relative(from.share))
-      .mb(from.offset)
-      .top(relative(1.0 - to.share))
-      .mt(-to.offset)
-      .w(rail.thickness)
-      .left(relative(0.5))
-      .ml(-half),
-  }
-}
-
-/// A pill positioned on the rail.
-///
-/// The pill already carries its own size, so this only says where it stands:
-/// its leading edge goes at `at` on the rail, and it is centred across the
-/// rail. Positioning rather than sizing is what keeps a pill's own width out
-/// of the rail's layout.
-pub(crate) fn rail_pill<T: Styled>(axis: Axis, pill: T, at: RailPoint, cross: Pixels) -> T {
-  let half = cross / 2.0;
-  match axis {
-    Axis::Horizontal => pill
-      .absolute()
-      .left(relative(at.share))
-      .ml(at.offset)
-      .top(relative(0.5))
-      .mt(-half),
-    Axis::Vertical => pill
-      .absolute()
-      .bottom(relative(at.share))
-      .mb(at.offset)
+      .w(thickness)
       .left(relative(0.5))
       .ml(-half),
   }
