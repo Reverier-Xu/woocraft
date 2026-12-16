@@ -304,7 +304,7 @@ impl Render for DragColumn {
       .py(spacing.x2s)
       .bg(cx.theme().table_head())
       .text_color(cx.theme().table_head_foreground())
-      .opacity(0.9)
+      .opacity(crate::opacity::DRAG_GHOST)
       .border_1()
       .border_color(cx.theme().border)
       .shadow(vec![

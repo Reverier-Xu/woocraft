@@ -90,7 +90,7 @@ impl Render for DragPanel {
       .rounded(cx.theme().radius)
       .text_color(cx.theme().tab_foreground)
       .bg(cx.theme().tab_active)
-      .opacity(0.75)
+      .opacity(crate::opacity::DRAG_PANEL)
       .child(
         IconLabel::new("drag-panel-label")
           .icon(Icon::new(self.panel.icon(cx)))

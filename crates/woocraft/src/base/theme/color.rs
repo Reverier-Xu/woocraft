@@ -147,6 +147,15 @@ pub struct ThemeColors {
   pub muted_foreground: Hsla,
   pub border: Hsla,
   pub input: Hsla,
+  /// The unfilled half of a recessed control — a track, a thumb, a guide line.
+  /// Solved against the page, so it reads as a recess rather than as a filled
+  /// control of its own.
+  pub track: Hsla,
+  /// The other half of a primary-filled control (a slider rail, a switch off
+  /// state, the remainder of a progress bar): the primary fill stepped back
+  /// toward the surface. Precomputed so the common case never re-solves per
+  /// render; custom fills still go through [`crate::fill_track_color`].
+  pub primary_track: Hsla,
   pub success: Hsla,
   pub success_foreground: Hsla,
   pub warning: Hsla,
@@ -196,6 +205,10 @@ pub struct ThemeColors {
   /// code block, a table header. Solved, not an alpha, so it recesses the same
   /// amount on the page and inside a popover.
   pub sunken: Hsla,
+  /// Foreground on a [`Self::sunken`] surface, solved for the body-text ratio
+  /// against it. Used by table headers and markdown tables, which sit on the
+  /// sunken surface rather than the page.
+  pub sunken_foreground: Hsla,
   /// A faint recessed surface for de-emphasised regions — inline code, image
   /// placeholders, alternating table stripes, block-quote fills.
   pub muted: Hsla,
@@ -718,20 +731,19 @@ pub fn wash(surface: Hsla, ratio: f64) -> Hsla {
 /// The color of an unfilled track, thumb or other recessed chrome: the page's
 /// own hue at a tone solved for one contrast ratio against the surface, so it
 /// reads as a recess of that surface rather than as a filled control of its
-/// own.
+/// own. Precomputed as [`ThemeColors::track`] at theme build time.
 pub fn track_color(theme: &super::Theme) -> Hsla {
-  hct_to_hsla(
-    hct_of_hsla(theme.background).foreground(Contrast::TRACK),
-    1.0,
-  )
+  theme.track
 }
 
 /// The surface a disabled control is painted on: the page, recessed one step.
 ///
 /// A solved tone rather than an alpha, so it reads the same on the page and
-/// inside a popover.
+/// inside a popover. It is exactly the theme's `muted` (HINT) surface, already
+/// solved at theme build time, so this is an alias rather than a per-render
+/// gamut solve.
 pub fn disabled_surface(theme: &super::Theme) -> Hsla {
-  wash(theme.background, Contrast::HINT)
+  theme.muted
 }
 
 /// How far a fill's track steps back toward the surface, as a fraction of the
@@ -913,6 +925,18 @@ impl ThemeColors {
     let success = fill(tokens.success);
     let warning = fill(tokens.warning);
     let danger = fill(tokens.error);
+    // The other half of a primary-filled control: the primary fill stepped most
+    // of the way back toward the page (see [`fill_track_color`]), solved once
+    // here so the common case is a token rather than a per-render solve.
+    let primary_track = hct_to_hsla(
+      primary
+        .with_tone(Tone::new(
+          primary.tone().value()
+            + (bg_tone.value() - primary.tone().value()) * FILL_TRACK_TO_SURFACE,
+        ))
+        .with_chroma(primary.chroma() * FILL_TRACK_CHROMA),
+      1.0,
+    );
     // The wheel roles are the semantic fills under the names a chart series, a
     // terminal ANSI slot or a diagnostic asks for: the same `Hct`, so there is
     // no second value that could drift.
@@ -1011,7 +1035,12 @@ impl ThemeColors {
     // input well, a code block); `muted` is a faint recess that text can sit
     // on (inline code, table stripes, quotes). Both are solved washes, so they
     // recess by the same amount in both modes and on any surface.
-    let sunken = hct_to_hsla(background.foreground(Contrast::SURFACE), 1.0);
+    let sunken_hct = background.foreground(Contrast::SURFACE);
+    let sunken = hct_to_hsla(sunken_hct, 1.0);
+    // A foreground solved against the sunken surface, not borrowed from the
+    // page: a table header sits on `sunken`, so its label must reach the body
+    // ratio against that surface in both modes.
+    let sunken_foreground = hct_to_hsla(sunken_hct.foreground(Contrast::BODY_TEXT), 1.0);
     let muted = hct_to_hsla(background.foreground(Contrast::HINT), 1.0);
     let inline_code = muted;
     let table_stripe = muted;
@@ -1043,6 +1072,8 @@ impl ThemeColors {
       muted_foreground,
       border,
       input,
+      track,
+      primary_track,
       success: hct_to_hsla(success, 1.0),
       success_foreground,
       warning: hct_to_hsla(warning, 1.0),
@@ -1083,6 +1114,7 @@ impl ThemeColors {
       drop_target,
       tiles,
       sunken,
+      sunken_foreground,
       muted,
       inline_code,
       placeholder,
@@ -1113,6 +1145,8 @@ impl ThemeColors {
       muted_foreground: scale_alpha(self.muted_foreground, alpha),
       border: scale_alpha(self.border, alpha),
       input: scale_alpha(self.input, alpha),
+      track: scale_alpha(self.track, alpha),
+      primary_track: scale_alpha(self.primary_track, alpha),
       success: scale_alpha(self.success, alpha),
       success_foreground: scale_alpha(self.success_foreground, alpha),
       warning: scale_alpha(self.warning, alpha),
@@ -1153,6 +1187,7 @@ impl ThemeColors {
       drop_target: scale_alpha(self.drop_target, alpha),
       tiles: scale_alpha(self.tiles, alpha),
       sunken: scale_alpha(self.sunken, alpha),
+      sunken_foreground: scale_alpha(self.sunken_foreground, alpha),
       muted: scale_alpha(self.muted, alpha),
       inline_code: scale_alpha(self.inline_code, alpha),
       placeholder: scale_alpha(self.placeholder, alpha),
@@ -1178,7 +1213,7 @@ mod tests {
 
   use super::{
     HOVER_STEP, PRESS_STEP, SELECTION_STEP, ThemeColors, ThemeTokens, away_from_surface,
-    hct_of_hsla, thumb_color, tone_of_hsla, toward_surface, wash,
+    hct_of_hsla, hct_to_hsla, thumb_color, tone_of_hsla, toward_surface, wash,
   };
 
   /// Contrast ratio between two theme colors, measured on the tone axis.
@@ -1630,6 +1665,66 @@ mod tests {
       assert!(
         hue_drift < 15.0,
         "the rail keeps the fill's hue, drifted {hue_drift:.1}°"
+      );
+    }
+  }
+
+  /// The new solved tokens alias the functions they replace, so callers keep
+  /// the same colour while the per-render solves disappear.
+  #[test]
+  fn track_and_disabled_surface_tokens_alias_their_solves() {
+    for mode in [false, true] {
+      let theme = crate::Theme {
+        colors: ThemeColors::from_tokens(ThemeTokens::default(), mode),
+        ..crate::Theme::default()
+      };
+
+      // `track_color` is the solved `track` token.
+      assert_eq!(crate::track_color(&theme), theme.track);
+      assert_eq!(
+        theme.track,
+        hct_to_hsla(
+          hct_of_hsla(theme.background).foreground(Contrast::TRACK),
+          1.0
+        )
+      );
+
+      // `disabled_surface` is the solved `muted` (HINT) surface.
+      assert_eq!(crate::disabled_surface(&theme), theme.muted);
+      assert_eq!(
+        theme.muted,
+        hct_to_hsla(
+          hct_of_hsla(theme.background).foreground(Contrast::HINT),
+          1.0
+        )
+      );
+    }
+  }
+
+  /// The header foreground is solved against the sunken surface, and the
+  /// primary fill track matches the function it replaces.
+  #[test]
+  fn sunken_foreground_and_primary_track_tokens_are_correct() {
+    for mode in [false, true] {
+      let theme = crate::Theme {
+        colors: ThemeColors::from_tokens(ThemeTokens::default(), mode),
+        ..crate::Theme::default()
+      };
+
+      // `sunken_foreground` reaches the body-text ratio against `sunken`.
+      let achieved = ratio(theme.sunken, theme.sunken_foreground);
+      assert!(
+        achieved >= Contrast::BODY_TEXT - 0.05,
+        "sunken foreground reaches {achieved:.2}:1, expected the body ratio"
+      );
+
+      // `primary_track` equals the solved `fill_track_color` of the primary
+      // fill (within the Hsla round-trip's float tolerance).
+      let token = theme.primary_track;
+      let solved = crate::fill_track_color(&theme, theme.primary);
+      assert!(
+        (token.l - solved.l).abs() < 1e-3,
+        "primary_track matches fill_track_color: token {token:?} vs solved {solved:?}"
       );
     }
   }

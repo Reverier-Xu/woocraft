@@ -550,8 +550,9 @@ impl RenderOnce for Slider {
     let primary = cx.theme().primary;
     let warning = cx.theme().warning;
     // The rail is the same hue as the fill it sits beside, stepped back toward
-    // the surface so the filled part stays the strong one.
-    let track = crate::fill_track_color(cx.theme(), primary);
+    // the surface so the filled part stays the strong one. The primary pair is
+    // precomputed as a token.
+    let track = cx.theme().primary_track;
     let color_of = |kind: TrackSegment| match kind {
       TrackSegment::Track => track,
       TrackSegment::Primary => primary,

@@ -15,6 +15,13 @@ pub mod opacity {
   pub const QUIET: f32 = 0.8;
   /// A faint wash — a ghost button, a placeholder track.
   pub const FAINT: f32 = 0.4;
+  /// A drag ghost — the translucent copy of a small item (a tree row, a table
+  /// column) while it is dragged. Dimmed just enough that the real item
+  /// underneath still reads through.
+  pub const DRAG_GHOST: f32 = 0.9;
+  /// A dragged dock panel's ghost — a full panel moved between docks, dimmed a
+  /// little further than [`DRAG_GHOST`] because it overlaps more content.
+  pub const DRAG_PANEL: f32 = 0.75;
 }
 
 /// Device-pixel border widths.

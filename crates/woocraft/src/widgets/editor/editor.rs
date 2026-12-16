@@ -288,7 +288,7 @@ impl RenderOnce for Editor {
               .border_color(cx.theme().input)
               .border(self.size.component_border())
               .when(focused && self.focus_bordered, |this| {
-                this.border_color(cx.theme().info)
+                this.border_color(cx.theme().focus_ring)
               })
           })
       })

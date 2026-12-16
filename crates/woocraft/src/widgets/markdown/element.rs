@@ -76,8 +76,8 @@ use super::{
 };
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable as _, Divider, HighlightTheme,
-  MenuExt as _, PopupMenu, PopupMenuItem, Sizable as _, StyledExt as _, SyntaxHighlighter, h_flex,
-  t, v_flex,
+  MenuExt as _, PopupMenu, PopupMenuItem, Sizable as _, Size, StyledExt as _, SyntaxHighlighter,
+  h_flex, t, v_flex,
 };
 
 /// Callback type used by [`Markdown::on_link_click`].
@@ -612,20 +612,16 @@ pub(super) fn render_list(
 /// Line height of the document body, as a multiple of the inherited font size.
 /// The document root applies it via `line_height(relative(..))`; render code
 /// that needs the value before the root style is applied (marker and code-box
-/// centering) must compute it from this constant instead of reading
-/// `window.text_style()`, which still reports the parent's style at that point.
-const BODY_LINE_HEIGHT: f32 = 1.5;
-
-/// Resolves the body line height in pixels from the current text style.
+/// centering) must derive it from [`Size::Medium::text_line_height`] instead of
+/// reading `window.text_style()`, which still reports the parent's style at
+/// that point.
 ///
-/// `RenderOnce::render` runs before the root `v_flex`'s style is pushed, so
-/// `window.text_style()` here is the *parent's* style. Multiplying this
-/// document's own ratio by the inherited font size gives the height the text
-/// will actually be laid out at.
+/// The body sits at the default (1em) size tier, so the ratio is the Medium
+/// tier's line height — the same `1.5` [`crate::Editor`] lays code out with.
 pub(super) fn body_line_height(window: &Window) -> Pixels {
   let rem_size = window.rem_size();
   let font_size = window.text_style().font_size.to_pixels(rem_size);
-  font_size * BODY_LINE_HEIGHT
+  font_size * Size::Medium.text_line_height().0
 }
 
 /// Offset that keeps list row ids from colliding with the ids allocated for
@@ -1173,7 +1169,7 @@ impl RenderOnce for Markdown {
     }
 
     let ctx = RenderContext {
-      palette: &palette,
+      palette: palette.as_ref(),
       on_link_click: self.on_link_click.as_ref(),
       image_handler: self.image_handler.as_ref(),
       copy_code_button: self.copy_code_button,
@@ -1265,7 +1261,7 @@ impl RenderOnce for Markdown {
       .relative()
       .child(drag_root)
       .w_full()
-      .line_height(relative(BODY_LINE_HEIGHT))
+      .line_height(relative(Size::Medium.text_line_height().0))
       .text_color(palette.foreground)
       .track_focus(&focus_handle)
       .key_context(crate::actions::MARKDOWN_CONTEXT)

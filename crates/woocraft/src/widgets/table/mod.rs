@@ -117,7 +117,7 @@ impl TableThemeExt for crate::Theme {
   }
 
   fn table_head_foreground(&self) -> gpui::Hsla {
-    crate::foreground_for(self.sunken)
+    self.sunken_foreground
   }
 
   fn table_even(&self) -> gpui::Hsla {
@@ -162,7 +162,7 @@ mod tests {
       assert_eq!(theme.table_active(), theme.state.selected);
 
       let head_fg = theme.table_head_foreground();
-      assert_eq!(head_fg, crate::foreground_for(theme.sunken));
+      assert_eq!(head_fg, theme.sunken_foreground);
       let achieved = Contrast::ratio_of_tones(
         crate::tone_of_hsla(theme.sunken),
         crate::tone_of_hsla(head_fg),

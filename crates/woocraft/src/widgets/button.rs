@@ -32,7 +32,10 @@
 //! The loading spinner animates through gpui's local `with_animation`, which
 //! repaints only the spinner element rather than the whole button.
 
-use std::rc::Rc;
+use std::{
+  rc::Rc,
+  sync::{LazyLock, RwLock},
+};
 
 use gpui::{
   AnimationExt as _, AnyElement, AnyView, App, ClickEvent, Corners, ElementId, Hsla,
@@ -384,6 +387,53 @@ pub(crate) struct ButtonColors {
   pub(crate) selected_fg: Hsla,
 }
 
+/// The filled-button interaction colors, precomputed per theme revision.
+///
+/// [`InteractionColors::solid`] runs two tone-axis solves (hover and press) per
+/// filled variant, and every filled button on screen would repeat them every
+/// render. The filled variants depend only on the theme, so their interaction
+/// colors are memoized keyed on [`crate::Theme::revision`] and shared by every
+/// button. Flat and outline variants stay derived per render: they only read
+/// already-solved state layers, so there is nothing to cache.
+#[derive(Clone, Copy)]
+struct FilledButtonColors {
+  primary: InteractionColors,
+  success: InteractionColors,
+  warning: InteractionColors,
+  info: InteractionColors,
+  danger: InteractionColors,
+}
+
+type FilledButtonCache = RwLock<Option<(u64, FilledButtonColors)>>;
+
+static FILLED_BUTTON_CACHE: LazyLock<FilledButtonCache> = LazyLock::new(|| RwLock::new(None));
+
+fn filled_interaction_colors(theme: &crate::Theme) -> FilledButtonColors {
+  let revision = theme.revision();
+  {
+    let cached = FILLED_BUTTON_CACHE
+      .read()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_revision, colors)) = cached.as_ref()
+      && *cached_revision == revision
+    {
+      return *colors;
+    }
+  }
+
+  let colors = FilledButtonColors {
+    primary: InteractionColors::solid(theme.background, theme.primary, theme.primary_foreground),
+    success: InteractionColors::solid(theme.background, theme.success, theme.success_foreground),
+    warning: InteractionColors::solid(theme.background, theme.warning, theme.warning_foreground),
+    info: InteractionColors::solid(theme.background, theme.info, theme.info_foreground),
+    danger: InteractionColors::solid(theme.background, theme.danger, theme.danger_foreground),
+  };
+  *FILLED_BUTTON_CACHE
+    .write()
+    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, colors));
+  colors
+}
+
 pub(crate) fn compute_button_colors(
   variant: ButtonVariant, outline: bool, disabled: bool, theme: &crate::Theme,
 ) -> ButtonColors {
@@ -392,25 +442,16 @@ pub(crate) fn compute_button_colors(
   // get the same visual weight without the button knowing which it is.
   let state = theme.state;
   let is_flat = matches!(variant, ButtonVariant::Flat | ButtonVariant::Link);
+  let filled = filled_interaction_colors(theme);
 
   let interaction_colors = match variant {
     // Each variant pairs its own fill with that fill's foreground, so a role's
     // readability depends only on its own tone.
-    ButtonVariant::Primary => {
-      InteractionColors::solid(theme.background, theme.primary, theme.primary_foreground)
-    }
-    ButtonVariant::Success => {
-      InteractionColors::solid(theme.background, theme.success, theme.success_foreground)
-    }
-    ButtonVariant::Warning => {
-      InteractionColors::solid(theme.background, theme.warning, theme.warning_foreground)
-    }
-    ButtonVariant::Info => {
-      InteractionColors::solid(theme.background, theme.info, theme.info_foreground)
-    }
-    ButtonVariant::Danger => {
-      InteractionColors::solid(theme.background, theme.danger, theme.danger_foreground)
-    }
+    ButtonVariant::Primary => filled.primary,
+    ButtonVariant::Success => filled.success,
+    ButtonVariant::Warning => filled.warning,
+    ButtonVariant::Info => filled.info,
+    ButtonVariant::Danger => filled.danger,
     ButtonVariant::Default => {
       InteractionColors::flat(theme.foreground, state.hover, state.active).with_border(theme.border)
     }
@@ -758,5 +799,30 @@ mod tests {
       border.a > 0.0,
       "a bordered variant keeps one opaque border colour"
     );
+  }
+
+  /// The filled-button interaction colors are memoized per theme revision but
+  /// still equal a direct [`InteractionColors::solid`] solve, and a revision
+  /// change (mode here) invalidates them.
+  #[test]
+  fn filled_button_colors_match_direct_solves_and_invalidate() {
+    use super::{ButtonVariant, compute_button_colors};
+
+    let light = Theme::default();
+    let direct =
+      crate::InteractionColors::solid(light.background, light.primary, light.primary_foreground);
+    let light_colors = compute_button_colors(ButtonVariant::Primary, false, false, &light);
+    assert_eq!(light_colors.bg, direct.base);
+    assert_eq!(light_colors.hover_bg, direct.hover);
+    assert_eq!(light_colors.active_bg, direct.active);
+
+    // A mode change bumps the revision, so the cache must not serve the light
+    // theme's solved colours to a dark theme.
+    let dark = light.clone().with_mode(crate::ThemeMode::Dark);
+    assert_ne!(dark.revision(), light.revision());
+    let dark_colors = compute_button_colors(ButtonVariant::Primary, false, false, &dark);
+    assert_eq!(dark_colors.bg, dark.primary);
+    assert_ne!(dark_colors.hover_bg, light_colors.hover_bg);
+    assert_ne!(dark_colors.active_bg, light_colors.active_bg);
   }
 }

@@ -197,8 +197,12 @@ impl RenderOnce for Switch {
       SwitchVariant::Danger => cx.theme().danger,
     };
     // The off state is the same hue as the colour it turns into, stepped back
-    // toward the surface: the two states differ by weight, not by hue.
-    let track_bg = crate::fill_track_color(cx.theme(), active_color);
+    // toward the surface: the two states differ by weight, not by hue. The
+    // primary pair is precomputed as a token; the other roles solve per render.
+    let track_bg = match self.variant {
+      SwitchVariant::Primary => cx.theme().primary_track,
+      _ => crate::fill_track_color(cx.theme(), active_color),
+    };
 
     // Hover grows and brightens the thumb through the same interruptible
     // transition; the hover flag is keyed element state fed by the track's

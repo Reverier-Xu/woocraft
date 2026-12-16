@@ -137,7 +137,10 @@ impl CodeBoxes {
   }
 }
 
-use std::{ops::Range, sync::Arc};
+use std::{
+  ops::Range,
+  sync::{Arc, LazyLock, RwLock},
+};
 
 use gpui::{
   BorderStyle, Bounds, FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString,
@@ -192,7 +195,33 @@ pub(super) struct MarkdownPalette {
 }
 
 impl MarkdownPalette {
-  pub(super) fn new(theme: &Theme) -> Self {
+  /// The active theme's palette, memoized per [`Theme::revision`].
+  ///
+  /// Building a palette runs two gamut solves (the list-marker tone and the
+  /// table-header foreground) plus a highlight-theme build, so the result is
+  /// cached as an `Arc` keyed on the revision and shared by every markdown
+  /// render/measure until the theme changes.
+  pub(super) fn new(theme: &Theme) -> Arc<Self> {
+    let revision = theme.revision();
+    {
+      let cached = MARKDOWN_PALETTE_CACHE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      if let Some((cached_revision, palette)) = cached.as_ref()
+        && *cached_revision == revision
+      {
+        return palette.clone();
+      }
+    }
+
+    let built = Arc::new(Self::build(theme));
+    *MARKDOWN_PALETTE_CACHE
+      .write()
+      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, built.clone()));
+    built
+  }
+
+  fn build(theme: &Theme) -> Self {
     Self {
       foreground: theme.foreground,
       muted_foreground: theme.muted_foreground,
@@ -215,7 +244,7 @@ impl MarkdownPalette {
       radius: theme.radius_container,
       input_border: theme.input,
       table_stripe: theme.table_stripe,
-      table_head_foreground: crate::foreground_for(theme.sunken),
+      table_head_foreground: theme.sunken_foreground,
       selection: theme.state.selected,
       // Markers read as structure, so they sit the same fraction of the way
       // back toward the page as any other faded state.
@@ -237,6 +266,12 @@ impl MarkdownPalette {
     }
   }
 }
+
+/// Global cache of the theme-derived [`MarkdownPalette`], keyed by the active
+/// [`Theme::revision`](crate::Theme::revision).
+type MarkdownPaletteCache = RwLock<Option<(u64, Arc<MarkdownPalette>)>>;
+
+static MARKDOWN_PALETTE_CACHE: LazyLock<MarkdownPaletteCache> = LazyLock::new(|| RwLock::new(None));
 
 /// Inline styles accumulated while flattening a markdown inline tree into a
 /// single text line with styled runs.
@@ -481,7 +516,7 @@ mod tests {
   use super::*;
   use crate::{Theme, widgets::markdown::element::highlighted_runs};
 
-  fn palette() -> MarkdownPalette {
+  fn palette() -> Arc<MarkdownPalette> {
     MarkdownPalette::new(&Theme::default())
   }
 
@@ -569,5 +604,26 @@ mod tests {
   fn known_language_is_highlighted() {
     let runs = highlighted_runs("rust", "fn main() {}", &palette().syntax);
     assert!(!runs.is_empty());
+  }
+
+  /// The palette is memoized per [`Theme::revision`]: the same revision reuses
+  /// the cached `Arc`, and a revision change rebuilds it.
+  #[test]
+  fn palette_is_cached_per_revision_and_invalidates() {
+    let theme = Theme::default();
+    let first = MarkdownPalette::new(&theme);
+    let again = MarkdownPalette::new(&theme);
+    assert!(
+      Arc::ptr_eq(&first, &again),
+      "the same revision must reuse the cached Arc"
+    );
+
+    let changed = theme.clone().with_mode(crate::ThemeMode::Dark);
+    assert_ne!(changed.revision(), theme.revision());
+    let rebuilt = MarkdownPalette::new(&changed);
+    assert!(
+      !Arc::ptr_eq(&first, &rebuilt),
+      "a new revision must rebuild the palette"
+    );
   }
 }

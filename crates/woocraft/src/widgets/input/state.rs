@@ -251,7 +251,7 @@ impl RenderOnce for Input {
             Hsla::transparent_black()
           })
           .when(self.bordered && focused && self.focus_bordered, |this| {
-            this.border_color(cx.theme().info)
+            this.border_color(cx.theme().focus_ring)
           })
       })
       .refine_style(&self.style)

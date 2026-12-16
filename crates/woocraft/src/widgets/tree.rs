@@ -7,7 +7,6 @@ use gpui::{
   StatefulInteractiveElement as _, StyleRefinement, Styled, UniformListScrollHandle, Window, div,
   prelude::FluentBuilder as _, px, rems, uniform_list,
 };
-use woocraft_colors::Contrast;
 
 use crate::{
   ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, RemsExt, Scrollbar,
@@ -95,7 +94,7 @@ impl Render for DragTreeItem {
       .py(spacing.x2s)
       .bg(cx.theme().card)
       .text_color(cx.theme().foreground)
-      .opacity(0.9)
+      .opacity(crate::opacity::DRAG_GHOST)
       .shadow(vec![
         cx.theme().box_shadow(ShadowLevel::Md, window.rem_size()),
       ])
@@ -326,9 +325,9 @@ impl TreeState {
     let mut layers = Vec::new();
     let depth = entry.depth();
     let has_children = self.model.subtree_end(ix) > ix + 1;
-    // Guide lines are recessed chrome, drawn from a wash so their weight is
-    // independent of the theme polarity.
-    let color = crate::wash(cx.theme().background, Contrast::TRACK);
+    // Guide lines are recessed chrome, drawn from the theme's solved track
+    // token so their weight is independent of the theme polarity.
+    let color = crate::track_color(cx.theme());
     let immediate_parent_ix = self.model.parent_index(ix);
 
     // Ancestor continuation lines (VS Code style), precomputed per entry in

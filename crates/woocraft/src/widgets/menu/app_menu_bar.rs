@@ -35,7 +35,7 @@ impl Render for AppMenuBar {
       .h_full()
       .min_w_0()
       .gap_x_1()
-      .opacity(0.6)
+      .opacity(crate::opacity::DISABLED)
       .overflow_x_scroll()
       .justify_start()
       .hover(|this| this.opacity(1.))
