@@ -337,7 +337,23 @@ pub(crate) fn renders_stage_change(event: &PlayerEvent) -> bool {
     | PlayerEvent::AudioReconfig
     | PlayerEvent::Error(_) => true,
     PlayerEvent::PropertyChanged { name, .. } => {
-      matches!(name.as_str(), "width" | "height" | "media-title")
+      matches!(
+        name.as_str(),
+        "width"
+          | "height"
+          | "media-title"
+          // Track/playlist structure and selection refresh the cached
+          // `tracks`/`playlist` snapshots, which the stage and the
+          // playlist/track menus render from, so these must re-render the
+          // stage just like a title change.
+          | "track-list/count"
+          | "aid"
+          | "sid"
+          | "secondary-sid"
+          | "vid"
+          | "playlist/count"
+          | "playlist-pos"
+      )
     }
   }
 }

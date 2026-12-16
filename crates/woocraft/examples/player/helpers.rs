@@ -69,19 +69,66 @@ pub(super) fn subtitle_tracks(player: &Entity<Player>, cx: &App) -> (Vec<Track>,
 /// source is actually presented with 10-bit precision.
 pub(super) fn format_bit_depth(format: &str) -> Option<u32> {
   let lowered = format.to_ascii_lowercase();
-  // `p010`/`p210` are 10-bit 4:2:0/4:2:2 planar formats without a digit run.
-  if lowered.starts_with("p010") || lowered.starts_with("p210") || lowered.starts_with("p410") {
-    return Some(10);
+
+  // Semi-planar 10/12/16-bit formats encode the depth after the chroma
+  // selector: `p010`/`p012`/`p016` (4:2:0), `p210`/`p212`/`p216` (4:2:2),
+  // `p410`/`p412`/`p416` (4:4:4). Strip the `p` and the selector digit, then
+  // read the depth that follows.
+  if let Some(rest) = lowered.strip_prefix('p') {
+    let rest = rest
+      .strip_prefix('0')
+      .or_else(|| rest.strip_prefix('2'))
+      .or_else(|| rest.strip_prefix('4'))
+      .unwrap_or(rest);
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if let Ok(depth) = digits.parse::<u32>()
+      && matches!(depth, 10 | 12 | 16)
+    {
+      return Some(depth);
+    }
   }
-  // `rgb10a2`, `x2rgb10`, `yuv420p10le`, `yuv444p12le`, `argb10` …
-  let digits: String = lowered
-    .chars()
-    .skip_while(|c| !c.is_ascii_digit())
-    .take_while(|c| c.is_ascii_digit())
-    .collect();
-  let depth = digits.parse::<u32>().ok()?;
-  // Channel counts and subsampling factors are not depths.
-  matches!(depth, 10 | 12 | 16).then_some(depth)
+
+  // Planar formats put the depth right after the `p` marker: `yuv420p10le`,
+  // `yuv444p12le`, `yuv420p16le`. The `420`/`444` before it is the chroma
+  // subsampling, never a depth.
+  if let Some(idx) = lowered.find('p') {
+    let after = &lowered[idx + 1..];
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if let Ok(depth) = digits.parse::<u32>()
+      && matches!(depth, 10 | 12 | 16)
+    {
+      return Some(depth);
+    }
+  }
+
+  // `nv12`/`nv16` are 8-bit and carry no depth marker: the trailing `12`/`16`
+  // is the format's own name, not a bit depth.
+  if lowered.starts_with("nv") {
+    return None;
+  }
+
+  // Packed RGB formats carry a `10`/`12`/`16` digit run (`rgb10a2`, `x2rgb10`,
+  // `rgb16`). A `2` is an alpha/pad width, never a depth.
+  let mut depth = None;
+  let mut run = String::new();
+  for c in lowered.chars() {
+    if c.is_ascii_digit() {
+      run.push(c);
+    } else if !run.is_empty() {
+      if let Ok(value) = run.parse::<u32>()
+        && matches!(value, 10 | 12 | 16)
+      {
+        depth = Some(value);
+      }
+      run.clear();
+    }
+  }
+  if let Ok(value) = run.parse::<u32>()
+    && matches!(value, 10 | 12 | 16)
+  {
+    depth = Some(value);
+  }
+  depth
 }
 
 /// One line describing the colour pipeline, for a quick HDR check.

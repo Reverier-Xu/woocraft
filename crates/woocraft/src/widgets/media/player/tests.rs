@@ -271,11 +271,9 @@ fn stage_change_detection_excludes_transport_only_state() {
     "volume",
     PropertyValue::Double(50.0)
   )));
-  assert!(!renders_stage_change(&change(
-    "playlist-pos",
-    PropertyValue::Int64(2)
-  )));
-  // Video geometry, the title and structural events change the stage.
+  // Video geometry, the title, and track/playlist structure/selection all
+  // change the stage (the latter refresh the cached snapshots the menus
+  // render from), while transport-only ticks do not.
   assert!(renders_stage_change(&change(
     "width",
     PropertyValue::Int64(1920)
@@ -288,6 +286,17 @@ fn stage_change_detection_excludes_transport_only_state() {
     "media-title",
     PropertyValue::String("t".into())
   )));
+  for name in [
+    "track-list/count",
+    "aid",
+    "sid",
+    "secondary-sid",
+    "vid",
+    "playlist/count",
+    "playlist-pos",
+  ] {
+    assert!(renders_stage_change(&change(name, PropertyValue::Int64(1))));
+  }
   assert!(renders_stage_change(&PlayerEvent::FileLoaded));
   assert!(renders_stage_change(&PlayerEvent::Error("boom".into())));
 }

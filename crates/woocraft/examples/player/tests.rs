@@ -12,10 +12,17 @@ fn reads_the_depth_out_of_output_formats() {
   assert_eq!(format_bit_depth("yuv420p10le"), Some(10));
   assert_eq!(format_bit_depth("yuv444p12le"), Some(12));
   assert_eq!(format_bit_depth("p010"), Some(10));
-  // 8-bit names carry no depth marker: they must not read a channel count.
+  assert_eq!(format_bit_depth("p210"), Some(10));
+  assert_eq!(format_bit_depth("p410"), Some(10));
+  assert_eq!(format_bit_depth("p012"), Some(12));
+  assert_eq!(format_bit_depth("p016"), Some(16));
+  // 8-bit names carry no depth marker: they must not read a channel count
+  // or a subsampling/family digit as a depth.
   assert_eq!(format_bit_depth("rgb0"), None);
   assert_eq!(format_bit_depth("yuv420p"), None);
   assert_eq!(format_bit_depth("nv12"), None);
+  assert_eq!(format_bit_depth("nv16"), None);
+  assert_eq!(format_bit_depth("nv24"), None);
 }
 
 #[test]

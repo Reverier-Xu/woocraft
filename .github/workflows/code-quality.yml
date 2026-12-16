@@ -111,5 +111,8 @@ jobs:
       - name: check media feature
         run: cargo check -p woocraft --features media --all-targets
 
+      - name: test media example
+        run: cargo test -p woocraft --features media --example player
+
       - name: doc tests with all features
         run: cargo test -p woocraft --all-features --doc
