@@ -7,7 +7,7 @@ use super::{
     is_enter_committable_hex_input, parse_complete_eight_hex_color, parse_hex_color, resolve_value,
     rgba_to_hex, sanitize_hct,
   },
-  plane::{Plane, PlaneKind, PlaneRequest, plane_key, plane_size_for},
+  plane::{Plane, PlaneKind, PlaneRequest, plane_key, plane_sizes},
   render::channel_pointer_travel,
   *,
 };
@@ -158,8 +158,9 @@ impl ColorPickerState {
   pub(super) fn request_plane(
     &mut self, kind: PlaneKind, width: usize, height: usize, cx: &mut Context<Self>,
   ) -> Arc<Plane> {
-    let (width, height) = plane_size_for(width, height, self.dragging.is_some());
-    let (key, slot) = plane_key(kind, &self.value, width, height);
+    let preview = self.dragging.is_some();
+    let ((width, height), (sample_width, sample_height)) = plane_sizes(width, height, preview);
+    let (key, slot) = plane_key(kind, &self.value, width, height, preview);
 
     if let Some((cached, plane)) = &self.plane_cache[slot]
       && *cached == key
@@ -180,6 +181,8 @@ impl ColorPickerState {
       current: self.value,
       width,
       height,
+      sample_width,
+      sample_height,
     };
     let already_pending = self.pending_plane[slot]
       .as_ref()
@@ -329,10 +332,14 @@ fn spawn_plane_worker(cx: &mut Context<ColorPickerState>, slot: usize) {
         current,
         width,
         height,
+        sample_width,
+        sample_height,
       } = request;
       let plane = cx
         .background_executor()
-        .spawn(async move { Arc::new(Plane::sample(kind, current, width, height)) })
+        .spawn(async move {
+          Arc::new(Plane::sample(kind, current, sample_width, sample_height).resized(width, height))
+        })
         .await;
 
       let keep_running = this

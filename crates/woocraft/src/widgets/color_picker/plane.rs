@@ -78,6 +78,7 @@ pub(super) struct PlaneKey {
   fixed_value: u32,
   width: usize,
   height: usize,
+  preview: bool,
 }
 
 /// A queued plane sample: what the worker needs to build the bitmap plus the
@@ -87,8 +88,12 @@ pub(super) struct PlaneRequest {
   pub(super) kind: PlaneKind,
   pub(super) key: PlaneKey,
   pub(super) current: ColorPickerHct,
+  /// Display bitmap size (the plane's stored dimensions).
   pub(super) width: usize,
   pub(super) height: usize,
+  /// Size to run the expensive colour sweep at before upsampling.
+  pub(super) sample_width: usize,
+  pub(super) sample_height: usize,
 }
 
 /// Upper bound for one plane axis, in pixels. A plane is a smooth gradient, so
@@ -98,8 +103,9 @@ pub(super) struct PlaneRequest {
 const MAX_PLANE_SIDE: usize = 256;
 
 /// Lower bound used while a channel is being dragged. A full sweep is too slow
-/// to follow pointer moves, so the live slice is sampled at a smaller size and
-/// then upgraded to [`MAX_PLANE_SIDE`] once the drag ends.
+/// to follow pointer moves, so the live slice is sampled at a smaller size,
+/// bilinearly upsampled to the display size, and then re-sampled at full
+/// resolution once the drag ends.
 const DRAG_PLANE_SIDE: usize = 96;
 
 /// Caps a requested plane resolution to `max_side` per axis, preserving the
@@ -117,23 +123,29 @@ pub(super) fn capped_plane_size(width: usize, height: usize, max_side: usize) ->
   )
 }
 
-/// The bitmap resolution for a plane request. Dragging uses a smaller bitmap
-/// so slices keep arriving during the gesture; the render path upgrades it to
-/// the full resolution after the drag ends.
-pub(super) fn plane_size_for(width: usize, height: usize, dragging: bool) -> (usize, usize) {
-  let max_side = if dragging {
-    DRAG_PLANE_SIDE
+/// The bitmap resolution for a plane request: `(paint_size, sample_size)`.
+///
+/// `paint_size` is the capped display resolution and stays stable during a
+/// drag. While dragging, `sample_size` is smaller so slices keep arriving; the
+/// worker upsamples that slice to `paint_size` with bilinear interpolation,
+/// and the drag end re-samples at full `paint_size`.
+pub(super) fn plane_sizes(
+  width: usize, height: usize, dragging: bool,
+) -> ((usize, usize), (usize, usize)) {
+  let paint = capped_plane_size(width, height, MAX_PLANE_SIDE);
+  if dragging {
+    let sample = capped_plane_size(paint.0, paint.1, DRAG_PLANE_SIDE);
+    (paint, sample)
   } else {
-    MAX_PLANE_SIDE
-  };
-  capped_plane_size(width, height, max_side)
+    (paint, paint)
+  }
 }
 
 /// The cache key and slot for a plane. The key depends only on the axis the
 /// plane holds *fixed* — sweeping a drawn axis reuses the bitmap — plus the
-/// (capped) bitmap size.
+/// display size and whether it is a drag-time preview.
 pub(super) fn plane_key(
-  kind: PlaneKind, current: &ColorPickerHct, width: usize, height: usize,
+  kind: PlaneKind, current: &ColorPickerHct, width: usize, height: usize, preview: bool,
 ) -> (PlaneKey, usize) {
   let fixed_value = match kind.fixed_axis() {
     PlaneAxis::Hue => current.hue,
@@ -144,6 +156,7 @@ pub(super) fn plane_key(
     fixed_value: fixed_value.to_bits(),
     width,
     height,
+    preview,
   };
   let slot = match kind {
     PlaneKind::HueChroma => 0,
@@ -209,6 +222,84 @@ impl Plane {
       rgba: vec![0u8; width * height * 4],
       outside_srgb: vec![0u8; width * height],
       outside_p3: vec![0u8; width * height],
+    }
+  }
+
+  /// Bilinearly upsamples this plane to `width × height`.
+  ///
+  /// Drag-time slices are sampled at a smaller size for responsiveness; this
+  /// smooths the colour bitmap and both gamut masks up to the display
+  /// resolution so the chart does not look blocky while the gesture is in
+  /// flight.
+  pub(super) fn resized(self, width: usize, height: usize) -> Self {
+    let width = width.max(1);
+    let height = height.max(1);
+    if (self.width, self.height) == (width, height) {
+      return self;
+    }
+
+    let x_steps: Vec<(usize, usize, f32)> = (0..width)
+      .map(|col| {
+        let fx = ((col as f32 + 0.5) * self.width as f32 / width as f32 - 0.5)
+          .clamp(0.0, (self.width - 1) as f32);
+        let x0 = fx.floor() as usize;
+        let x1 = (x0 + 1).min(self.width - 1);
+        (x0, x1, fx - x0 as f32)
+      })
+      .collect();
+
+    let mut rgba = vec![0u8; width * height * 4];
+    let mut outside_srgb = vec![0u8; width * height];
+    let mut outside_p3 = vec![0u8; width * height];
+
+    for row in 0..height {
+      let fy = ((row as f32 + 0.5) * self.height as f32 / height as f32 - 0.5)
+        .clamp(0.0, (self.height - 1) as f32);
+      let y0 = fy.floor() as usize;
+      let y1 = (y0 + 1).min(self.height - 1);
+      let wy = fy - y0 as f32;
+
+      let row0 = y0 * self.width;
+      let row1 = y1 * self.width;
+      let out_row = row * width;
+
+      for (col, &(x0, x1, wx)) in x_steps.iter().enumerate() {
+        let i00 = row0 + x0;
+        let i01 = row0 + x1;
+        let i10 = row1 + x0;
+        let i11 = row1 + x1;
+        let out = out_row + col;
+
+        let channel = |offset: usize| -> u8 {
+          let top = self.rgba[i00 * 4 + offset] as f32
+            + (self.rgba[i01 * 4 + offset] as f32 - self.rgba[i00 * 4 + offset] as f32) * wx;
+          let bottom = self.rgba[i10 * 4 + offset] as f32
+            + (self.rgba[i11 * 4 + offset] as f32 - self.rgba[i10 * 4 + offset] as f32) * wx;
+          (top + (bottom - top) * wy).round().clamp(0.0, 255.0) as u8
+        };
+
+        let out_offset = out * 4;
+        rgba[out_offset] = channel(0);
+        rgba[out_offset + 1] = channel(1);
+        rgba[out_offset + 2] = channel(2);
+        rgba[out_offset + 3] = channel(3);
+
+        let mask = |values: &[u8]| -> bool {
+          let top = values[i00] as f32 + (values[i01] as f32 - values[i00] as f32) * wx;
+          let bottom = values[i10] as f32 + (values[i11] as f32 - values[i10] as f32) * wx;
+          top + (bottom - top) * wy >= 127.5
+        };
+        outside_srgb[out] = u8::from(mask(&self.outside_srgb));
+        outside_p3[out] = u8::from(mask(&self.outside_p3));
+      }
+    }
+
+    Self {
+      width,
+      height,
+      rgba,
+      outside_srgb,
+      outside_p3,
     }
   }
 
