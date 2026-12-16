@@ -52,6 +52,14 @@ unfixed audit contracts):
 - macOS/Windows tray checks were added to the CI matrix but cannot be run on
   this Linux host; Linux media/tray paths and feature combinations are covered.
 
+Post-closeout fix (2026-12-16): a default-feature macOS build failed with
+`E0432: unresolved import objc2_app_kit` at
+`base/motion/reduce_motion.rs:107`. The phase-1 feature-hygiene change gated
+`objc2-app-kit` behind `tray`, but the reduced-motion preference reads
+`NSWorkspace` unconditionally on macOS. The dependency is unconditional again
+(see `../worklog/2026-12-16-macos-reduce-motion-build.md`); nothing else in this
+report changes.
+
 Final verification gates (all green on the closeout HEAD):
 
 ```sh
