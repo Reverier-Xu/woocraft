@@ -1265,7 +1265,7 @@ mod tests {
   }
 
   #[test]
-  fn nested_virtual_list_chains_to_outer_at_its_boundary() {
+  fn nested_virtual_list_keeps_ownership_at_its_boundary() {
     let mut cx = TestAppContext::single();
     cx.update(crate::init).unwrap();
     let outer = ScrollHandle::new();
@@ -1286,7 +1286,11 @@ mod tests {
       .unwrap();
     wheel_at(&mut cx, window, point(px(50.), px(30.)));
     assert_eq!(inner.offset().y, px(-720.));
-    assert_eq!(outer.offset().y, px(WHEEL));
+    assert_eq!(
+      outer.offset().y,
+      px(0.),
+      "move the pointer outside to scroll the outer area"
+    );
   }
 
   struct Horizontal {
@@ -1327,7 +1331,7 @@ mod tests {
   }
 
   #[test]
-  fn nested_scroll_lets_the_outer_handle_after_the_inner_boundary() {
+  fn nested_scroll_keeps_ownership_at_the_inner_boundary() {
     let mut cx = TestAppContext::single();
     cx.update(crate::init).unwrap();
     let outer = ScrollHandle::new();
@@ -1343,7 +1347,11 @@ mod tests {
       .unwrap();
     wheel_at(&mut cx, window, point(px(50.), px(30.)));
     assert_eq!(inner.offset().y, max_inner);
-    assert_eq!(outer.offset().y, px(WHEEL));
+    assert_eq!(
+      outer.offset().y,
+      px(0.),
+      "move the pointer outside to scroll the outer area"
+    );
   }
 
   #[test]

@@ -354,6 +354,9 @@ impl InputState {
   pub(crate) fn on_scroll(
     &mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>,
   ) {
+    // The editor owns the wheel while the pointer is over it; move outside to
+    // scroll an ancestor.
+    cx.stop_propagation();
     const SCROLL_LINES: i64 = 3;
 
     let line_height = self

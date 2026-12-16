@@ -13,7 +13,6 @@ use crate::{
   Selectable, ShadowLevel, Size, StyleSized, StyledExt, TreeEntry, TreeItem, TreeModel,
   actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
   h_flex,
-  widgets::WheelRoute,
 };
 
 // Expand/collapse is not animated: rows render as a flattened, index-keyed list
@@ -740,13 +739,6 @@ impl RenderOnce for Tree {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let focus_handle = self.state.read(cx).focus_handle.clone();
     let scroll_handle = self.state.read(cx).scroll_handle.clone();
-    let scroll_offset = scroll_handle.0.borrow().base_handle.offset();
-    let wheel_route = window
-      .use_keyed_state(self.id.clone(), cx, |_, _| WheelRoute::new(scroll_offset))
-      .read(cx)
-      .clone();
-    wheel_route.sync(scroll_offset);
-    let wheel_scroll_handle = scroll_handle.clone();
 
     let render_item = self.render_item;
     let context_menu_builder = self.context_menu_builder;
@@ -790,12 +782,7 @@ impl RenderOnce for Tree {
       .size_full()
       .child(self.state)
       .refine_style(&self.style)
-      .on_scroll(move |_, _, cx| {
-        let offset = wheel_scroll_handle.0.borrow().base_handle.offset();
-        if wheel_route.moved(offset) {
-          cx.stop_propagation();
-        }
-      })
+      .on_scroll(|_, _, cx| cx.stop_propagation())
       .child(Scrollbar::vertical(&scroll_handle))
       .menu(move |menu, window, cx| {
         let state = tree_view.read(cx);

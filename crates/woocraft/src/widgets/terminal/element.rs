@@ -829,6 +829,7 @@ impl TerminalElement {
     self.interactivity.on_scroll({
       let view = view.clone();
       move |event: &ScrollEvent, _window, cx| {
+        cx.stop_propagation();
         view.update(cx, |view, cx| {
           view.scroll_wheel(
             event.position - origin,
