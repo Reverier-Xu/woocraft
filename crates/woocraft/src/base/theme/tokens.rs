@@ -70,6 +70,12 @@ pub mod duration {
   pub const RADIO_TOGGLE: Duration = Duration::from_millis(150);
   /// Slider/switch thumb grow and brighten on hover.
   pub const THUMB_HOVER: Duration = Duration::from_millis(150);
+  /// Tooltip fade-in when shown.
+  pub const TOOLTIP_ENTER: Duration = Duration::from_millis(100);
+  /// Notification item slide-in on push.
+  pub const NOTIFICATION_ENTER: Duration = Duration::from_millis(200);
+  /// Notification item fade-out and collapse on close.
+  pub const NOTIFICATION_EXIT: Duration = Duration::from_millis(160);
 }
 
 /// The spacing scale, as named `rem` steps.
