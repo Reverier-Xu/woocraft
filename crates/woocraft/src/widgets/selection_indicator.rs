@@ -137,12 +137,15 @@ impl RenderOnce for SelectionIndicator {
               .justify_center()
               .border(size.em(0.125))
               .rounded(size.component_radius())
-              .border_color(cx.theme().primary_foreground)
+              // The inset ring and mark are a cutout in the page background,
+              // so they follow the background between light and dark modes (and
+              // stay invisible inside an unchecked indicator).
+              .border_color(cx.theme().background)
               .when_some(mark_opacity, |this, (mark, opacity)| {
                 this.child(
                   Icon::new(mark)
                     .with_size(size)
-                    .text_color(cx.theme().primary_foreground)
+                    .text_color(cx.theme().background)
                     .opacity(opacity),
                 )
               }),
