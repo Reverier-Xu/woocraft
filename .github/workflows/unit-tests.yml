@@ -57,3 +57,7 @@ jobs:
 
       - name: run unit tests
         run: cargo test --workspace
+
+      - name: check tray feature (macos/windows)
+        if: runner.os != 'Linux'
+        run: cargo check -p woocraft --features tray --all-targets

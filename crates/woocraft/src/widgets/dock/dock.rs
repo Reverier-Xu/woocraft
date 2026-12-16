@@ -105,13 +105,19 @@ impl Dock {
     region.set_dock(cx.entity().downgrade());
     let created = region.sync(&dock_area, window, cx);
     Self::defer_subscribe_created(dock_area.clone(), created, window, cx);
+    // A fresh side dock starts at least as wide as its minimum, so an
+    // un-resized dump survives `load` unchanged (`from_state` clamps to the
+    // same minimum rather than growing the default under the side rail).
+    let size = DEFAULT_DOCK_SIZE
+      .to_pixels(window.rem_size())
+      .max(Self::min_size_for_placement(placement, window.rem_size()));
 
     Self {
       placement,
       dock_area,
       region,
       collapsed: false,
-      size: DEFAULT_DOCK_SIZE.to_pixels(window.rem_size()),
+      size,
       tab_bar_direction,
       preview_size: None,
       resizing: false,

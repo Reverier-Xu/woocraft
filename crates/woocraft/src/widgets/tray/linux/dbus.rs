@@ -46,6 +46,7 @@ pub(crate) enum TrayEvent {
 }
 
 pub(crate) struct ItemState {
+  pub id: String,
   pub title: String,
   pub tooltip: String,
   pub icon: Option<Vec<Pixmap>>,
@@ -54,6 +55,7 @@ pub(crate) struct ItemState {
 impl ItemState {
   pub fn new() -> Self {
     Self {
+      id: String::new(),
       title: String::new(),
       tooltip: String::new(),
       icon: None,
@@ -86,11 +88,7 @@ impl StatusNotifierItem {
 
   #[zbus(property)]
   fn id(&self) -> String {
-    self
-      .state
-      .lock()
-      .map(|s| s.title.clone())
-      .unwrap_or_default()
+    self.state.lock().map(|s| s.id.clone()).unwrap_or_default()
   }
 
   #[zbus(property)]

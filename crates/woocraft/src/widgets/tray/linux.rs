@@ -159,6 +159,8 @@ impl WorkerState {
   fn update_item_state(&mut self, tray: &Tray) -> TrayResult<()> {
     let mut state = lock_mutex(&self.item_state)?;
 
+    state.id = tray.id.to_string();
+
     state.tooltip = tray
       .tooltip
       .as_ref()

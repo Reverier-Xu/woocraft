@@ -108,6 +108,11 @@ pub enum TrayEvent {
 /// Configuration for a system tray icon.
 #[derive(Clone)]
 pub struct Tray {
+  /// Stable identifier the tray backend exposes to the desktop shell (the
+  /// freedesktop StatusNotifierItem `id` on Linux). Distinct from
+  /// [`Self::title`], which is the human-facing label and may change at
+  /// runtime.
+  pub id: gpui::SharedString,
   pub tooltip: Option<gpui::SharedString>,
   pub title: Option<gpui::SharedString>,
   pub icon_bytes: Option<Vec<u8>>,
@@ -118,12 +123,18 @@ pub struct Tray {
 impl Tray {
   pub fn new() -> Self {
     Self {
+      id: gpui::SharedString::from("woocraft-tray"),
       tooltip: None,
       title: None,
       icon_bytes: None,
       visible: true,
       menu: Vec::new(),
     }
+  }
+
+  pub fn id(mut self, id: impl Into<gpui::SharedString>) -> Self {
+    self.id = id.into();
+    self
   }
 
   pub fn tooltip(mut self, tooltip: impl Into<gpui::SharedString>) -> Self {
@@ -161,6 +172,7 @@ impl Default for Tray {
 impl fmt::Debug for Tray {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Tray")
+      .field("id", &self.id)
       .field("tooltip", &self.tooltip)
       .field("title", &self.title)
       .field("visible", &self.visible)
@@ -206,9 +218,17 @@ mod tests {
     let default = Tray::default();
     let fresh = Tray::new();
     assert!(default.visible);
+    assert_eq!(default.id, "woocraft-tray");
+    assert_eq!(default.id, fresh.id);
     assert_eq!(default.tooltip, fresh.tooltip);
     assert_eq!(default.title, fresh.title);
     assert_eq!(default.icon_bytes, fresh.icon_bytes);
     assert_eq!(default.menu.len(), fresh.menu.len());
+  }
+
+  #[test]
+  fn tray_id_builder_overrides_the_default() {
+    let tray = Tray::new().id("my-app-tray");
+    assert_eq!(tray.id, "my-app-tray");
   }
 }

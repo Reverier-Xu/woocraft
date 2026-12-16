@@ -1553,4 +1553,63 @@ mod tests {
       "dump -> load -> dump must reconstruct the same DockAreaState"
     );
   }
+
+  /// An un-resized side dock already sits at (or above) its minimum, so its
+  /// default size survives a dump -> load -> dump round trip: `Dock::new`
+  /// clamps the default to the side-dock minimum instead of letting `load`
+  /// (via `Dock::from_state`) grow it on the way back in.
+  #[gpui::test]
+  async fn un_resized_side_dock_round_trips(cx: &mut TestAppContext) {
+    cx.set_global(Theme::default());
+    cx.update(PanelRegistry::init);
+
+    let window = cx
+      .update(|app| app.open_window(Default::default(), |_, cx| cx.new(|_| TestRoot)))
+      .await
+      .unwrap();
+    let dock_area = window
+      .update(cx, |_, window, cx| {
+        cx.new(|cx| DockArea::new("test", Some(3), window, cx))
+      })
+      .unwrap();
+    let _keep_alive = &dock_area;
+
+    window
+      .update(cx, |_, window, cx| {
+        dock_area.update(cx, |dock, cx| {
+          // Un-collapse every side dock without touching their size, so the
+          // dump records the constructor's default size.
+          dock.set_dock_collapsed(Placement::Left, false, window, cx);
+          dock.set_dock_collapsed(Placement::Right, false, window, cx);
+          dock.set_dock_collapsed(Placement::Bottom, false, window, cx);
+        });
+      })
+      .unwrap();
+    cx.run_until_parked();
+
+    let dumped = window
+      .update(cx, |_, _, cx| dock_area.read(cx).dump(cx))
+      .unwrap();
+
+    let dock_area2 = window
+      .update(cx, |_, window, cx| {
+        cx.new(|cx| DockArea::new("test2", None, window, cx))
+      })
+      .unwrap();
+    let _keep_alive2 = &dock_area2;
+    window
+      .update(cx, |_, window, cx| {
+        dock_area2.update(cx, |dock, cx| dock.load(dumped.clone(), window, cx));
+      })
+      .unwrap();
+    cx.run_until_parked();
+
+    let re_dumped = window
+      .update(cx, |_, _, cx| dock_area2.read(cx).dump(cx))
+      .unwrap();
+    assert_eq!(
+      dumped, re_dumped,
+      "an un-resized side dock must keep its default size across dump -> load -> dump"
+    );
+  }
 }
