@@ -177,8 +177,8 @@ impl RenderOnce for Switch {
     // from the same shape and centred in a band of the same height: a switch
     // and a slider line up when they sit side by side.
     let band = self.size.thumb_size().to_pixels(rem_size);
+    let rail_length = self.size.track_height().to_pixels(rem_size) * 1.5;
     let rail = crate::RailShape {
-      length: self.size.track_height().to_pixels(rem_size) * 1.5,
       thickness: self.size.track_thickness(),
       radius: rems(self.size.track_thickness().0 * 0.5),
       debug: "SWITCH-SPAN",
@@ -241,7 +241,7 @@ impl RenderOnce for Switch {
     // range is inset from the rail's ends by the pill's clearance, so a pill at
     // either end stands one gap inside the rail's own edge.
     let clearance = crate::thumb_clearance(thumb_w_hover);
-    let travel = (rail.length - clearance * 2.0).max(px(0.));
+    let travel = (rail_length - clearance * 2.0).max(px(0.));
     let thumb_centre = clearance + travel * progress;
     let thumb_x = thumb_centre - thumb_w / 2.0;
 
@@ -256,6 +256,7 @@ impl RenderOnce for Switch {
           Axis::Horizontal,
           px(0.),
           thumb_centre - clearance,
+          rail_length,
           rail,
           active_color,
           (true, false),
@@ -268,7 +269,8 @@ impl RenderOnce for Switch {
         crate::rail_span(
           Axis::Horizontal,
           thumb_centre + clearance,
-          rail.length,
+          rail_length,
+          rail_length,
           rail,
           track_bg,
           (false, true),
@@ -297,7 +299,7 @@ impl RenderOnce for Switch {
         div()
           .id((id, "track"))
           .relative()
-          .w(rail.length)
+          .w(rail_length)
           .h(band)
           .debug_selector(|| "SWITCH-RAIL".into())
           // Dimming the rail as a whole, the way a slider dims itself: the

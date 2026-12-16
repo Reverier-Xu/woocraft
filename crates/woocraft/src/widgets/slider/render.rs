@@ -37,89 +37,12 @@ pub(super) struct RailSpan {
   pub(super) kind: TrackSegment,
 }
 
-/// Every length the rail derives from the thumb, resolved once per frame.
-///
-/// The rail's own geometry, resolved once per frame.
-///
-/// Every position on the rail comes from here, so a piece never has to agree
-/// with its neighbours: it is pinned by distance, not sized.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct RailGeometry {
-  /// The travel range's length along the rail, as of the last layout.
-  travel: Pixels,
-  /// The clear space a pill takes on each side: its own overhang plus the gap.
-  pub(super) clearance: Pixels,
-  /// The rail's own length, edges included.
-  pub(super) length: Pixels,
-  /// The distance from the rail's edge to where a thumb's centre stops.
-  pub(super) inset: Pixels,
-}
-
-impl RailGeometry {
-  /// The geometry of a rail `travel` long, with the given pill clearance.
-  ///
-  /// The travel range is inset by exactly the clearance on each side, so a
-  /// thumb at 0% or 100% has its own edge flush with the rail's and the track
-  /// reaches both edges of the component.
-  pub(super) fn new(travel: Pixels, clearance: Pixels) -> Self {
-    let inset = clearance;
-    Self {
-      travel,
-      clearance,
-      length: inset * 2.0 + travel,
-      inset,
-    }
-  }
-
-  /// The painted extent of a span, as distances from the rail's leading edge.
-  ///
-  /// Where a span sits and which of its ends are the rail's own.
-  ///
-  /// `from` and `to` are shares of the travel range. An end that lands on a
-  /// thumb gives back the pill's clearance, so the track never runs under a
-  /// pill. A span with no thumb at an end reaches the rail's edge instead, and
-  /// that end is the one that gets a rounded cap — so the extent and the caps
-  /// come from one decision rather than two that could disagree.
-  ///
-  /// At an extreme the two rules meet exactly: the travel range is inset by the
-  /// clearance, so a pill at 0% has its own edge on the rail's edge and the
-  /// span beside it starts at the pill's other edge.
-  pub(super) fn span_extent(
-    self, from: f32, to: f32, at_thumb: impl Fn(f32) -> bool,
-  ) -> ((Pixels, Pixels), (bool, bool)) {
-    let first = from <= f32::EPSILON;
-    let last = to >= 1.0 - f32::EPSILON;
-
-    let start = if at_thumb(from) {
-      self.inset + self.boundary(from) + self.clearance
-    } else if first {
-      px(0.)
-    } else {
-      self.inset + self.boundary(from)
-    };
-    let end = if at_thumb(to) {
-      self.inset + self.boundary(to) - self.clearance
-    } else if last {
-      self.length
-    } else {
-      self.inset + self.boundary(to)
-    };
-
-    // An end is capped when it is the rail's own edge, which is exactly when no
-    // pill sits on it.
-    let caps = (first && !at_thumb(from), last && !at_thumb(to));
-    ((start, end.max(start)), caps)
-  }
-
-  /// The painted position of a share along the travel range.
-  ///
-  /// Spans are pinned between two of these, so a span's end sits exactly where
-  /// its neighbour starts. Rounding each span's own width instead leaves the
-  /// accumulated error at the end of the row, which reads as a gap between the
-  /// track and the trailing stub.
-  pub(super) fn boundary(self, share: f32) -> Pixels {
-    let at = self.travel * share;
-    px(at.as_f32().round())
+/// Where a share of the rail sits: a percentage of the rail plus the pixel
+/// offset that accounts for the end inset and the clearance around a thumb.
+fn rail_point(share: f32, inset: Pixels, extra: Pixels) -> RailPoint {
+  RailPoint {
+    share,
+    offset: inset * (1.0 - 2.0 * share) + extra,
   }
 }
 
@@ -461,17 +384,7 @@ impl RenderOnce for Slider {
     // and ends this far from the component's edges, so a thumb at 0% or 100%
     // has its own edge flush with the rail's.
     let clearance = thumb_clearance(thumb_main_hover);
-    let travel_inset = clearance;
-
-    // The travel range's length as of the last layout, so every position on the
-    // rail is an exact pixel offset. The layout never reads it back: pieces are
-    // pinned by distance, not sized.
-    let travel = {
-      let state = self.state.read(cx);
-      state.travel_length(axis)
-    };
-    let geometry = RailGeometry::new(travel, clearance);
-    let rail_length = geometry.length;
+    let inset = clearance;
 
     // The pill every thumb is drawn as, built once so a pending thumb differs
     // only in colour — and in particular is the same width, since the flow
@@ -523,8 +436,7 @@ impl RenderOnce for Slider {
     let pills: Vec<AnyElement> = thumb_kinds
       .iter()
       .map(|(at, kind)| {
-        let centre = travel_inset + geometry.boundary(*at);
-        let at = centre - thumb_main / 2.0;
+        let at = rail_point(*at, inset, -thumb_main / 2.0);
         match kind {
           ThumbKind::Pending => {
             rail_pill(axis, self.thumb_pill(axis, pending_pill), at, thumb_cross).into_any_element()
@@ -563,7 +475,6 @@ impl RenderOnce for Slider {
     // The rail's ends are rounded as one pill: half its own thickness.
     let radius = rems(thickness.0 * 0.5);
     let rail = RailShape {
-      length: rail_length,
       thickness,
       radius,
       debug: "SLIDER-SPAN",
@@ -633,10 +544,10 @@ impl RenderOnce for Slider {
               .into_iter()
               .map(|(pct, is_major)| {
                 let height = if is_major { major } else { minor };
-                // A tick stands where the value stands, which is the same
-                // `inset + boundary` a pill uses — not a fraction of the whole
+                // A tick stands where the value stands, using the same
+                // relative position as a pill — not a fraction of the whole
                 // track, whose edges are further out.
-                let at = travel_inset + geometry.boundary(pct);
+                let offset = inset * (1.0 - 2.0 * pct) - px(TICK_WIDTH_PX / 2.0);
                 div()
                   .absolute()
                   .w(px(TICK_WIDTH_PX))
@@ -644,15 +555,15 @@ impl RenderOnce for Slider {
                   .bg(border)
                   .when(matches!(axis, Axis::Horizontal), |this| {
                     this
-                      .left(at)
-                      .ml(-px(TICK_WIDTH_PX / 2.0))
+                      .left(relative(pct))
+                      .ml(offset)
                       .top(relative(0.5))
                       .mt(-height / 2.0)
                   })
                   .when(matches!(axis, Axis::Vertical), |this| {
                     this
-                      .bottom(at)
-                      .mb(-px(TICK_WIDTH_PX / 2.0))
+                      .bottom(relative(pct))
+                      .mb(offset)
                       .left(relative(0.5))
                       .ml(-height / 2.0)
                       .w(height)
@@ -678,9 +589,32 @@ impl RenderOnce for Slider {
         .any(|(at, _)| (at - value).abs() < f32::EPSILON)
     };
     for span in &spans {
-      let ((start, end), caps) = geometry.span_extent(span.from, span.to, at_thumb);
-      travel_range
-        .push(rail_span(axis, start, end, rail, color_of(span.kind), caps).into_any_element());
+      let first = span.from <= f32::EPSILON;
+      let last = span.to >= 1.0 - f32::EPSILON;
+      let start = if at_thumb(span.from) {
+        rail_point(span.from, inset, clearance)
+      } else if first {
+        RailPoint {
+          share: 0.0,
+          offset: px(0.),
+        }
+      } else {
+        rail_point(span.from, inset, px(0.))
+      };
+      let end = if at_thumb(span.to) {
+        rail_point(span.to, inset, -clearance)
+      } else if last {
+        RailPoint {
+          share: 1.0,
+          offset: px(0.),
+        }
+      } else {
+        rail_point(span.to, inset, px(0.))
+      };
+      let caps = (first && !at_thumb(span.from), last && !at_thumb(span.to));
+      travel_range.push(
+        rail_span_relative(axis, start, end, rail, color_of(span.kind), caps).into_any_element(),
+      );
     }
     travel_range.extend(pills);
 
@@ -752,7 +686,7 @@ impl RenderOnce for Slider {
             let state = self.state.clone();
             move |bounds, _, cx| {
               // Only dragging reads the geometry: the layout is the flow's.
-              state.update(cx, |state, _cx| state.set_geometry(bounds, travel_inset));
+              state.update(cx, |state, _cx| state.set_geometry(bounds, clearance));
             }
           })
           .when(!self.disabled, |this| {

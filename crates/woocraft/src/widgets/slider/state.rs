@@ -162,13 +162,11 @@ impl SliderState {
   }
 
   /// Records where the rail was laid out, for mapping pointer positions back to
-  /// values and for placing the pieces of the rail.
+  /// values and for anchoring previews.
   ///
-  /// The rail is drawn from the previous frame's bounds: every position on it
-  /// is an absolute pixel offset, so the first frame has no rail and the next
-  /// one does. Nothing asks for that extra frame, which is fine — it arrives on
-  /// the next paint of the same control, and a slider that has just appeared is
-  /// not being dragged.
+  /// The rail itself is positioned with relative shares, so painting does not
+  /// depend on these bounds; they are only needed once the pointer interacts
+  /// with a slider that has been laid out.
   pub(super) fn set_geometry(&mut self, bounds: Bounds<Pixels>, travel_inset: Pixels) {
     self.bounds = bounds;
     self.travel_inset = travel_inset;
