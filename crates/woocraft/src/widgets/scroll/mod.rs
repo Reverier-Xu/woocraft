@@ -13,6 +13,26 @@
 //! Both share [`ScrollbarHandle`], so any scroll source that can report an
 //! offset and a content size can drive the same visuals.
 //!
+//! # Where to use which
+//!
+//! Ordinary scrollable regions in components and examples must use [`Scroll`]
+//! (vertical, horizontal or both). Raw `overflow_*_scroll` + [`Scrollbar`] is
+//! reserved for regions whose scroll geometry cannot be expressed by the
+//! wrapper:
+//!
+//! - the virtual-list family: [`VirtualList`](crate::VirtualList),
+//!   [`List`](crate::List), [`Tree`](crate::Tree) and [`Table`](crate::Table)
+//!   (virtualised rows / synced fixed headers and columns);
+//! - the custom-painted [`Editor`](crate::Editor) viewport (content is drawn
+//!   from state rather than laid out as scrollable children) and its hover
+//!   popover;
+//! - the `TerminalView` grid, whose wheel and scrollback are owned by the
+//!   emulator.
+//!
+//! [`Scrollbar`] exposed directly for those cases still gives the same thumb,
+//! hover and drag behaviour. Do not pair raw GPUI overflow scrolling with a
+//! manual scrollbar in ordinary widgets or examples.
+//!
 //! There is deliberately no extension trait that turns an arbitrary element
 //! into a scroll region: wrapping re-parents the content, so styling results
 //! would depend on where in the builder chain the call sits.

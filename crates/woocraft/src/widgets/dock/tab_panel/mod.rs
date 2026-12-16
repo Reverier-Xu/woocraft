@@ -18,8 +18,8 @@ use super::{
   PanelState, PanelStyle, PanelView, StackPanel, ToggleZoom,
 };
 use crate::{
-  ActiveTheme, Disableable, Divider, ElementExt, Icon, IconLabel, IconName, Placement, Selectable,
-  Size, StyleSized, Tooltip, h_flex, t, v_flex,
+  ActiveTheme, Disableable, Divider, ElementExt, Icon, IconLabel, IconName, Placement, Scroll,
+  Selectable, Size, StyleSized, Tooltip, h_flex, t, v_flex,
 };
 
 /// Whether the tab rail stacks vertically.

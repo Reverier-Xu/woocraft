@@ -1,9 +1,9 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
   Anchor, AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-  RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled,
-  Window, div, prelude::FluentBuilder as _,
+  RenderOnce, ScrollHandle, Stateful, StyleRefinement, Styled, Window, div,
+  prelude::FluentBuilder as _,
 };
 use smallvec::SmallVec;
 
@@ -15,7 +15,8 @@ use super::{
   Tab,
 };
 use crate::{
-  ActiveTheme, Icon, IconName, Selectable, Sizable, Size, StyleSized, StyledExt, h_flex, v_flex,
+  ActiveTheme, Icon, IconName, Scroll, Selectable, Sizable, Size, StyleSized, StyledExt, h_flex,
+  v_flex,
 };
 
 type TabBarClickHandler = dyn Fn(&usize, &mut Window, &mut App);
@@ -24,6 +25,7 @@ type TabBarClickHandler = dyn Fn(&usize, &mut Window, &mut App);
 #[derive(IntoElement)]
 pub struct TabBar {
   base: Stateful<Div>,
+  id: ElementId,
   style: StyleRefinement,
   scroll_handle: Option<ScrollHandle>,
   prefix: Option<AnyElement>,
@@ -40,8 +42,10 @@ pub struct TabBar {
 impl TabBar {
   /// Create a new TabBar.
   pub fn new(id: impl Into<ElementId>) -> Self {
+    let id = id.into();
     Self {
-      base: h_flex().id(id),
+      base: h_flex().id(id.clone()),
+      id,
       style: StyleRefinement::default(),
       children: SmallVec::new(),
       scroll_handle: None,
@@ -163,6 +167,8 @@ impl RenderOnce for TabBar {
       .map(IntoElement::into_any_element)
       .collect();
 
+    let scroll_id = ElementId::NamedChild(Arc::new(self.id.clone()), "tabs".into());
+
     if vertical {
       self
         .base
@@ -179,20 +185,24 @@ impl RenderOnce for TabBar {
         .refine_style(&self.style)
         .when_some(self.prefix, |this, prefix| this.child(prefix))
         .child(
-          v_flex()
-            .id("tabs")
+          Scroll::vertical()
+            .id(scroll_id)
             .flex_1()
             .w_full()
-            .container_gap(self.size)
-            .items_center()
-            .overflow_y_scroll()
             .when_some(self.scroll_handle, |this, scroll_handle| {
-              this.track_scroll(&scroll_handle)
+              this.scroll_handle(&scroll_handle)
             })
-            .children(tabs_children)
-            .when(self.suffix.is_some() || self.menu, |this| {
-              this.child(last_empty_space)
-            }),
+            .child(
+              v_flex()
+                .flex_none()
+                .w_full()
+                .container_gap(self.size)
+                .items_center()
+                .children(tabs_children)
+                .when(self.suffix.is_some() || self.menu, |this| {
+                  this.child(last_empty_space)
+                }),
+            ),
         )
         .when_some(self.suffix, |this, suffix| this.child(suffix))
     } else {
@@ -208,17 +218,21 @@ impl RenderOnce for TabBar {
         .refine_style(&self.style)
         .when_some(self.prefix, |this, prefix| this.child(prefix))
         .child(
-          h_flex()
-            .id("tabs")
+          Scroll::horizontal()
+            .id(scroll_id)
             .flex_1()
-            .container_gap(self.size)
-            .items_center()
-            .overflow_x_scroll()
+            .min_w_0()
             .when_some(self.scroll_handle, |this, scroll_handle| {
-              this.track_scroll(&scroll_handle)
+              this.scroll_handle(&scroll_handle)
             })
-            .children(tabs_children)
-            .child(last_empty_space),
+            .child(
+              h_flex()
+                .flex_none()
+                .container_gap(self.size)
+                .items_center()
+                .children(tabs_children)
+                .child(last_empty_space),
+            ),
         )
         .when(self.menu, |this| {
           this.child(

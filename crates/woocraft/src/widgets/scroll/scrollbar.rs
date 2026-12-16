@@ -260,9 +260,12 @@ impl ScrollbarAxis {
 /// A themed scrollbar drawn on top of an existing scroll region.
 ///
 /// [`Scroll`](crate::Scroll) is the container half and uses this element
-/// internally. Reach for `Scrollbar` directly when something else produces the
-/// region — a virtual list, a table with a fixed header, a viewport that paints
-/// its own content — so it still gets the same thumb, hover and drag behaviour.
+/// internally. Reach for `Scrollbar` directly only when something else produces
+/// the region and `Scroll` cannot wrap it: the virtual-list family
+/// (`VirtualList`, `List`, `Tree`, `Table` with fixed headers/columns), the
+/// custom-painted `Editor` viewport (and its hover popover), or the
+/// `TerminalView` emulator grid. Ordinary widgets and examples should use
+/// [`Scroll`](crate::Scroll) instead.
 ///
 /// The element positions itself: it fills the padding box of the nearest
 /// positioned ancestor, so it is added as a **sibling** of the scroll container
@@ -1156,6 +1159,110 @@ mod tests {
     scroll(&mut cx, window);
     assert_eq!(page.offset().y, px(0.), "the page stayed put");
     assert_eq!(drawer.offset().y, px(WHEEL), "the drawer scrolled");
+  }
+
+  struct Nested {
+    outer: ScrollHandle,
+    inner: ScrollHandle,
+  }
+
+  impl Render for Nested {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().size_full().child(
+        Scroll::vertical()
+          .id("nested-outer")
+          .scroll_handle(&self.outer)
+          .size_full()
+          .child(
+            div().flex_shrink_0().w_full().h(px(CONTENT)).child(
+              Scroll::vertical()
+                .id("nested-inner")
+                .scroll_handle(&self.inner)
+                .w(px(150.))
+                .h(px(80.))
+                .child(div().flex_shrink_0().w_full().h(px(CONTENT))),
+            ),
+          ),
+      )
+    }
+  }
+
+  struct Horizontal {
+    handle: ScrollHandle,
+  }
+
+  impl Render for Horizontal {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().size_full().child(
+        Scroll::horizontal()
+          .id("horizontal-scroll")
+          .scroll_handle(&self.handle)
+          .size_full()
+          .child(
+            div()
+              .flex_none()
+              .h_full()
+              .w(px(CONTENT))
+              .bg(gpui::rgb(0x111111)),
+          ),
+      )
+    }
+  }
+
+  #[test]
+  fn a_horizontal_scroll_maps_a_wheel_to_its_axis() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init).unwrap();
+    let handle = ScrollHandle::new();
+    let owned = handle.clone();
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Horizontal {
+      handle: owned,
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    scroll(&mut cx, window);
+    assert_eq!(handle.offset().x, px(WHEEL));
+  }
+
+  #[test]
+  fn nested_scroll_lets_the_outer_handle_after_the_inner_boundary() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init).unwrap();
+    let outer = ScrollHandle::new();
+    let inner = ScrollHandle::new();
+    let max_inner = px(-(CONTENT - 80.));
+    inner.set_offset(point(px(0.), max_inner));
+    let owned = (outer.clone(), inner.clone());
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Nested {
+      outer: owned.0,
+      inner: owned.1,
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    wheel_at(&mut cx, window, point(px(50.), px(30.)));
+    assert_eq!(inner.offset().y, max_inner);
+    assert_eq!(outer.offset().y, px(WHEEL));
+  }
+
+  #[test]
+  fn nested_scroll_inner_handles_wheel() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init).unwrap();
+    let outer = ScrollHandle::new();
+    let inner = ScrollHandle::new();
+    let owned = (outer.clone(), inner.clone());
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, _| Nested {
+      outer: owned.0,
+      inner: owned.1,
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    wheel_at(&mut cx, window, point(px(50.), px(30.)));
+    assert_eq!(
+      (inner.offset().y, outer.offset().y),
+      (px(WHEEL), px(0.)),
+      "inner should scroll without scrolling outer"
+    );
   }
 
   struct CoveredBar {

@@ -59,9 +59,8 @@ use std::{
 use gpui::{
   AnyElement, App, ClipboardItem, DispatchPhase, Div, ElementId, HighlightStyle,
   InteractiveElement as _, InteractiveText, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-  ParentElement, Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _,
-  StyleRefinement, Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, relative,
-  rems,
+  ParentElement, Pixels, Rems, RenderOnce, SharedString, StyleRefinement, Styled, StyledText,
+  Window, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 use ropey::Rope;
 
@@ -76,8 +75,8 @@ use super::{
 };
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable as _, Divider, HighlightTheme,
-  MenuExt as _, PopupMenu, PopupMenuItem, Sizable as _, Size, StyledExt as _, SyntaxHighlighter,
-  h_flex, t, v_flex,
+  MenuExt as _, PopupMenu, PopupMenuItem, Scroll, Sizable as _, Size, StyledExt as _,
+  SyntaxHighlighter, h_flex, t, v_flex,
 };
 
 /// Callback type used by [`Markdown::on_link_click`].
@@ -474,12 +473,12 @@ pub(super) fn render_code_block(
       )
     })
     .child(
-      div()
+      Scroll::horizontal()
         .w_full()
         .id(ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64))
-        .overflow_x_scroll()
         .child(
           div()
+            .flex_none()
             .whitespace_nowrap()
             .min_w_full()
             .px(ctx.palette.spacing.sm)

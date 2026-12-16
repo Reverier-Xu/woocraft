@@ -1,4 +1,4 @@
-use std::panic::Location;
+use std::{cell::Cell, panic::Location, rc::Rc};
 
 use gpui::{
   AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
@@ -65,6 +65,13 @@ use crate::ScrollbarShow;
 /// scrollbar placed inside the viewport would scroll away with the content.
 /// `Scroll` hides that structure; [`Scrollbar`] exposes it for the cases where
 /// the region is built by hand.
+///
+/// # Nested scrolling
+///
+/// When `Scroll` containers are nested, a wheel over an inner `Scroll` scrolls
+/// the innermost one that can move and stops propagation to its ancestors. Once
+/// the inner container reaches its scroll boundary, the wheel continues to the
+/// outer container.
 #[derive(IntoElement)]
 pub struct Scroll {
   base: Div,
@@ -190,16 +197,39 @@ impl RenderOnce for Scroll {
       scrollbar.max_fps(self.max_fps)
     };
 
+    // GPUI's overflow-scroll listener is installed after any user scroll
+    // listener on the same element, so bubble dispatch runs the overflow first
+    // and our listener afterwards. Track the offset from the previous frame and
+    // stop propagation only when this Scroll actually moved: a nested Scroll
+    // consumes the wheel before its ancestor, while an inner Scroll already at
+    // its boundary lets the wheel continue to the outer one.
+    let last_offset = window
+      .use_keyed_state(self.element_id.clone(), cx, |_, _| {
+        Rc::new(Cell::new(scroll_handle.offset()))
+      })
+      .read(cx)
+      .clone();
+    last_offset.set(scroll_handle.offset());
+
     let viewport = div()
       .id("scroll-area")
       .flex()
-      .size_full()
+      .flex_1()
+      .min_h_0()
+      .min_w_0()
+      .w_full()
       .map(|this| match self.axis {
         ScrollbarAxis::Vertical => this.flex_col().overflow_y_scroll(),
         ScrollbarAxis::Horizontal => this.flex_row().overflow_x_scroll(),
         ScrollbarAxis::Both => this.flex_col().overflow_scroll(),
       })
       .track_scroll(&scroll_handle)
+      .on_scroll(move |_, _, cx| {
+        let moved = scroll_handle.offset() != last_offset.replace(scroll_handle.offset());
+        if moved {
+          cx.stop_propagation();
+        }
+      })
       .children(self.children);
 
     let show_scrollbar = !window.is_inspector_picking(cx);
@@ -208,6 +238,8 @@ impl RenderOnce for Scroll {
       .base
       .id(self.element_id)
       .relative()
+      .flex()
+      .flex_col()
       .child(viewport)
       .when(show_scrollbar, |this| this.child(scrollbar))
   }

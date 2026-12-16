@@ -4,9 +4,8 @@ use gpui::{
   Action, Anchor, AnchoredPositionMode, AnyElement, App, AppContext, AsKeystroke, Bounds,
   ClickEvent, Context, DismissEvent, Edges, Entity, EventEmitter, FocusHandle, Focusable,
   InteractiveElement, IntoElement, KeyBinding, Keystroke, MouseDownEvent, OwnedMenuItem,
-  ParentElement, Pixels, Point, Rems, Render, ScrollHandle, SharedString,
-  StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, anchored, deferred, div,
-  prelude::FluentBuilder, px, rems,
+  ParentElement, Pixels, Point, Rems, Render, ScrollHandle, SharedString, Styled, Subscription,
+  WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder, px, rems,
 };
 
 use crate::{
@@ -14,7 +13,7 @@ use crate::{
   Selectable, Sizable, Size, StyleSized,
   actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
   h_flex, t, v_flex,
-  widgets::{Button, ButtonVariants, Scrollbar, ScrollbarAxis},
+  widgets::{Button, ButtonVariants, Scroll},
 };
 
 const CONTEXT: &str = crate::contexts::POPUP_MENU_CONTEXT;
@@ -1296,19 +1295,16 @@ impl Render for PopupMenu {
       check_side: self.check_side,
     };
 
-    // Every menu owns its scrolling: the items area is height-bounded and
-    // scrolls whenever its content outgrows the bound. The scrollbar is a
-    // sibling overlay of the scroll area (never a child), so it stays put
-    // while the items scroll underneath it; it draws nothing while the
-    // content still fits.
-    let items = v_flex()
-      .id("items")
+    // Every menu owns its scrolling through the shared Scroll component: the
+    // items area is height-bounded and scrolls whenever its content outgrows
+    // the bound; the menu bar draws nothing while the content still fits.
+    let items = Scroll::vertical()
+      .id("popup-menu-items")
       .min_w(rems(MENU_MIN_WIDTH_EM))
       .when_some(self.min_width, |this, min_width| this.min_w(min_width))
       .max_w(max_width)
       .max_h(max_height)
-      .overflow_y_scroll()
-      .track_scroll(&self.scroll_handle)
+      .scroll_handle(&self.scroll_handle)
       .children(
         self
           .menu_items
@@ -1345,13 +1341,7 @@ impl Render for PopupMenu {
       .on_action(cx.listener(Self::confirm))
       .on_action(cx.listener(Self::dismiss))
       .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
-      .child(
-        div().relative().child(items).child(
-          Scrollbar::new(&self.scroll_handle)
-            .id("popup-menu-scrollbar")
-            .axis(ScrollbarAxis::Vertical),
-        ),
-      )
+      .child(items)
       .on_prepaint(move |bounds, _, cx| {
         view.update(cx, |r, cx| {
           if r.bounds != bounds {

@@ -9,8 +9,7 @@
 
 use gpui::{
   AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-  Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
-  px, rems,
+  Pixels, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use super::{
@@ -20,7 +19,7 @@ use super::{
   palette::{InlineRender, MarkdownPalette},
   parser::{MarkdownAlignment, MarkdownTable, MarkdownTableRow},
 };
-use crate::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use crate::{ActiveTheme as _, Scroll, StyledExt as _, h_flex, v_flex};
 
 pub(super) fn measure_table_columns(
   table: &MarkdownTable, alignments: &[MarkdownAlignment], window: &Window, cx: &App,
@@ -143,13 +142,13 @@ pub(super) fn render_table(
   // Wide tables scroll horizontally instead of clipping: `flex_shrink_0`
   // cells keep their measured width, so the row's intrinsic width is the sum
   // of the columns and the scroll container gets a real extent to scroll.
-  div()
+  Scroll::horizontal()
     .w_full()
     .mb(ctx.block_margin())
     .id(ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64))
-    .overflow_x_scroll()
     .child(
       v_flex()
+        .flex_none()
         .min_w_full()
         .rounded(ctx.palette.radius)
         .border_1()

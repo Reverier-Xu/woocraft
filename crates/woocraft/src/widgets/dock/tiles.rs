@@ -13,13 +13,10 @@ use gpui::{
 };
 
 use super::{
-  super::{
-    history::{History, HistoryItem},
-    scroll::Scrollbar,
-  },
+  super::history::{History, HistoryItem},
   DockArea, Panel, PanelEvent, PanelInfo, PanelState, PanelView, StackPanel, TabPanel, TileMeta,
 };
-use crate::{ActiveTheme, ElementExt, Icon, IconName, ScrollbarShow, h_flex, v_flex};
+use crate::{ActiveTheme, ElementExt, Icon, IconName, Scroll, ScrollbarShow, h_flex, v_flex};
 
 actions!(tiles, [Undo, Redo]);
 
@@ -1047,13 +1044,16 @@ impl Render for Tiles {
       .relative()
       .bg(cx.theme().tiles)
       .child(
-        div()
+        Scroll::both()
           .id("tiles")
-          .track_scroll(&self.scroll_handle)
+          .scroll_handle(&self.scroll_handle)
+          .scroll_size(scroll_size)
+          .when_some(self.scrollbar_show, |this, scrollbar_show| {
+            this.scrollbar_show(scrollbar_show)
+          })
           .size_full()
           .top(-px(1.))
           .left(-px(1.))
-          .overflow_scroll()
           .children(
             panels
               .into_iter()
@@ -1069,13 +1069,6 @@ impl Render for Tiles {
         cx.listener(move |this, _event: &MouseUpEvent, window, cx| {
           this.on_mouse_up(window, cx);
         }),
-      )
-      .child(
-        Scrollbar::new(&self.scroll_handle)
-          .scroll_size(scroll_size)
-          .when_some(self.scrollbar_show, |this, scrollbar_show| {
-            this.scrollbar_show(scrollbar_show)
-          }),
       )
       .size_full()
   }

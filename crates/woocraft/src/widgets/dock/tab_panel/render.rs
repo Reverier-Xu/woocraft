@@ -647,10 +647,9 @@ impl TabPanel {
         }
       })
       .child(
-        div()
+        Scroll::vertical()
           .id("tab-content")
           .min_w_0()
-          .overflow_y_scroll()
           .overflow_x_hidden()
           .flex_1()
           .child(
