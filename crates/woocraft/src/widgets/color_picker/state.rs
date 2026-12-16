@@ -7,7 +7,7 @@ use super::{
     is_enter_committable_hex_input, parse_complete_eight_hex_color, parse_hex_color, resolve_value,
     rgba_to_hex, sanitize_hct,
   },
-  plane::{Plane, PlaneKind, capped_plane_size, plane_key},
+  plane::{Plane, PlaneKind, PlaneRequest, plane_key, plane_size_for},
   render::channel_pointer_travel,
   *,
 };
@@ -34,6 +34,7 @@ impl ColorPickerState {
       gradient_cache: [None, None, None, None],
       plane_cache: [None, None, None],
       pending_plane: [None, None, None],
+      plane_worker_running: [false, false, false],
       hex_input: None,
       hex_input_dirty: false,
       _hex_input_subscription: None,
@@ -146,21 +147,18 @@ impl ColorPickerState {
     }
   }
 
-  /// The 2-D plane to show, and the data for it.
+  /// Returns the 2-D plane to paint for `kind`, sampling off the UI thread.
   ///
-  /// Which plane is shown follows the slider being dragged: the plane explains
-  /// The plane to show, generated off the UI thread on a cache miss.
-  ///
-  /// The render path calls this instead of [`Self::plane_at`] so a first open
-  /// or a resize never runs the whole colour sweep on the UI thread. A cache
-  /// hit returns the existing bitmap; a miss returns a transparent placeholder
-  /// immediately and schedules the real sampling on the background executor.
-  /// Only the request still pending for its slot commits, so a superseding
-  /// request's stale result is dropped instead of replacing a newer plane.
+  /// A cache hit returns the existing bitmap. On a miss the previous slice for
+  /// the slot stays on screen while the new one is built; only the first paint
+  /// before any slice exists is transparent. Requests are coalesced per slot
+  /// (the latest slice replaces any not-yet-started one) and dragging samples
+  /// at a lower resolution, so pointer moves never queue a backlog of full
+  /// sweeps and the chart updates continuously until the drag ends.
   pub(super) fn request_plane(
     &mut self, kind: PlaneKind, width: usize, height: usize, cx: &mut Context<Self>,
   ) -> Arc<Plane> {
-    let (width, height) = capped_plane_size(width, height);
+    let (width, height) = plane_size_for(width, height, self.dragging.is_some());
     let (key, slot) = plane_key(kind, &self.value, width, height);
 
     if let Some((cached, plane)) = &self.plane_cache[slot]
@@ -169,31 +167,33 @@ impl ColorPickerState {
       return plane.clone();
     }
 
-    // A transparent bitmap keeps the box filled (axes and marker still paint)
-    // while the real plane is being sampled.
-    let placeholder = Arc::new(Plane::empty(width, height));
-    if self.pending_plane[slot].as_ref() == Some(&key) {
-      return placeholder;
+    // Keep the last slice for this slot visible while the new one is sampled;
+    // dragging must never blank the chart between pointer moves.
+    let fallback = self.plane_cache[slot]
+      .as_ref()
+      .map(|(_, plane)| plane.clone())
+      .unwrap_or_else(|| Arc::new(Plane::empty(width, height)));
+
+    let request = PlaneRequest {
+      kind,
+      key,
+      current: self.value,
+      width,
+      height,
+    };
+    let already_pending = self.pending_plane[slot]
+      .as_ref()
+      .is_some_and(|pending| pending.key == key);
+    if !already_pending {
+      // Replace any not-yet-started request: only the latest slice matters.
+      self.pending_plane[slot] = Some(request);
+      if !self.plane_worker_running[slot] {
+        self.plane_worker_running[slot] = true;
+        spawn_plane_worker(cx, slot);
+      }
     }
-    self.pending_plane[slot] = Some(key);
 
-    let current = self.value;
-    cx.spawn(async move |this, cx| {
-      let plane = cx
-        .background_executor()
-        .spawn(async move { Arc::new(Plane::sample(kind, current, width, height)) })
-        .await;
-      let _ = this.update(cx, |state, cx| {
-        if state.pending_plane[slot].as_ref() == Some(&key) {
-          state.pending_plane[slot] = None;
-          state.plane_cache[slot] = Some((key, plane));
-          cx.notify();
-        }
-      });
-    })
-    .detach();
-
-    placeholder
+    fallback
   }
 
   /// Which plane is shown right now.
@@ -307,6 +307,52 @@ impl ColorPickerState {
     self.set_hct(next, cx);
     self.sync_hex_input_display(window, cx);
   }
+}
+
+/// One background worker per slot drains the latest request, coalescing pointer
+/// moves instead of spawning a new sweep for every event.
+fn spawn_plane_worker(cx: &mut Context<ColorPickerState>, slot: usize) {
+  cx.spawn(async move |this, cx| {
+    loop {
+      let Some(request) = this
+        .update(cx, |state, _| state.pending_plane[slot].take())
+        .ok()
+        .flatten()
+      else {
+        let _ = this.update(cx, |state, _| state.plane_worker_running[slot] = false);
+        break;
+      };
+
+      let PlaneRequest {
+        kind,
+        key,
+        current,
+        width,
+        height,
+      } = request;
+      let plane = cx
+        .background_executor()
+        .spawn(async move { Arc::new(Plane::sample(kind, current, width, height)) })
+        .await;
+
+      let keep_running = this
+        .update(cx, |state, cx| {
+          state.plane_cache[slot] = Some((key, plane));
+          cx.notify();
+          if state.pending_plane[slot].is_some() {
+            true
+          } else {
+            state.plane_worker_running[slot] = false;
+            false
+          }
+        })
+        .unwrap_or(false);
+      if !keep_running {
+        break;
+      }
+    }
+  })
+  .detach();
 }
 
 impl EventEmitter<ColorPickerEvent> for ColorPickerState {}

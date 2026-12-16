@@ -108,7 +108,7 @@ use model::{ChannelGradient, PickerChannel};
 pub use model::{
   ColorPickerEvent, ColorPickerHct, ColorPickerHsla, ColorPickerRgba, ColorPickerValue,
 };
-use plane::{Plane, PlaneKey, PlaneKind};
+use plane::{Plane, PlaneKey, PlaneKind, PlaneRequest};
 
 /// State management for the color picker.
 ///
@@ -138,10 +138,13 @@ pub struct ColorPickerState {
   /// every time a drag moved to a different slider, which is exactly when the
   /// user is looking at it.
   plane_cache: [Option<(PlaneKey, Arc<Plane>)>; 3],
-  /// Per-slot key currently being sampled off-thread; a repeat request for the
-  /// same key returns the placeholder instead of spawning a duplicate task, and
-  /// the task that wins the slot is the one allowed to commit its result.
-  pending_plane: [Option<PlaneKey>; 3],
+  /// Latest slice requested for each slot while a worker is sampling. A newer
+  /// request replaces an older one that has not started yet, so a drag never
+  /// queues a backlog of full sweeps behind the pointer.
+  pending_plane: [Option<PlaneRequest>; 3],
+  /// Whether a background worker is currently draining `pending_plane` for the
+  /// slot. There is at most one worker per slot.
+  plane_worker_running: [bool; 3],
   hex_input: Option<Entity<InputState>>,
   hex_input_dirty: bool,
   _hex_input_subscription: Option<Subscription>,

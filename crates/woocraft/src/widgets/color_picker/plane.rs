@@ -80,25 +80,53 @@ pub(super) struct PlaneKey {
   height: usize,
 }
 
+/// A queued plane sample: what the worker needs to build the bitmap plus the
+/// key the result should be stored under.
+#[derive(Clone, Copy)]
+pub(super) struct PlaneRequest {
+  pub(super) kind: PlaneKind,
+  pub(super) key: PlaneKey,
+  pub(super) current: ColorPickerHct,
+  pub(super) width: usize,
+  pub(super) height: usize,
+}
+
 /// Upper bound for one plane axis, in pixels. A plane is a smooth gradient, so
 /// sampling beyond this buys nothing visually while a 2×/3× display would turn
 /// it into hundreds of thousands of CAM16 inverses. The bitmap is upscaled to
 /// the plot by paint.
 const MAX_PLANE_SIDE: usize = 256;
 
-/// Caps a requested plane resolution to [`MAX_PLANE_SIDE`] per axis, preserving
-/// the aspect ratio by scaling the larger axis down.
-pub(super) fn capped_plane_size(width: usize, height: usize) -> (usize, usize) {
+/// Lower bound used while a channel is being dragged. A full sweep is too slow
+/// to follow pointer moves, so the live slice is sampled at a smaller size and
+/// then upgraded to [`MAX_PLANE_SIDE`] once the drag ends.
+const DRAG_PLANE_SIDE: usize = 96;
+
+/// Caps a requested plane resolution to `max_side` per axis, preserving the
+/// aspect ratio by scaling the larger axis down.
+pub(super) fn capped_plane_size(width: usize, height: usize, max_side: usize) -> (usize, usize) {
   let (width, height) = (width.max(1), height.max(1));
   let largest = width.max(height);
-  if largest <= MAX_PLANE_SIDE {
+  if largest <= max_side {
     return (width, height);
   }
-  let scale = MAX_PLANE_SIDE as f64 / largest as f64;
+  let scale = max_side as f64 / largest as f64;
   (
     ((width as f64 * scale).round().max(1.0)) as usize,
     ((height as f64 * scale).round().max(1.0)) as usize,
   )
+}
+
+/// The bitmap resolution for a plane request. Dragging uses a smaller bitmap
+/// so slices keep arriving during the gesture; the render path upgrades it to
+/// the full resolution after the drag ends.
+pub(super) fn plane_size_for(width: usize, height: usize, dragging: bool) -> (usize, usize) {
+  let max_side = if dragging {
+    DRAG_PLANE_SIDE
+  } else {
+    MAX_PLANE_SIDE
+  };
+  capped_plane_size(width, height, max_side)
 }
 
 /// The cache key and slot for a plane. The key depends only on the axis the
@@ -171,8 +199,8 @@ const SLIDERS_HEIGHT_EM: f32 = 4.0 * (LABEL_LINE_EM + ROW_GAP_EM + TRACK_EM) + 3
 const PLANE_SIDE: Rems = rems(SLIDERS_HEIGHT_EM - LABEL_LINE_EM - ROW_GAP_EM);
 
 impl Plane {
-  /// A fully transparent plane of the given size, shown while the real one is
-  /// sampled off-thread.
+  /// A fully transparent plane of the given size, used for the first paint
+  /// before any slice for the slot has been sampled.
   pub(super) fn empty(width: usize, height: usize) -> Self {
     let (width, height) = (width.max(1), height.max(1));
     Self {
