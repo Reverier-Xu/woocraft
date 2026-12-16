@@ -10,10 +10,10 @@
   only on a later frame. Removing the popover entrance animation exposed that
   first frame.
 - **Fix:** restore the confirmed linear-layout algorithm:
-  - The rail is a normal flex row/column: a leading stub, spans with exact
-    pixel widths computed from the measured rail length (`rail_layout`), and a
-    trailing stub. A thumb is a zero-width slot between spans, so the flow
-    places it on its value; pills only overflow their slot visually.
+  - The rail is a normal flex row/column of exact-width painted spans and
+    clear gap slots around thumbs, sized from the measured rail length, so the
+    flow places every thumb on its value without absolute offsets or
+    percentages.
   - No absolute positioning or percentage offsets are used for the rail spans
     or thumbs. Ticks remain decorative absolute overlays, now placed at
     computed pixel positions rather than percentages.

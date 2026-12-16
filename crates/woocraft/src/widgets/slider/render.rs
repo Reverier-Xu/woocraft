@@ -97,143 +97,165 @@ pub(super) fn rail_spans(origin: f32, actual: f32, drag: Option<f32>) -> Vec<Rai
 }
 
 /// One child of the rail's linear layout, in flow order.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum RailPart {
-  /// A span of the travel range, as fractions of it.
+  /// A painted span with an exact pixel width.
   Span {
-    from: f32,
-    to: f32,
+    width: Pixels,
     kind: TrackSegment,
+    caps: (bool, bool),
   },
-  /// The zero-width slot a thumb hangs off, at a fraction of the travel range.
-  Thumb { at: f32 },
+  /// The clear space around one or more thumbs, with each thumb's centre
+  /// measured from the leading edge of the gap.
+  Gap {
+    width: Pixels,
+    thumbs: Vec<GapThumb>,
+  },
 }
 
-/// The rail's children in flow order, with `thumbs` sorted by position.
-///
-/// Every span boundary and every thumb is a cut: spans tile the range between
-/// them, and a thumb is a zero-width slot inserted before the span that starts
-/// at its position, so the flow places the pill on its value. Thumbs at the
-/// maximum have no span to precede and are appended at the end.
-fn rail_parts(spans: &[RailSpan], thumbs: &[f32]) -> Vec<RailPart> {
-  let mut boundaries = vec![0.0_f32, 1.0];
-  for span in spans {
-    boundaries.push(span.from.clamp(0.0, 1.0));
-    boundaries.push(span.to.clamp(0.0, 1.0));
-  }
-  boundaries.extend(thumbs.iter().map(|at| at.clamp(0.0, 1.0)));
-  boundaries.sort_by(f32::total_cmp);
-  boundaries.dedup_by(|a, b| (*a - *b).abs() < f32::EPSILON);
+/// A thumb inside a gap piece, placed relative to the gap's leading edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GapThumb {
+  kind: ThumbKind,
+  center: Pixels,
+}
 
-  let mut intervals: Vec<(f32, f32, TrackSegment)> = Vec::with_capacity(boundaries.len());
-  for pair in boundaries.windows(2) {
-    let (from, to) = (pair[0], pair[1]);
-    if to - from <= f32::EPSILON {
+/// The rail's children in flow order, with exact pixel widths computed from the
+/// measured rail length.
+///
+/// The rail is a normal linear layout: painted spans and clear gaps alternate
+/// from the leading edge to the trailing edge. Thumb centres are
+/// `inset + travel * share`; each gets a clear gap of `2 * inset` around it,
+/// and overlapping gaps merge so the pieces always tile the rail exactly.
+fn rail_parts(
+  rail: Pixels, inset: Pixels, spans: &[RailSpan], thumbs: &[(f32, ThumbKind)],
+) -> Vec<RailPart> {
+  struct ThumbGap {
+    left: Pixels,
+    right: Pixels,
+    thumbs: Vec<(ThumbKind, Pixels)>,
+  }
+  enum RawPiece {
+    Span(TrackSegment),
+    Gap(usize),
+  }
+
+  let travel = (rail - inset * 2.0).max(px(0.));
+  let center_of = |share: f32| inset + travel * share;
+
+  let mut gaps: Vec<ThumbGap> = Vec::new();
+  for &(share, kind) in thumbs {
+    let center = center_of(share);
+    let left = (center - inset).max(px(0.));
+    let right = (center + inset).min(rail);
+    if let Some(gap) = gaps.last_mut().filter(|gap| left <= gap.right) {
+      gap.right = gap.right.max(right);
+      gap.thumbs.push((kind, center));
+    } else {
+      gaps.push(ThumbGap {
+        left,
+        right,
+        thumbs: vec![(kind, center)],
+      });
+    }
+  }
+
+  let mut cuts = vec![px(0.), rail];
+  for span in spans {
+    cuts.push(center_of(span.from).max(px(0.)).min(rail));
+    cuts.push(center_of(span.to).max(px(0.)).min(rail));
+  }
+  for gap in &gaps {
+    cuts.push(gap.left);
+    cuts.push(gap.right);
+  }
+  cuts.sort_by(|a, b| a.as_f32().total_cmp(&b.as_f32()));
+  cuts.dedup_by(|a, b| ((*a - *b).as_f32()).abs() < 1e-3);
+
+  let mut raw: Vec<(Pixels, Pixels, RawPiece)> = Vec::new();
+  for (index, gap) in gaps.iter().enumerate() {
+    if (gap.right - gap.left).as_f32() > 1e-3 {
+      raw.push((gap.left, gap.right, RawPiece::Gap(index)));
+    }
+  }
+  for pair in cuts.windows(2) {
+    let (left, right) = (pair[0], pair[1]);
+    if (right - left).as_f32() <= 1e-3 {
       continue;
     }
-    let middle = (from + to) * 0.5;
+    let middle = left + (right - left) * 0.5;
+    if gaps
+      .iter()
+      .any(|gap| middle >= gap.left && middle <= gap.right)
+    {
+      continue;
+    }
+    let share = if travel.as_f32() > 0.0 {
+      ((middle.as_f32() - inset.as_f32()) / travel.as_f32()).clamp(0.0, 1.0)
+    } else {
+      0.0
+    };
     let kind = spans
       .iter()
-      .find(|span| middle >= span.from - f32::EPSILON && middle <= span.to + f32::EPSILON)
+      .find(|span| share >= span.from - f32::EPSILON && share <= span.to + f32::EPSILON)
       .map(|span| span.kind)
       .unwrap_or(TrackSegment::Track);
-    intervals.push((from, to, kind));
+    raw.push((left, right, RawPiece::Span(kind)));
   }
+  raw.sort_by(|a, b| a.0.as_f32().total_cmp(&b.0.as_f32()));
 
-  let mut parts = Vec::with_capacity(intervals.len() + thumbs.len());
-  let mut pending = thumbs.iter().copied().peekable();
-  for (from, to, kind) in intervals {
-    while let Some(at) = pending.next_if(|at| *at <= from + f32::EPSILON) {
-      parts.push(RailPart::Thumb { at });
-    }
-    parts.push(RailPart::Span { from, to, kind });
-  }
-  parts.extend(pending.map(|at| RailPart::Thumb { at }));
-  parts
-}
-
-/// The rail's children with the pixel length each takes in the linear layout.
-struct RailLayout {
-  /// The stub in front of the travel range.
-  lead: Pixels,
-  /// One length per [`RailPart`], in the same order.
-  widths: Vec<Pixels>,
-  /// The stub behind the travel range: what the subtraction left over.
-  trail: Pixels,
-}
-
-/// Computes exact pixel widths for the rail's flow children from its measured
-/// length.
-///
-/// Every span is `travel * share` wide; a thumb is a zero-width slot and takes
-/// none of the range. The trailing stub takes the subtraction remainder so the
-/// row fills the measured rail exactly with no accumulated rounding error.
-fn rail_layout(parts: &[RailPart], rail: Pixels, inset: Pixels) -> RailLayout {
-  let travel = (rail - inset * 2.0).max(px(0.));
-  let lead = inset.min(rail);
-  let widths: Vec<Pixels> = parts
-    .iter()
-    .map(|part| match part {
-      RailPart::Span { from, to, .. } => (travel * (to - from).max(0.0)).min(rail),
-      RailPart::Thumb { .. } => px(0.),
+  raw
+    .into_iter()
+    .map(|(left, right, piece)| match piece {
+      RawPiece::Span(kind) => RailPart::Span {
+        width: right - left,
+        kind,
+        caps: (
+          left.as_f32().abs() < 1e-3,
+          (rail - right).as_f32().abs() < 1e-3,
+        ),
+      },
+      RawPiece::Gap(index) => {
+        let gap = &gaps[index];
+        RailPart::Gap {
+          width: gap.right - gap.left,
+          thumbs: gap
+            .thumbs
+            .iter()
+            .map(|&(kind, center)| GapThumb {
+              kind,
+              center: center - gap.left,
+            })
+            .collect(),
+        }
+      }
     })
-    .collect();
-  let trail = (rail
-    - lead
-    - widths
-      .iter()
-      .copied()
-      .fold(px(0.), |sum, width| sum + width))
-  .max(px(0.));
-  RailLayout {
-    lead,
-    widths,
-    trail,
-  }
+    .collect()
 }
 
-/// One span of the rail as a fixed pixel length in the linear layout.
+/// One painted span as a fixed pixel length in the linear layout.
 fn rail_flow_span(
-  axis: Axis, length: Pixels, thickness: Rems, color: Hsla, debug: &'static str,
+  axis: Axis, width: Pixels, thickness: Rems, radius: Rems, color: Hsla, caps: (bool, bool),
 ) -> Div {
   let span = div().flex_shrink_0().bg(color);
-  axis_size(axis, span, length, thickness).debug_selector(move || debug.into())
+  let span = axis_size(axis, span, width, thickness);
+  let span = match (caps, matches!(axis, Axis::Horizontal)) {
+    ((true, true), true) => span.rounded_l(radius).rounded_r(radius),
+    ((true, false), true) => span.rounded_l(radius),
+    ((false, true), true) => span.rounded_r(radius),
+    ((true, true), false) => span.rounded_b(radius).rounded_t(radius),
+    ((true, false), false) => span.rounded_b(radius),
+    ((false, true), false) => span.rounded_t(radius),
+    _ => span,
+  };
+  span.debug_selector(|| "SLIDER-SPAN".into())
 }
 
-/// The fixed end of the rail in front of or behind the travel range.
-///
-/// It continues the colour of the adjacent span so a value at an extreme does
-/// not leave a notch, and only its outer corners are rounded so the whole rail
-/// still reads as one pill.
-fn rail_stub(
-  axis: Axis, length: Pixels, thickness: Rems, radius: Rems, color: Hsla, leading: bool,
-) -> Div {
-  let stub = div().flex_shrink_0().bg(color);
-  let stub = axis_size(axis, stub, length, thickness);
-  match (leading, matches!(axis, Axis::Horizontal)) {
-    (true, true) => stub.rounded_l(radius),
-    (false, true) => stub.rounded_r(radius),
-    (true, false) => stub.rounded_b(radius),
-    (false, false) => stub.rounded_t(radius),
-  }
-}
-
-/// The zero-width slot a thumb hangs off.
-///
-/// Because the slot takes no room, two values that land on one position share
-/// the same flow point instead of pushing each other apart.
-fn thumb_slot(axis: Axis, cross: Pixels) -> Div {
+/// Offsets a pill within its gap slot along the rail's main axis.
+fn gap_offset<T: Styled>(axis: Axis, pill: T, offset: Pixels) -> T {
   match axis {
-    Axis::Horizontal => div().flex_shrink_0().w(px(0.)).h(cross),
-    Axis::Vertical => div().flex_shrink_0().w(cross).h(px(0.)),
-  }
-}
-
-/// Centres a pill on the slot it hangs off.
-fn centre_on_slot<T: Styled>(axis: Axis, pill: T, main: Pixels) -> T {
-  match axis {
-    Axis::Horizontal => pill.ml(-main / 2.0),
-    Axis::Vertical => pill.mt(-main / 2.0),
+    Axis::Horizontal => pill.ml(offset),
+    Axis::Vertical => pill.mb(offset),
   }
 }
 
@@ -581,50 +603,9 @@ impl RenderOnce for Slider {
     // The painted stretches of the rail.
     let spans = rail_spans(origin, actual, drag_pct);
 
-    // The rail's spans, with a zero-width slot for each thumb cut between them:
-    // the linear layout places the pills where the spans meet.
-    let thumb_positions: Vec<f32> = thumb_kinds.iter().map(|(at, _)| *at).collect();
-    let parts = rail_parts(&spans, &thumb_positions);
-    let span_kind = |part: &RailPart| match part {
-      RailPart::Span { kind, .. } => Some(*kind),
-      RailPart::Thumb { .. } => None,
-    };
-    let lead_kind = parts
-      .iter()
-      .find_map(span_kind)
-      .unwrap_or(TrackSegment::Track);
-    let tail_kind = parts
-      .iter()
-      .rev()
-      .find_map(span_kind)
-      .unwrap_or(TrackSegment::Track);
-
-    // The pills, each hung off its zero-width slot. The pill overflows the slot
-    // by half its own length, so its own hover growth never moves the layout;
-    // it is deferred so pills paint above the rail spans.
-    let pills: Vec<AnyElement> = thumb_kinds
-      .iter()
-      .map(|(_, kind)| {
-        let pill: AnyElement = match kind {
-          ThumbKind::Pending => {
-            centre_on_slot(axis, self.thumb_pill(axis, pending_pill), thumb_main).into_any_element()
-          }
-          ThumbKind::RangeStart => centre_on_slot(
-            axis,
-            self.thumb(axis, pill, true, self.state.clone(), preview_hover.clone()),
-            thumb_main,
-          )
-          .into_any_element(),
-          ThumbKind::Value => centre_on_slot(
-            axis,
-            self.thumb(axis, pill, false, self.state.clone(), preview_hover.clone()),
-            thumb_main,
-          )
-          .into_any_element(),
-        };
-        deferred(thumb_slot(axis, thumb_cross).child(pill)).into_any_element()
-      })
-      .collect();
+    // The rail's spans and clear gap slots, with exact pixel widths derived
+    // from the measured rail length. The gap around each thumb keeps the pill
+    // in its own flow slot, so no deferred paint pass is needed.
 
     let primary = cx.theme().primary;
     let warning = cx.theme().warning;
@@ -689,11 +670,10 @@ impl RenderOnce for Slider {
     let state_for_down = self.state.clone();
     let drag_start = active_thumb_start;
 
-    // The rail's children: the two end stubs and the spans between them, all
-    // flex children of exact pixel width, plus zero-width thumb slots in flow
-    // order. Until the rail has been measured there is no width to divide up,
-    // so it draws nothing rather than laying itself out against a guess and
-    // shifting on the next frame.
+    // The rail's children in flow order: exact-width spans and clear gap slots
+    // holding the pills. Until the rail has been measured there is no width to
+    // divide up, so it draws nothing rather than laying itself out against a
+    // guess and shifting on the next frame.
     let mut travel_range: Vec<AnyElement> = Vec::new();
     if rail > px(0.) && travel > px(0.) {
       // Ticks are decorative marks rather than spans: they overlay the rail at
@@ -739,46 +719,62 @@ impl RenderOnce for Slider {
         );
       }
 
-      let layout = rail_layout(&parts, rail, travel_inset);
-      let mut pills = pills.into_iter();
-
-      travel_range.push(
-        rail_stub(
-          axis,
-          layout.lead,
-          thickness,
-          radius,
-          color_of(lead_kind),
-          true,
-        )
-        .into_any_element(),
-      );
-      for (part, width) in parts.iter().zip(&layout.widths) {
+      for part in rail_parts(rail, travel_inset, &spans, &thumb_kinds) {
         match part {
-          RailPart::Span { kind, .. } => {
+          RailPart::Span { width, kind, caps } => {
             travel_range.push(
-              rail_flow_span(axis, *width, thickness, color_of(*kind), "SLIDER-SPAN")
+              rail_flow_span(axis, width, thickness, radius, color_of(kind), caps)
                 .into_any_element(),
             );
           }
-          RailPart::Thumb { .. } => {
-            if let Some(pill) = pills.next() {
-              travel_range.push(pill);
-            }
+          RailPart::Gap { width, thumbs } => {
+            let mut cursor = px(0.);
+            let children = thumbs
+              .into_iter()
+              .map(|thumb| {
+                let offset = thumb.center - thumb_main / 2.0 - cursor;
+                cursor = thumb.center + thumb_main / 2.0;
+                match thumb.kind {
+                  ThumbKind::Pending => {
+                    gap_offset(axis, self.thumb_pill(axis, pending_pill), offset).into_any_element()
+                  }
+                  ThumbKind::RangeStart => gap_offset(
+                    axis,
+                    self.thumb(axis, pill, true, self.state.clone(), preview_hover.clone()),
+                    offset,
+                  )
+                  .into_any_element(),
+                  ThumbKind::Value => gap_offset(
+                    axis,
+                    self.thumb(axis, pill, false, self.state.clone(), preview_hover.clone()),
+                    offset,
+                  )
+                  .into_any_element(),
+                }
+              })
+              .collect::<Vec<_>>();
+            let gap = match axis {
+              Axis::Horizontal => div()
+                .flex_shrink_0()
+                .w(width)
+                .h(thumb_cross)
+                .flex()
+                .flex_row()
+                .items_center()
+                .children(children),
+              Axis::Vertical => div()
+                .flex_shrink_0()
+                .w(thumb_cross)
+                .h(width)
+                .flex()
+                .flex_col_reverse()
+                .items_center()
+                .children(children),
+            };
+            travel_range.push(gap.into_any_element());
           }
         }
       }
-      travel_range.push(
-        rail_stub(
-          axis,
-          layout.trail,
-          thickness,
-          radius,
-          color_of(tail_kind),
-          false,
-        )
-        .into_any_element(),
-      );
     }
 
     h_flex()
