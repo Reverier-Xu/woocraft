@@ -103,8 +103,7 @@ mod support;
 mod app;
 mod helpers;
 mod menus;
-#[cfg(test)]
-mod tests;
+
 mod transport;
 mod ui;
 

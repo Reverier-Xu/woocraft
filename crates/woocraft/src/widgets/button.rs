@@ -257,19 +257,6 @@ impl Button {
     self
   }
 
-  /// The colours this button would paint, for tests that assert the state
-  /// layers and the single border colour.
-  #[cfg(test)]
-  pub(crate) fn colors_for(&self, theme: &crate::Theme) -> (Hsla, Hsla, Hsla) {
-    let c = compute_button_colors(self.variant, self.outline, self.disabled, theme);
-    (c.border, c.hover_bg, c.selected_bg)
-  }
-
-  #[cfg(test)]
-  pub(crate) fn is_bare(&self) -> bool {
-    self.bare
-  }
-
   /// Attach a hover state change handler, called with `true` when the pointer
   /// enters the button and `false` when it leaves. Disabled and loading buttons
   /// do not trigger hover events. Signature: `(hovered: &bool, window: &mut
@@ -731,98 +718,5 @@ impl RenderOnce for Button {
 impl From<Button> for AnyElement {
   fn from(value: Button) -> Self {
     value.into_any_element()
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use crate::{Button, ButtonVariants as _, Selectable as _, Theme};
-
-  /// A bare button paints no background in any state, leaving the highlight to
-  /// its container, so a tab's label and close button light up together.
-  #[test]
-  fn bare_button_paints_no_background() {
-    let bare = Button::new("bare").label("Label").flat().bare(true);
-    assert!(bare.is_bare());
-
-    // Selecting must not re-enable a background: `bare` wins.
-    let selected = Button::new("s")
-      .label("Label")
-      .flat()
-      .bare(true)
-      .selected(true);
-    assert!(selected.is_bare());
-
-    // And a plain flat button still paints its own, so the flag is opt-in.
-    let plain = Button::new("p").label("Label").flat();
-    assert!(!plain.is_bare());
-  }
-
-  /// A flat button's border stays transparent in every state.
-  ///
-  /// gpui paints the background over the whole box and then stamps the border
-  /// on top, so giving a flat button's border the same translucent layer as its
-  /// fill would composite that layer twice on a 1px ring. The fill already
-  /// covers the box, so the border must add nothing.
-  #[test]
-  fn a_flat_button_never_colours_its_border() {
-    let theme = Theme::default();
-    let (border, hover_bg, selected_bg) = Button::new("p").label("Item").flat().colors_for(&theme);
-
-    assert_eq!(
-      border.a, 0.0,
-      "the border stays transparent so the fill is composited once"
-    );
-    assert!(
-      hover_bg.a > 0.0 && hover_bg.a < 1.0,
-      "the fill is a translucent layer"
-    );
-    assert!(
-      selected_bg.a >= hover_bg.a,
-      "selection is at least as heavy as hover"
-    );
-  }
-
-  /// The border colour does not change with state.
-  ///
-  /// gpui skips the border quad entirely when the colour is transparent, so a
-  /// border that flipped between transparent and opaque would make that quad
-  /// appear and disappear as the pointer moves.
-  #[test]
-  fn the_border_colour_is_constant_across_states() {
-    let theme = Theme::default();
-    let (border, ..) = Button::new("b")
-      .label("Item")
-      .outline(true)
-      .colors_for(&theme);
-    assert!(
-      border.a > 0.0,
-      "a bordered variant keeps one opaque border colour"
-    );
-  }
-
-  /// The filled-button interaction colors are memoized per theme revision but
-  /// still equal a direct [`InteractionColors::solid`] solve, and a revision
-  /// change (mode here) invalidates them.
-  #[test]
-  fn filled_button_colors_match_direct_solves_and_invalidate() {
-    use super::{ButtonVariant, compute_button_colors};
-
-    let light = Theme::default();
-    let direct =
-      crate::InteractionColors::solid(light.background, light.primary, light.primary_foreground);
-    let light_colors = compute_button_colors(ButtonVariant::Primary, false, false, &light);
-    assert_eq!(light_colors.bg, direct.base);
-    assert_eq!(light_colors.hover_bg, direct.hover);
-    assert_eq!(light_colors.active_bg, direct.active);
-
-    // A mode change bumps the revision, so the cache must not serve the light
-    // theme's solved colours to a dark theme.
-    let dark = light.clone().with_mode(crate::ThemeMode::Dark);
-    assert_ne!(dark.revision(), light.revision());
-    let dark_colors = compute_button_colors(ButtonVariant::Primary, false, false, &dark);
-    assert_eq!(dark_colors.bg, dark.primary);
-    assert_ne!(dark_colors.hover_bg, light_colors.hover_bg);
-    assert_ne!(dark_colors.active_bg, light_colors.active_bg);
   }
 }

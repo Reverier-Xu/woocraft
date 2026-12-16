@@ -221,35 +221,3 @@ impl RenderOnce for NumberInput {
       ])
   }
 }
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  /// Ordinary values keep up to six fraction digits and drop trailing zeros.
-  #[test]
-  fn format_number_keeps_six_fraction_digits() {
-    assert_eq!(NumberInput::format_number(0.0), "0");
-    assert_eq!(NumberInput::format_number(-0.0), "0");
-    assert_eq!(NumberInput::format_number(1.5), "1.5");
-    assert_eq!(NumberInput::format_number(0.30000000000000004), "0.3");
-    assert_eq!(NumberInput::format_number(1234567.891234), "1234567.891234");
-    assert_eq!(NumberInput::format_number(1e-6), "0.000001");
-    assert_eq!(NumberInput::format_number(1e-7), "0");
-  }
-
-  /// Values the six-digit rounding cannot represent exactly are written as
-  /// they are, instead of drifting to a neighbouring number or to `inf`.
-  #[test]
-  fn format_number_does_not_distort_large_values() {
-    assert_eq!(NumberInput::format_number(1e17), "100000000000000000");
-    // The largest finite value survives the round trip: it used to overflow
-    // the rounding multiply and come out as `inf`.
-    let text = NumberInput::format_number(f64::MAX);
-    assert_ne!(text, "inf");
-    assert_eq!(text.parse::<f64>().unwrap(), f64::MAX);
-    assert_eq!(NumberInput::format_number(f64::INFINITY), "inf");
-    assert_eq!(NumberInput::format_number(f64::NEG_INFINITY), "-inf");
-    assert_eq!(NumberInput::format_number(f64::NAN), "NaN");
-  }
-}

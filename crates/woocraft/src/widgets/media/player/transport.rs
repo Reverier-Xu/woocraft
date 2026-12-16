@@ -6,10 +6,9 @@ impl Player {
   /// Loads `uri` (a path or URL) and starts playing it.
   pub fn load(&mut self, uri: &str) -> Result<()> {
     self.file_loaded = false;
-    // Only the composition transport defers, so the deferral path ships on
-    // Linux and in test builds; elsewhere the software output can start on
-    // the load itself.
-    #[cfg(any(test, target_os = "linux"))]
+    // Only the composition transport defers; elsewhere the software output
+    // can start on the load itself.
+    #[cfg(target_os = "linux")]
     if self.defer_until_attach() {
       self.pending_loads.push(PendingLoad {
         uri: uri.to_string(),
@@ -22,8 +21,8 @@ impl Player {
 
   /// Appends `uri` to the playlist.
   pub fn enqueue(&mut self, uri: &str) -> Result<()> {
-    // See `load` for why the deferral path is Linux/test-only.
-    #[cfg(any(test, target_os = "linux"))]
+    // See `load` for why the deferral path is Linux-only.
+    #[cfg(target_os = "linux")]
     if self.defer_until_attach() {
       self.pending_loads.push(PendingLoad {
         uri: uri.to_string(),
@@ -38,9 +37,9 @@ impl Player {
   ///
   /// Only the composition transport needs this: the software output creates its
   /// own render context as soon as it starts, while the GL context can only
-  /// exist once a window has handed the player a surface. Linux and test
-  /// builds only, like the deferral path it guards.
-  #[cfg(any(test, target_os = "linux"))]
+  /// exist once a window has handed the player a surface. Linux only, like
+  /// the deferral path it guards.
+  #[cfg(target_os = "linux")]
   fn defer_until_attach(&self) -> bool {
     self.options.video
       && self.transport == VideoTransport::Composition
@@ -270,9 +269,7 @@ impl Player {
 /// it would jump the wrong file and destroy the playlist. Deferred loads win
 /// over the reload — they carry the host's newest intent. Each command is
 /// `(uri, mode, option)` with at most one `start=` option.
-/// Linux-only in production (the composition path calls it); kept in test
-/// builds everywhere so the decision stays testable per platform.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(super) fn restart_loads(
   pending: Vec<PendingLoad>, path: Option<&str>, position: f64,
 ) -> Vec<(String, &'static str, Option<String>)> {

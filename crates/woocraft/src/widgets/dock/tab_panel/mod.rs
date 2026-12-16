@@ -220,8 +220,6 @@ mod lock;
 mod model;
 mod render;
 mod tabs;
-#[cfg(test)]
-mod tests;
 
 /// Wrap a title-bar content with the horizontal divider that separates it
 /// from the panel content below.

@@ -633,33 +633,3 @@ fn contain(bounds: Bounds<Pixels>, image_width: f32, image_height: f32) -> Bound
     gpui::size(gpui::px(width), gpui::px(height)),
   )
 }
-
-#[cfg(test)]
-mod tests {
-  use gpui::px;
-
-  use super::*;
-
-  #[test]
-  fn device_size_scales_and_rounds_the_stage_bounds() {
-    let bounds = Bounds::new(
-      gpui::point(px(0.0), px(0.0)),
-      gpui::size(px(100.5), px(50.4)),
-    );
-    assert_eq!(device_size(bounds, 1.0), (101, 50));
-    assert_eq!(device_size(bounds, 2.0), (201, 101));
-    // A collapsed stage measures zero device pixels rather than a negative
-    // size, and asks for nothing (see `render_size`).
-    let collapsed = Bounds::new(gpui::point(px(0.0), px(0.0)), gpui::size(px(0.0), px(0.0)));
-    assert_eq!(device_size(collapsed, 1.0), (0, 0));
-  }
-
-  #[test]
-  fn stages_below_the_minimum_render_span_send_no_size_request() {
-    assert_eq!(render_size((0, 0)), None);
-    assert_eq!(render_size((1280, 0)), None);
-    assert_eq!(render_size((1, 720)), None);
-    assert_eq!(render_size((2, 2)), Some((2, 2)));
-    assert_eq!(render_size((1280, 720)), Some((1280, 720)));
-  }
-}

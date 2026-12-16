@@ -97,32 +97,3 @@ where
     (index.max(0) as usize).min(domain_len.saturating_sub(1))
   }
 }
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn test_scale_band() {
-    let scale = ScaleBand::new(vec![1, 2, 3], vec![0., 90.]);
-    assert_eq!(scale.tick(&1), Some(0.));
-    assert_eq!(scale.tick(&2), Some(30.));
-    assert_eq!(scale.tick(&3), Some(60.));
-    assert_eq!(scale.band_width(), 30.);
-  }
-
-  #[test]
-  fn test_scale_band_zero() {
-    let scale = ScaleBand::new(vec![], vec![0., 90.]);
-    assert_eq!(scale.tick(&1), None);
-    assert_eq!(scale.tick(&2), None);
-    assert_eq!(scale.tick(&3), None);
-    assert_eq!(scale.band_width(), 0.);
-
-    let scale = ScaleBand::new(vec![1, 2, 3], vec![]);
-    assert_eq!(scale.tick(&1), Some(0.));
-    assert_eq!(scale.tick(&2), Some(0.));
-    assert_eq!(scale.tick(&3), Some(0.));
-    assert_eq!(scale.band_width(), 0.);
-  }
-}

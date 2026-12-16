@@ -24,8 +24,7 @@ mod core;
 mod event_pump;
 mod playlist;
 mod render;
-#[cfg(test)]
-mod tests;
+
 mod tracks;
 mod transport;
 
@@ -267,9 +266,8 @@ pub struct Chapter {
 /// take `&self` and can be called from anywhere on the UI thread. Dropping the
 /// entity terminates the core.
 /// One `loadfile` the host asked for before the composition surface existed.
-/// Only the composition transport defers loads, so the type ships on Linux
-/// and in test builds (the deferral decision is unit-tested per platform).
-#[cfg(any(test, target_os = "linux"))]
+/// Only the composition transport defers loads, so the type is Linux-only.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Debug)]
 struct PendingLoad {
   uri: String,
@@ -323,9 +321,8 @@ pub struct Player {
   /// exist before a `vo=libmpv` output is created, so loading first would
   /// leave the VO uninitialised and the render thread waiting for frames that
   /// never come; these are replayed on the first successful attach. Only the
-  /// composition transport defers loads, so this ships on Linux and in test
-  /// builds.
-  #[cfg(any(test, target_os = "linux"))]
+  /// composition transport defers loads, so this is Linux-only.
+  #[cfg(target_os = "linux")]
   pending_loads: Vec<PendingLoad>,
   /// A surface detached without its window, waiting to be removed from the
   /// composition tree at the next window-having call — or by the window's own

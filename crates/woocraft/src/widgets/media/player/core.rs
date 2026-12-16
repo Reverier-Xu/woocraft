@@ -43,7 +43,7 @@ impl Player {
       negotiated_logged: false,
       #[cfg(target_os = "linux")]
       composition: None,
-      #[cfg(any(test, target_os = "linux"))]
+      #[cfg(target_os = "linux")]
       pending_loads: Vec::new(),
       #[cfg(target_os = "linux")]
       stale_surface: None,

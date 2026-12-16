@@ -60,6 +60,11 @@ Post-closeout fix (2026-12-16): a default-feature macOS build failed with
 (see `../worklog/2026-12-16-macos-reduce-motion-build.md`); nothing else in this
 report changes.
 
+> **Test policy update (2026-12-16):** the earlier test/CI recommendations in
+> this audit are superseded by `2026-12-16-test-suite-policy.md`. Only colour
+> and design-system computational tests remain; widget/GUI effects are verified
+> by running the examples.
+
 Final verification gates (all green on the closeout HEAD):
 
 ```sh

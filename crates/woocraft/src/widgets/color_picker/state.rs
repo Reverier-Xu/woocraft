@@ -149,31 +149,6 @@ impl ColorPickerState {
   /// The 2-D plane to show, and the data for it.
   ///
   /// Which plane is shown follows the slider being dragged: the plane explains
-  /// the two axes that slider does *not* control, so it answers "where am I"
-  /// for the axis the user is currently moving. Between drags it falls back to
-  /// hue/chroma, which is the pair a colour picker is usually asked about.
-  ///
-  /// Sampling costs one conversion per sampled pixel, so the result is cached
-  /// against everything it depends on. A drag only changes one axis, and that
-  /// axis is one the plane holds fixed — so the cache survives the whole
-  /// gesture and the bitmap is built once. The bitmap is capped to
-  /// [`MAX_PLANE_SIDE`] per axis and upscaled by paint, so a 2×/3× display
-  /// never forces a device-pixel-resolution sweep on the calling thread.
-  #[cfg(test)]
-  pub(super) fn plane_at(&mut self, kind: PlaneKind, width: usize, height: usize) -> Arc<Plane> {
-    let (width, height) = capped_plane_size(width, height);
-    let (key, slot) = plane_key(kind, &self.value, width, height);
-
-    match &self.plane_cache[slot] {
-      Some((cached, plane)) if *cached == key => plane.clone(),
-      _ => {
-        let plane: Arc<Plane> = Arc::new(Plane::sample(kind, self.value, width, height));
-        self.plane_cache[slot] = Some((key, plane.clone()));
-        plane
-      }
-    }
-  }
-
   /// The plane to show, generated off the UI thread on a cache miss.
   ///
   /// The render path calls this instead of [`Self::plane_at`] so a first open

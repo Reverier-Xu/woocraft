@@ -12,6 +12,9 @@ repository   = { workspace = true }
 rust-version = { workspace = true }
 version      = { workspace = true }
 
+[lib]
+doctest = false
+
 [dependencies]
 alacritty_terminal = { workspace = true }
 anyhow             = { workspace = true }

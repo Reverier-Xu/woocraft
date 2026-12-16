@@ -208,27 +208,3 @@ pub(crate) fn create_platform_tray() -> TrayResult<(
     Err(TrayError::UnsupportedPlatform)
   }
 }
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn tray_default_matches_new() {
-    let default = Tray::default();
-    let fresh = Tray::new();
-    assert!(default.visible);
-    assert_eq!(default.id, "woocraft-tray");
-    assert_eq!(default.id, fresh.id);
-    assert_eq!(default.tooltip, fresh.tooltip);
-    assert_eq!(default.title, fresh.title);
-    assert_eq!(default.icon_bytes, fresh.icon_bytes);
-    assert_eq!(default.menu.len(), fresh.menu.len());
-  }
-
-  #[test]
-  fn tray_id_builder_overrides_the_default() {
-    let tray = Tray::new().id("my-app-tray");
-    assert_eq!(tray.id, "my-app-tray");
-  }
-}

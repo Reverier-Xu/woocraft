@@ -67,8 +67,7 @@ mod mouse;
 mod movement;
 mod render;
 mod scroll;
-#[cfg(test)]
-mod tests;
+
 mod text;
 
 type ValidateFn<T> = dyn Fn(&str, &mut Context<T>) -> bool + 'static;

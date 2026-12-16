@@ -333,21 +333,3 @@ impl EditorSnapshot for RopeEditorSnapshot {
       .offset_to_position((offset as usize).min(self.text.len()))
   }
 }
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn rope_snapshot_exposes_lines_and_offsets() {
-    let snapshot = RopeEditorSnapshot::new(7, Rope::from("alpha\nbeta\n"));
-
-    assert_eq!(snapshot.revision(), 7);
-    assert_eq!(snapshot.line_count(), 3);
-    assert_eq!(snapshot.byte_len(), "alpha\nbeta\n".len() as u64);
-    assert_eq!(snapshot.line(0).unwrap().text, SharedString::from("alpha"));
-    assert_eq!(snapshot.line(1).unwrap().text, SharedString::from("beta"));
-    assert_eq!(snapshot.position_to_offset(&Position::new(1, 2)), 8);
-    assert_eq!(snapshot.offset_to_position(8), Position::new(1, 2));
-  }
-}

@@ -13,6 +13,9 @@ repository   = { workspace = true }
 rust-version = { workspace = true }
 version      = { workspace = true }
 
+[lib]
+doctest = false
+
 [dependencies]
 aho-corasick                  = { workspace = true }
 anyhow                        = { workspace = true }
@@ -93,7 +96,6 @@ rust-i18n     = { workspace = true }
 zstd          = { workspace = true, optional = true }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
 rfd  = { workspace = true, features = ["xdg-portal"] }
 toml = { workspace = true }
 tracing-subscriber = { workspace = true, features = [

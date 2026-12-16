@@ -55,17 +55,13 @@ No offset tracking or boundary chaining is involved. `Scroll` also lays out its
 base as a column flexbox with a `flex_1`/`min_h_0` viewport, so `max_h`-bounded
 popovers (e.g. `PopupMenu`) scroll correctly without forcing a fixed height.
 
-## Regression tests
+## Verification policy
 
-- `widgets::scroll::scrollbar::tests::nested_scroll_inner_handles_wheel`
-- `widgets::scroll::scrollbar::tests::nested_scroll_keeps_ownership_at_the_inner_boundary`
-- `widgets::scroll::scrollbar::tests::nested_virtual_list_handles_the_wheel`
-- `widgets::scroll::scrollbar::tests::nested_virtual_list_keeps_ownership_at_its_boundary`
-- `widgets::scroll::scrollbar::tests::a_horizontal_scroll_maps_a_wheel_to_its_axis`
-- `widgets::table::state::tests::nested_table_consumes_vertical_wheel_before_outer_scroll`
-- `widgets::table::state::tests::nested_table_consumes_horizontal_wheel_before_outer_scroll`
-- Existing `widgets::menu::popup_menu::tests::scroll_wheel_scrolls_items_while_menu_stays_put`
-  and scrollbar hit-testing tests.
+Scroll/nested-wheel behaviour is a visual/interaction effect and is verified by
+running the examples. Per the test-suite policy
+(`2026-12-16-test-suite-policy.md`), the temporary regression tests added while
+investigating nested scrolling have been removed and no widget scroll tests are
+kept.
 
 ## Verification
 

@@ -232,8 +232,6 @@ mod mouse;
 mod render;
 mod scroll;
 mod selection;
-#[cfg(test)]
-mod tests;
 
 impl<D> Focusable for TableState<D>
 where

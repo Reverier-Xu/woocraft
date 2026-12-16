@@ -66,8 +66,7 @@ const MAX_TICKS: u32 = 200;
 mod input;
 mod render;
 mod state;
-#[cfg(test)]
-mod tests;
+
 mod value;
 
 pub use value::{

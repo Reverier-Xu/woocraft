@@ -103,8 +103,6 @@ mod picker;
 mod plane;
 mod render;
 mod state;
-#[cfg(test)]
-mod tests;
 
 use model::{ChannelGradient, PickerChannel};
 pub use model::{

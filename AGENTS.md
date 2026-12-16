@@ -55,6 +55,12 @@ Reach for these first instead of `grep`, `find` and `cat`.
 
 ## Key technical constraints
 
+- **Tests policy**: keep tests only for quantifiable computation systems — the
+  colour system (`crates/colors`) and the design system (`base/theme`,
+  `base/style.rs`). Do not add tests that lock widget rendering, interaction,
+  bounds or visual behaviour; verify GUI effects by running the component
+  examples. See `docs/audits/2026-12-16-test-suite-policy.md`.
+
 - **gpui comes from zed's git repository** (`gpui`, `gpui_platform`, …; see the
   workspace dependencies in the root `Cargo.toml`). `alacritty_terminal` likewise
   uses the fork zed maintains (pinned rev). Watch for API changes when upgrading

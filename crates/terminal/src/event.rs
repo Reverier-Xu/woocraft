@@ -136,31 +136,3 @@ impl std::fmt::Debug for TerminalEvent {
     }
   }
 }
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn child_status_code_and_signal_views() {
-    assert_eq!(ChildStatus::unavailable(), ChildStatus::Unavailable);
-    assert_eq!(ChildStatus::unavailable().code(), None);
-    assert_eq!(ChildStatus::unavailable().signal(), None);
-
-    assert_eq!(ChildStatus::Exited(0).code(), Some(0));
-    assert_eq!(ChildStatus::Exited(0).signal(), None);
-
-    assert_eq!(ChildStatus::Signaled(9).code(), None);
-    assert_eq!(ChildStatus::Signaled(9).signal(), Some(9));
-  }
-
-  #[test]
-  fn debug_formatting() {
-    assert_eq!(format!("{:?}", TerminalEvent::Wakeup), "Wakeup");
-    assert_eq!(format!("{:?}", TerminalEvent::Bell), "Bell");
-    assert_eq!(
-      format!("{:?}", TerminalEvent::Title("hi".to_string())),
-      "Title(\"hi\")"
-    );
-  }
-}

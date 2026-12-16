@@ -31,32 +31,3 @@ pub const DATE_PICKER_CONTEXT: &str = "DatePicker";
 pub const TREE_CONTEXT: &str = "Tree";
 /// The list context.
 pub const LIST_CONTEXT: &str = "List";
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  /// Every component context is unique, so binding a chord to one component's
-  /// context never accidentally fires in another.
-  #[test]
-  fn contexts_are_distinct() {
-    let contexts = [
-      EDITOR_CONTEXT,
-      POPOVER_CONTEXT,
-      DIALOG_CONTEXT,
-      MARKDOWN_CONTEXT,
-      SEARCH_CONTEXT,
-      POPUP_MENU_CONTEXT,
-      TABLE_CONTEXT,
-      TERMINAL_CONTEXT,
-      DATE_PICKER_CONTEXT,
-      TREE_CONTEXT,
-      LIST_CONTEXT,
-    ];
-    for (ix, context) in contexts.iter().enumerate() {
-      for other in &contexts[ix + 1..] {
-        assert_ne!(context, other, "context strings must be unique");
-      }
-    }
-  }
-}
