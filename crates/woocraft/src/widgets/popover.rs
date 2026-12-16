@@ -4,14 +4,13 @@ use gpui::{
   Anchor, AnyElement, App, Bounds, Deferred, DismissEvent, ElementId, Entity, EventEmitter,
   FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels,
   Point, Render, RenderOnce, Stateful, StyleRefinement, Styled, Subscription, Window, anchored,
-  deferred, div, point, prelude::FluentBuilder as _, px, size,
+  deferred, div, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
-  ActiveTheme, CardStyle, Easing, ElementExt, Presence, Selectable, Size, StyleSized, StyledExt,
-  Transition,
+  ActiveTheme, CardStyle, ElementExt, Selectable, Size, StyleSized, StyledExt,
   actions::{Cancel, POPOVER_CONTEXT},
-  duration, h_flex,
+  h_flex,
 };
 
 type PopoverTriggerBuilder = Box<dyn FnOnce(bool, &Window, &App) -> AnyElement + 'static>;
@@ -19,12 +18,6 @@ type PopoverContentBuilder = Rc<
   dyn Fn(&mut PopoverState, &mut Window, &mut gpui::Context<PopoverState>) -> AnyElement + 'static,
 >;
 type OpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
-
-/// Distance, in pixels, the popover content travels while entering.
-///
-/// Small enough to read as the content settling into place rather than flying
-/// in; the direction is always away from the trigger.
-const ENTER_SLIDE: f32 = 6.0;
 
 /// How far a popover is kept clear of the window edge when snapped, in device
 /// pixels. This is a window-edge safety margin (geometry), not a design token:
@@ -266,19 +259,6 @@ impl Popover {
     (side, corner, position + (origin - bounds.origin))
   }
 
-  /// Entrance offset for a popover anchored on `anchor`'s side.
-  ///
-  /// The content starts a few pixels toward the trigger and settles away from
-  /// it, so the motion reads as growing out of the trigger edge.
-  fn enter_slide(anchor: Anchor) -> Point<f32> {
-    match anchor {
-      Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => point(0., ENTER_SLIDE),
-      Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => point(0., -ENTER_SLIDE),
-      Anchor::LeftCenter => point(ENTER_SLIDE, 0.),
-      Anchor::RightCenter => point(-ENTER_SLIDE, 0.),
-    }
-  }
-
   fn render_popover<E>(corner: Anchor, position: Point<Pixels>, content: E) -> Deferred
   where
     E: IntoElement + 'static, {
@@ -308,8 +288,7 @@ impl Popover {
           changed
         });
         // The first frame of an open has no measurement, so the placement it
-        // used may be the wrong side. Ask for one more frame to correct it
-        // even when the entrance animation is disabled.
+        // used may be the wrong side. Ask for one more frame to correct it.
         if changed {
           window.request_animation_frame();
         }
@@ -341,9 +320,7 @@ pub struct PopoverState {
   ///
   /// The placement decision needs it to know whether a side has room, and the
   /// size is only known after layout — so the first open frame places the
-  /// popover on the requested side and the next frame corrects it. The entrance
-  /// animation is still running at that point, which is what hides the
-  /// correction.
+  /// popover on the requested side and the next frame corrects it.
   content_size: Option<gpui::Size<Pixels>>,
   open: bool,
   on_open_change: Option<OpenChangeHandler>,
@@ -511,16 +488,6 @@ impl RenderOnce for Popover {
       return el;
     }
 
-    // Enter animation: fade in and slide a few pixels toward the anchor. The
-    // content subtree only exists while open, so its keyed presence state is
-    // dropped on close and every open replays the entrance. Exit animations
-    // are intentionally not installed — they would require keeping the
-    // overlay mounted through an exit phase, which the deferred overlay
-    // lifecycle does not support today.
-    let enter = Presence::new((self.id.clone(), "enter"), true)
-      .transition(Transition::new(duration::POPOVER_ENTER).easing(Easing::EaseOut))
-      .sample(window, cx)
-      .progress;
     let content_size = state.read(cx).content_size;
     let (side, corner, position) = Self::resolve_placement(
       self.anchor,
@@ -528,15 +495,10 @@ impl RenderOnce for Popover {
       content_size,
       window.viewport_size(),
     );
-    let slide = Self::enter_slide(side);
 
     let popover_content = Self::render_popover_content(&state, side, self.size, window, cx)
       .track_focus(&focus_handle)
       .key_context(POPOVER_CONTEXT)
-      .opacity(enter)
-      .relative()
-      .top(px(slide.y * (1.0 - enter)))
-      .left(px(slide.x * (1.0 - enter)))
       .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
       .when_some(self.content, |this, content| {
         this.child(state.update(cx, |state, cx| (content)(state, window, cx)))

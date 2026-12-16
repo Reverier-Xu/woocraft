@@ -59,10 +59,10 @@ use gpui::{
 };
 
 use crate::{
-  ActiveTheme, Button, ButtonVariants, CardStyle, ColorExt, Easing, Icon, IconLabel, IconName,
-  Presence, ShadowLevel, Sizable, Size, StyleSized, Transition,
+  ActiveTheme, Button, ButtonVariants, CardStyle, Icon, IconLabel, IconName, ShadowLevel, Sizable,
+  Size, StyleSized,
   actions::{Cancel, DIALOG_CONTEXT},
-  duration, h_flex, v_flex,
+  h_flex, v_flex,
   widgets::window_border::WINDOW_SHADOW_SIZE,
   window_paddings,
 };
@@ -330,17 +330,6 @@ impl RenderOnce for Dialog {
       return div().id(self.id).size_0().into_any_element();
     }
 
-    // Enter animation: the backdrop fades in and the panel rises into place.
-    // The overlay subtree only exists while open, so its keyed presence state
-    // is dropped on close and every open plays the entrance from zero. Exit
-    // animations are intentionally not installed: they would require keeping
-    // the overlay mounted through an exit phase, which the deferred overlay
-    // lifecycle does not support today.
-    let enter = Presence::new((self.id.clone(), "enter"), true)
-      .transition(Transition::new(duration::DIALOG_ENTER).easing(Easing::EaseOut))
-      .sample(window, cx)
-      .progress;
-
     // ── Window geometry for correct overlay sizing ───────────────────────
     //
     // Use the current window bounds as the overlay reference rect.
@@ -489,10 +478,6 @@ impl RenderOnce for Dialog {
       .shadow(vec![
         cx.theme().box_shadow(ShadowLevel::Lg, window.rem_size()),
       ])
-      // Enter animation: fade in and rise slightly.
-      .opacity(enter)
-      .relative()
-      .top(px((1.0 - enter) * 8.0))
       .when_some(header_el, |this, hdr| this.child(hdr))
       .child(body_el)
       // Stop click events from bubbling to the backdrop.
@@ -515,9 +500,8 @@ impl RenderOnce for Dialog {
       .rounded_bl(overlay_corners.bottom_left)
       .rounded_br(overlay_corners.bottom_right)
       // The modal scrim dims arbitrary content, so it is a translucent black
-      // overlay rather than the page background; fade it in with the enter
-      // transition.
-      .bg(cx.theme().scrim.opacity(enter))
+      // overlay rather than the page background.
+      .bg(cx.theme().scrim)
       // Always block pointer events reaching content underneath.
       .occlude()
       // Center the dialog panel.

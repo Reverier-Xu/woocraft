@@ -6,13 +6,13 @@ use std::{
 
 use gpui::{
   App, Context, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-  ParentElement, Pixels, Rems, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
+  ParentElement, Rems, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
   StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 
 use crate::{
-  ActiveTheme, Button, ButtonVariants, CardStyle, ColorExt, Easing, ElementExt, Icon, IconName,
-  Presence, Size, StyleSized, StyledExt, Transition, duration, h_flex, opacity, v_flex,
+  ActiveTheme, Button, ButtonVariants, CardStyle, ColorExt, Icon, IconName, Size, StyleSized,
+  StyledExt, duration, h_flex, opacity, v_flex,
 };
 
 /// Handler type invoked when a notification (or its action) is clicked.
@@ -36,10 +36,6 @@ impl NotificationPlacement {
       self,
       Self::BottomLeft | Self::BottomRight | Self::BottomCenter
     )
-  }
-
-  fn is_left(self) -> bool {
-    matches!(self, Self::TopLeft | Self::BottomLeft)
   }
 }
 
@@ -237,13 +233,6 @@ struct NotificationItem {
   data: Notification,
   started_at: Option<Instant>,
   hovered: bool,
-  /// Set when the notification is closing: the card stays mounted while its
-  /// exit animation plays and is purged once it completes.
-  closing: bool,
-  /// Last measured card height, recorded during prepaint while the card is not
-  /// closing. Drives the height collapse that lets the remaining cards slide
-  /// into the freed slot.
-  measured_height: Pixels,
 }
 
 /// Events emitted by a [`NotificationState`] as notifications enter and leave
@@ -255,7 +244,7 @@ pub enum NotificationEvent {
     id: usize,
     key: Option<SharedString>,
   },
-  /// A notification started closing (its exit animation runs next).
+  /// A notification was closed.
   Closed {
     id: usize,
     key: Option<SharedString>,
@@ -314,8 +303,6 @@ impl NotificationState {
       data: notification,
       started_at: None,
       hovered: false,
-      closing: false,
-      measured_height: px(0.),
     });
 
     while self.items.len() > self.max_items {
@@ -372,7 +359,6 @@ impl NotificationState {
     for item in &self.items {
       if item.data.autohide
         && !item.hovered
-        && !item.closing
         && item
           .started_at
           .is_some_and(|started_at| now.duration_since(started_at) >= item.data.duration)
@@ -386,9 +372,10 @@ impl NotificationState {
       self.close(id, cx);
     }
 
-    let keep_running = self.items.iter().any(|item| {
-      item.data.autohide && !item.hovered && !item.closing && item.started_at.is_some()
-    });
+    let keep_running = self
+      .items
+      .iter()
+      .any(|item| item.data.autohide && !item.hovered && item.started_at.is_some());
     self.is_advancing = keep_running;
 
     if any_expired || keep_running {
@@ -450,34 +437,29 @@ impl NotificationState {
     Some((1.0 - elapsed / duration).clamp(0.0, 1.0))
   }
 
-  /// Start closing a notification.
+  /// Close and remove a notification immediately.
   ///
-  /// The item stays in the queue with `closing` set so the card can play its
-  /// exit animation; the card purges itself once the animation completes.
-  /// Emits [`NotificationEvent::Closed`] and notifies so the render that starts
-  /// the exit runs immediately.
+  /// Emits [`NotificationEvent::Closed`] and notifies so the next frame omits
+  /// the card.
   pub fn close(&mut self, id: usize, cx: &mut Context<Self>) {
-    if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
-      item.closing = true;
-      let key = item.key.clone();
-      cx.emit(NotificationEvent::Closed { id, key });
+    if let Some(index) = self.items.iter().position(|item| item.id == id)
+      && let Some(item) = self.items.remove(index)
+    {
+      cx.emit(NotificationEvent::Closed { id, key: item.key });
       cx.notify();
     }
   }
 
-  /// Starts closing every notification with the given key, returning whether
-  /// any matched. Prefer this over [`NotificationState::close`] when callers
-  /// key notifications and do not keep the id returned by
+  /// Close every notification with the given key immediately, returning
+  /// whether any matched. Prefer this over [`NotificationState::close`] when
+  /// callers key notifications and do not keep the id returned by
   /// [`NotificationState::push`].
   pub fn close_by_key(&mut self, key: &str) -> bool {
-    let mut closed = false;
-    for item in &mut self.items {
-      if item.key.as_ref().is_some_and(|k| k.as_ref() == key) {
-        item.closing = true;
-        closed = true;
-      }
-    }
-    closed
+    let before = self.items.len();
+    self
+      .items
+      .retain(|item| !item.key.as_ref().is_some_and(|k| k.as_ref() == key));
+    self.items.len() != before
   }
 
   /// Returns the id of the first notification with the given key, if any.
@@ -499,7 +481,7 @@ impl NotificationState {
       .map(|item| &item.data)
   }
 
-  /// Drop every notification immediately, skipping exit animations.
+  /// Drop every notification immediately.
   pub fn clear(&mut self) {
     self.items.clear();
   }
@@ -627,39 +609,19 @@ impl RenderOnce for NotificationCenter {
       return container.into_any_element();
     }
 
-    // Snapshot the items before building cards: card rendering samples
-    // presence state and records measurements through `state.update`, which
-    // would conflict with a read borrow held across the build.
+    // Snapshot the items before building cards: the card snapshot keeps the
+    // state entity and card data, independent of the read borrow.
     let items: Vec<_> = self
       .state
       .read(cx)
       .items
       .iter()
-      .map(|item| {
-        (
-          item.id,
-          item.data.clone(),
-          item.closing,
-          item.measured_height,
-        )
-      })
+      .map(|item| (item.id, item.data.clone()))
       .collect();
 
     let cards: Vec<_> = items
       .into_iter()
-      .map(|(id, data, closing, measured_height)| {
-        NotificationCard::new(
-          id,
-          data,
-          &self.state,
-          self.size,
-          placement.is_left(),
-          placement.is_bottom(),
-          closing,
-          measured_height,
-        )
-        .into_any_element()
-      })
+      .map(|(id, data)| NotificationCard::new(id, data, &self.state, self.size).into_any_element())
       .collect();
 
     container.children(cards).into_any_element()
@@ -672,32 +634,15 @@ struct NotificationCard {
   data: Notification,
   state: Entity<NotificationState>,
   size: Size,
-  /// Cards anchored at the left edge slide in from the left.
-  from_left: bool,
-  /// Cards anchored at the bottom stack upward (column-reverse), which flips
-  /// which margin reclaims the flex gap during the exit collapse.
-  from_bottom: bool,
-  /// Whether the card is playing its exit animation.
-  closing: bool,
-  /// Natural card height measured while the card was not closing.
-  measured_height: Pixels,
 }
 
 impl NotificationCard {
-  #[allow(clippy::too_many_arguments)]
-  fn new(
-    id: usize, data: Notification, state: &Entity<NotificationState>, size: Size, from_left: bool,
-    from_bottom: bool, closing: bool, measured_height: Pixels,
-  ) -> Self {
+  fn new(id: usize, data: Notification, state: &Entity<NotificationState>, size: Size) -> Self {
     Self {
       id,
       data,
       state: state.clone(),
       size,
-      from_left,
-      from_bottom,
-      closing,
-      measured_height,
     }
   }
 }
@@ -708,33 +653,6 @@ impl RenderOnce for NotificationCard {
     let spacing = cx.theme().spacing;
     let icon = self.data.icon.unwrap_or_else(|| self.data.type_.icon());
     let progress_ratio = self.state.read(cx).progress_ratio(self.id);
-
-    // Enter fades and slides in from the anchored edge; close runs the same
-    // presence in reverse while the wrapper below collapses the card's slot to
-    // zero height. When the exit completes the card purges itself from the
-    // queue.
-    let transition = if self.closing {
-      Transition::new(duration::NOTIFICATION_EXIT).easing(Easing::EaseIn)
-    } else {
-      Transition::new(duration::NOTIFICATION_ENTER).easing(Easing::EaseOut)
-    };
-    let sample = Presence::new((self.id, "notification-card"), !self.closing)
-      .transition(transition)
-      .sample(window, cx);
-
-    if self.closing && !sample.should_render() {
-      // Exit finished: drop the item from the queue and notify, so the next
-      // frame rebuilds without this card's placeholder.
-      self.state.update(cx, |state, cx| {
-        state.items.retain(|item| item.id != self.id);
-        cx.notify();
-      });
-      return div().into_any_element();
-    }
-
-    let presence = sample.progress;
-    let slide = if self.from_left { -24.0 } else { 24.0 } * (1.0 - presence);
-    let gap = self.size.container_gap().to_pixels(window.rem_size());
 
     let card = v_flex()
       .w_full()
@@ -819,15 +737,9 @@ impl RenderOnce for NotificationCard {
         )
       });
 
-    // The wrapper owns the presence-driven opacity/slide and the exit
-    // collapse; the card inside keeps its natural height so its content is
-    // clipped by the shrinking slot instead of reflowing mid-animation.
     div()
       .id(("notification-card", self.id as u64))
       .w_full()
-      .opacity(presence)
-      .relative()
-      .left(px(slide))
       .on_hover({
         let state = self.state.clone();
         let id = self.id;
@@ -842,41 +754,9 @@ impl RenderOnce for NotificationCard {
           });
         }
       })
-      .on_prepaint({
-        let state = self.state.clone();
-        let id = self.id;
-        let closing = self.closing;
-        move |bounds, _, cx| {
-          // Record the natural card height for the exit collapse. Skipped
-          // while closing: the wrapper's explicit collapsing height would
-          // otherwise feed back into the measurement.
-          if closing {
-            return;
-          }
-          state.update(cx, |state, _| {
-            if let Some(item) = state.items.iter_mut().find(|item| item.id == id)
-              && item.measured_height != bounds.size.height
-            {
-              item.measured_height = bounds.size.height;
-            }
-          });
-        }
-      })
-      .when(self.closing, |this| {
-        // Reclaim the flex gap around this slot in step with the height
-        // collapse, so the remaining cards stay where the animation put them.
-        let collapse = -gap * (1.0 - presence);
-        this
-          .h(self.measured_height * presence)
-          .overflow_hidden()
-          .when(self.from_bottom, |this| this.mt(collapse))
-          .when(!self.from_bottom, |this| this.mb(collapse))
-      })
-      .when(!self.closing, |this| {
-        this.when_some(self.data.on_click.clone(), |this, on_click| {
-          this.cursor_pointer().on_click(move |_, window, cx| {
-            on_click(window, cx);
-          })
+      .when_some(self.data.on_click.clone(), |this, on_click| {
+        this.cursor_pointer().on_click(move |_, window, cx| {
+          on_click(window, cx);
         })
       })
       .child(card)
