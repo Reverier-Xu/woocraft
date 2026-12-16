@@ -963,13 +963,15 @@ impl Element for Scrollbar {
 
 #[cfg(test)]
 mod tests {
+  use std::rc::Rc;
+
   use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     PlatformInput, Render, ScrollDelta, ScrollEvent, ScrollHandle, Styled as _, TestAppContext,
     TouchPhase, Window, div, point, px, size,
   };
 
-  use crate::Scroll;
+  use crate::{Scroll, VirtualListScrollHandle, v_flex, v_virtual_list};
 
   const WIDTH: f32 = 200.;
   const HEIGHT: f32 = 100.;
@@ -1185,6 +1187,106 @@ mod tests {
           ),
       )
     }
+  }
+
+  struct RowBody;
+
+  impl Render for RowBody {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      div().size_full()
+    }
+  }
+
+  struct NestedVirtualList {
+    outer: ScrollHandle,
+    inner: VirtualListScrollHandle,
+    rows: gpui::Entity<RowBody>,
+  }
+
+  impl Render for NestedVirtualList {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+      let sizes = Rc::new(vec![size(px(160.), px(40.)); 20]);
+      div().size_full().child(
+        Scroll::vertical()
+          .id("outer-virtual-list-scroll")
+          .scroll_handle(&self.outer)
+          .size_full()
+          .child(
+            v_flex()
+              .flex_none()
+              .w_full()
+              .child(
+                v_virtual_list(
+                  self.rows.clone(),
+                  "inner-virtual-list",
+                  sizes,
+                  |_, range, _, _| {
+                    range
+                      .map(|ix| div().h(px(40.)).w_full().child(format!("row {ix}")))
+                      .collect()
+                  },
+                )
+                .track_scroll(&self.inner)
+                .w(px(160.))
+                .h(px(80.)),
+              )
+              .child(div().flex_shrink_0().w_full().h(px(600.))),
+          ),
+      )
+    }
+  }
+
+  #[test]
+  fn nested_virtual_list_handles_the_wheel() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init).unwrap();
+    let outer = ScrollHandle::new();
+    let inner = VirtualListScrollHandle::new();
+    let view_outer = outer.clone();
+    let view_inner = inner.clone();
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, cx| {
+      let rows = cx.new(|_| RowBody);
+      NestedVirtualList {
+        outer: view_outer,
+        inner: view_inner,
+        rows,
+      }
+    });
+    // The handle is shared with the view through the Rc/RefCell inside
+    // VirtualListScrollHandle; the view clone above owns the same state.
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    wheel_at(&mut cx, window, point(px(50.), px(30.)));
+    assert_eq!(
+      inner.offset().y,
+      px(WHEEL),
+      "the inner virtual list scrolled"
+    );
+  }
+
+  #[test]
+  fn nested_virtual_list_chains_to_outer_at_its_boundary() {
+    let mut cx = TestAppContext::single();
+    cx.update(crate::init).unwrap();
+    let outer = ScrollHandle::new();
+    let inner = VirtualListScrollHandle::new();
+    // Content height 800 minus viewport 80.
+    inner.set_offset(point(px(0.), px(-720.)));
+    let view_outer = outer.clone();
+    let view_inner = inner.clone();
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), move |_, cx| {
+      let rows = cx.new(|_| RowBody);
+      NestedVirtualList {
+        outer: view_outer,
+        inner: view_inner,
+        rows,
+      }
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+    wheel_at(&mut cx, window, point(px(50.), px(30.)));
+    assert_eq!(inner.offset().y, px(-720.));
+    assert_eq!(outer.offset().y, px(WHEEL));
   }
 
   struct Horizontal {

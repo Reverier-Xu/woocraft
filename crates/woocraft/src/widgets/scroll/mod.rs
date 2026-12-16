@@ -40,6 +40,8 @@
 #[allow(clippy::module_inception)]
 mod scroll;
 mod scrollbar;
+mod wheel_route;
 
 pub use scroll::*;
 pub use scrollbar::*;
+pub(crate) use wheel_route::WheelRoute;

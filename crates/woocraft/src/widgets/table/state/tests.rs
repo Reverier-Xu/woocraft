@@ -1,10 +1,11 @@
 use gpui::{
   App, Context, Entity, IntoElement, Modifiers, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-  ScrollSource, TestAppContext, TouchPhase, VisualTestContext, Window, div, point, px,
+  ScrollHandle, ScrollSource, TestAppContext, TouchPhase, VisualTestContext, Window, div, point,
+  px,
 };
 
 use super::*;
-use crate::{ScrollbarHandle as _, Table};
+use crate::{Scroll, ScrollbarHandle as _, Table};
 
 /// Three columns of 200px in a 320px viewport, and more rows than fit in the
 /// 240px table: both axes always have an extent to scroll.
@@ -107,4 +108,78 @@ fn vertical_wheel_over_the_rows_still_scrolls_the_rows(cx: &mut TestAppContext) 
     offset < px(0.),
     "the rows forwarder only owns the horizontal axis, offset was {offset:?}"
   );
+}
+
+struct NestedProbe {
+  table: Entity<TableState<WideDelegate>>,
+  outer: ScrollHandle,
+}
+
+impl Render for NestedProbe {
+  fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    div().w(px(320.)).h(px(240.)).child(
+      Scroll::vertical()
+        .id("outer-table-scroll")
+        .scroll_handle(&self.outer)
+        .size_full()
+        .child(
+          div()
+            .flex_none()
+            .w_full()
+            .h(px(240.))
+            .child(Table::new(&self.table)),
+        )
+        .child(div().flex_none().w_full().h(px(600.))),
+    )
+  }
+}
+
+fn open_nested_table(
+  cx: &mut TestAppContext,
+) -> (
+  Entity<TableState<WideDelegate>>,
+  ScrollHandle,
+  &mut VisualTestContext,
+) {
+  cx.update(crate::init).unwrap();
+  let outer = ScrollHandle::new();
+  let view_outer = outer.clone();
+  let (probe, cx) = cx.add_window_view(|_, cx| NestedProbe {
+    table: cx.new(|cx| TableState::new(WideDelegate, cx)),
+    outer: view_outer,
+  });
+  cx.run_until_parked();
+  let table = cx.update(|_, cx| probe.read(cx).table.clone());
+  (table, outer, cx)
+}
+
+#[gpui::test]
+fn nested_table_consumes_vertical_wheel_before_outer_scroll(cx: &mut TestAppContext) {
+  let (table, outer, cx) = open_nested_table(cx);
+
+  scroll(cx, point(px(60.), px(120.)), point(px(0.), px(-64.)));
+
+  let table_offset = cx.update(|_, cx| {
+    table
+      .read(cx)
+      .vertical_scroll_handle
+      .0
+      .borrow()
+      .base_handle
+      .offset()
+      .y
+  });
+  assert!(table_offset < px(0.), "the table rows scrolled");
+  assert_eq!(outer.offset().y, px(0.), "the outer scroll stayed put");
+}
+
+#[gpui::test]
+fn nested_table_consumes_horizontal_wheel_before_outer_scroll(cx: &mut TestAppContext) {
+  let (table, outer, cx) = open_nested_table(cx);
+
+  scroll(cx, point(px(60.), px(120.)), point(px(-64.), px(0.)));
+
+  let table_offset = cx.update(|_, cx| table.read(cx).horizontal_scroll_handle.offset().x);
+  assert_eq!(table_offset, px(-64.));
+  assert_eq!(outer.offset().y, px(0.), "the outer scroll stayed put");
 }

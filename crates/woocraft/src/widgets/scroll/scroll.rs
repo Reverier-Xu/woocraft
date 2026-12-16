@@ -1,4 +1,4 @@
-use std::{cell::Cell, panic::Location, rc::Rc};
+use std::panic::Location;
 
 use gpui::{
   AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
@@ -6,7 +6,7 @@ use gpui::{
   Window, div, prelude::FluentBuilder as _,
 };
 
-use super::{Scrollbar, ScrollbarAxis};
+use super::{Scrollbar, ScrollbarAxis, WheelRoute};
 use crate::ScrollbarShow;
 
 /// A scroll container.
@@ -203,13 +203,13 @@ impl RenderOnce for Scroll {
     // stop propagation only when this Scroll actually moved: a nested Scroll
     // consumes the wheel before its ancestor, while an inner Scroll already at
     // its boundary lets the wheel continue to the outer one.
-    let last_offset = window
+    let wheel_route = window
       .use_keyed_state(self.element_id.clone(), cx, |_, _| {
-        Rc::new(Cell::new(scroll_handle.offset()))
+        WheelRoute::new(scroll_handle.offset())
       })
       .read(cx)
       .clone();
-    last_offset.set(scroll_handle.offset());
+    wheel_route.sync(scroll_handle.offset());
 
     let viewport = div()
       .id("scroll-area")
@@ -225,8 +225,7 @@ impl RenderOnce for Scroll {
       })
       .track_scroll(&scroll_handle)
       .on_scroll(move |_, _, cx| {
-        let moved = scroll_handle.offset() != last_offset.replace(scroll_handle.offset());
-        if moved {
+        if wheel_route.moved(scroll_handle.offset()) {
           cx.stop_propagation();
         }
       })

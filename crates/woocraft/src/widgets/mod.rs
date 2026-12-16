@@ -93,6 +93,7 @@ pub use progress::*;
 pub use radio::*;
 pub use radio_group::*;
 pub use resizable::*;
+pub(crate) use scroll::WheelRoute;
 pub use scroll::*;
 pub use slider::*;
 pub use spinner::*;

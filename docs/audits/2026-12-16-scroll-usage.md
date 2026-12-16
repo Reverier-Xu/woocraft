@@ -42,26 +42,34 @@ using `Scroll::vertical()`.
 ## Nested scroll routing fix
 
 GPUI's overflow-scroll listener receives wheel events for every scrollable
-hitbox containing the pointer; before this fix, nested `Scroll` viewports both
-scrolled on one wheel tick (and an outer viewport could consume the gesture
-first). `Scroll::render` now:
+hitbox containing the pointer, so nested scroll regions both scrolled on one
+wheel tick. The fix is event propagation plus a small amount of state to know
+whether the inner region actually moved:
 
-1. stores the last observed offset in a keyed `Rc<Cell<Point<Pixels>>>` state;
-2. attaches an `.on_scroll` listener to the viewport, which runs after GPUI's
-   overflow listener on the same element;
-3. calls `cx.stop_propagation()` only when the offset actually changed during
-   the event.
+- each scroller remembers its last observed offset (`WheelRoute`, a small
+  shared `Rc<Cell<Point<Pixels>>>` wrapper) and stops propagation only when the
+offset changed during the event;
+- `Scroll` attaches its listener to the viewport after GPUI's overflow listener;
+- the exempt self-drawn scrollers use the same rule: `VirtualList` (and therefore
+  `List`) observes its base scroll handle, `Tree` wraps its `uniform_list`,
+  `Table` observes both synced handles, `Editor` already stops on a real scroll,
+  and `TerminalView` stops propagation when the emulator consumes a wheel event.
 
-This gives the innermost `Scroll` priority and lets the wheel chain to the outer
-`Scroll` once the inner one reaches its boundary. `Scroll` also lays out its
-base as a column flexbox with a `flex_1`/`min_h_0` viewport, so `max_h`-bounded
-popovers (e.g. `PopupMenu`) scroll correctly without forcing a fixed height.
+This gives the innermost scrollable region priority and lets the wheel chain to
+its enclosing scroller only when the inner one is already at its boundary or has
+no extent to scroll. `Scroll` also lays out its base as a column flexbox with a
+`flex_1`/`min_h_0` viewport, so `max_h`-bounded popovers (e.g. `PopupMenu`) scroll
+correctly without forcing a fixed height.
 
 ## Regression tests
 
 - `widgets::scroll::scrollbar::tests::nested_scroll_inner_handles_wheel`
 - `widgets::scroll::scrollbar::tests::nested_scroll_lets_the_outer_handle_after_the_inner_boundary`
+- `widgets::scroll::scrollbar::tests::nested_virtual_list_handles_the_wheel`
+- `widgets::scroll::scrollbar::tests::nested_virtual_list_chains_to_outer_at_its_boundary`
 - `widgets::scroll::scrollbar::tests::a_horizontal_scroll_maps_a_wheel_to_its_axis`
+- `widgets::table::state::tests::nested_table_consumes_vertical_wheel_before_outer_scroll`
+- `widgets::table::state::tests::nested_table_consumes_horizontal_wheel_before_outer_scroll`
 - Existing `widgets::menu::popup_menu::tests::scroll_wheel_scrolls_items_while_menu_stays_put`
   and scrollbar hit-testing tests.
 

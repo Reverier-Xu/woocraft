@@ -1,6 +1,7 @@
 //! The table render pass: headers, rows, cells, scrollbars and the [`Render`]
 //! impl.
 use super::*;
+use crate::widgets::WheelRoute;
 
 impl<D> TableState<D>
 where
@@ -616,6 +617,20 @@ where
       self.horizontal_scroll_handle.set_offset(horizontal_offset);
     }
 
+    let vertical_wheel_handle = self.vertical_scroll_handle.clone();
+    let horizontal_wheel_handle = self.horizontal_scroll_handle.clone();
+    let wheel_offset = Point::new(
+      horizontal_wheel_handle.offset().x,
+      vertical_wheel_handle.0.borrow().base_handle.offset().y,
+    );
+    let wheel_route = window
+      .use_keyed_state(("table-wheel-route", cx.entity_id()), cx, |_, _| {
+        WheelRoute::new(wheel_offset)
+      })
+      .read(cx)
+      .clone();
+    wheel_route.sync(wheel_offset);
+
     let columns_count = self.delegate.columns_count(cx);
     let left_columns_count = self
       .col_groups
@@ -822,6 +837,15 @@ where
       .id("table")
       .key_context("Table")
       .track_focus(&self.focus_handle)
+      .on_scroll(move |_, _, cx| {
+        let offset = Point::new(
+          horizontal_wheel_handle.offset().x,
+          vertical_wheel_handle.0.borrow().base_handle.offset().y,
+        );
+        if wheel_route.moved(offset) {
+          cx.stop_propagation();
+        }
+      })
       .on_action(cx.listener(Self::action_cancel))
       .on_action(cx.listener(Self::action_select_next))
       .on_action(cx.listener(Self::action_select_prev))
