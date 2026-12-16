@@ -41,9 +41,9 @@ use std::sync::Arc;
 use gpui::{
   Anchor, App, AppContext as _, Bounds, Context, Corners, DispatchPhase, ElementId, Entity,
   EventEmitter, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-  MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Rems, RenderOnce,
-  SharedString, StyleRefinement, Styled, Subscription, TextAlign, Window, canvas, div, fill, point,
-  px, rems, size,
+  MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, PathBuilder, Pixels, Point, Rems,
+  RenderOnce, SharedString, StyleRefinement, Styled, Subscription, TextAlign, Window, canvas, div,
+  fill, point, px, rems, size,
 };
 use woocraft_colors::{Cam16, Hct, Tone, ViewingConditions};
 

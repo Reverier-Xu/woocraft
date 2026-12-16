@@ -166,15 +166,22 @@ pub(super) fn plane_key(
   (key, slot)
 }
 
+type ContourPoint = [f32; 2];
+type ContourPolyline = Vec<ContourPoint>;
+
 pub(super) struct Plane {
   pub(super) width: usize,
   pub(super) height: usize,
   /// Premultiplied RGBA, row-major, top row first.
   pub(super) rgba: Vec<u8>,
-  /// `1` where the sample is outside sRGB.
-  pub(super) outside_srgb: Vec<u8>,
-  /// `1` where the sample is outside Display-P3.
-  pub(super) outside_p3: Vec<u8>,
+  /// Encoded signed sRGB/Display-P3 gamut fields: `0..=255`, with `128` as the
+  /// boundary. Bilinear interpolation preserves the boundary position instead
+  /// of quantising it back to the sample grid.
+  srgb_gamut: Vec<u8>,
+  p3_gamut: Vec<u8>,
+  /// Smooth gamut boundary polylines in normalized `0..=1` plane coordinates.
+  pub(super) srgb_contours: Vec<ContourPolyline>,
+  pub(super) p3_contours: Vec<ContourPolyline>,
 }
 
 /// Room the axis labels take out of the plane box, in em.
@@ -204,12 +211,32 @@ const SLIDERS_HEIGHT_EM: f32 = 4.0 * (LABEL_LINE_EM + ROW_GAP_EM + TRACK_EM) + 3
 /// Side of the 2-D plane's box, in em.
 ///
 /// Square — the chart plots two equal-weight axes, so an oblong box would
-/// distort the gamut boundary — and sized so the *column* on the right ends
-/// level with the sliders on the left. The plane's own title and the gap under
-/// it sit above the box, which is why the side is the slider column height
-/// minus one label line and one gap. Deriving it here keeps the two columns
-/// from drifting apart whenever a slider row changes.
+/// distort the shape of the gamut boundary — and sized so the *column* on the
+/// right ends level with the sliders on the left. The plane's own title and the
+/// gap under it sit above the box, which is why the side is the slider column
+/// height minus one label line and one gap. Deriving it here keeps the two
+/// columns from drifting apart whenever a slider row changes.
 const PLANE_SIDE: Rems = rems(SLIDERS_HEIGHT_EM - LABEL_LINE_EM - ROW_GAP_EM);
+
+/// Tolerance used when deciding whether a sample is inside a gamut.
+const GAMUT_SLACK: f64 = 1e-3;
+
+/// Encodes a signed gamut margin (`> 0` inside, `< 0` outside) into the `u8`
+/// field the contour extractor works on. The tolerance is folded into the zero
+/// point so byte `128` is exactly the boundary the inside test uses.
+fn encode_gamut_margin(margin: f64) -> u8 {
+  (((margin + GAMUT_SLACK).clamp(-1.0, 1.0) * 0.5 + 0.5) * 255.0).round() as u8
+}
+
+/// Distance from a linear RGB triple to its gamut boundary: positive inside,
+/// negative outside. Taking the minimum over channels gives a continuous field
+/// through the boundary rather than a boolean step.
+fn gamut_margin(linear: [f64; 3]) -> f64 {
+  linear
+    .into_iter()
+    .map(|channel| channel.min(1.0 - channel))
+    .fold(f64::INFINITY, f64::min)
+}
 
 impl Plane {
   /// A fully transparent plane of the given size, used for the first paint
@@ -220,22 +247,33 @@ impl Plane {
       width,
       height,
       rgba: vec![0u8; width * height * 4],
-      outside_srgb: vec![0u8; width * height],
-      outside_p3: vec![0u8; width * height],
+      srgb_gamut: vec![0u8; width * height],
+      p3_gamut: vec![0u8; width * height],
+      srgb_contours: Vec::new(),
+      p3_contours: Vec::new(),
     }
   }
 
-  /// Bilinearly upsamples this plane to `width × height`.
+  /// Builds the vector contour polylines for this plane's gamut fields.
+  fn finish(mut self) -> Self {
+    self.srgb_contours = gamut_contours(&self.srgb_gamut, self.width, self.height);
+    self.p3_contours = gamut_contours(&self.p3_gamut, self.width, self.height);
+    self
+  }
+
+  /// Bilinearly upsamples this plane to `width × height` and builds smoothed
+  /// gamut contours.
   ///
   /// Drag-time slices are sampled at a smaller size for responsiveness; this
-  /// smooths the colour bitmap and both gamut masks up to the display
+  /// smooths the colour bitmap and the scalar gamut fields up to the display
   /// resolution so the chart does not look blocky while the gesture is in
-  /// flight.
+  /// flight, and extracts the boundary lines as vector polylines so paint can
+  /// stroke them smoothly.
   pub(super) fn resized(self, width: usize, height: usize) -> Self {
     let width = width.max(1);
     let height = height.max(1);
     if (self.width, self.height) == (width, height) {
-      return self;
+      return self.finish();
     }
 
     let x_steps: Vec<(usize, usize, f32)> = (0..width)
@@ -249,8 +287,8 @@ impl Plane {
       .collect();
 
     let mut rgba = vec![0u8; width * height * 4];
-    let mut outside_srgb = vec![0u8; width * height];
-    let mut outside_p3 = vec![0u8; width * height];
+    let mut srgb_gamut = vec![0u8; width * height];
+    let mut p3_gamut = vec![0u8; width * height];
 
     for row in 0..height {
       let fy = ((row as f32 + 0.5) * self.height as f32 / height as f32 - 0.5)
@@ -270,27 +308,24 @@ impl Plane {
         let i11 = row1 + x1;
         let out = out_row + col;
 
-        let channel = |offset: usize| -> u8 {
-          let top = self.rgba[i00 * 4 + offset] as f32
-            + (self.rgba[i01 * 4 + offset] as f32 - self.rgba[i00 * 4 + offset] as f32) * wx;
-          let bottom = self.rgba[i10 * 4 + offset] as f32
-            + (self.rgba[i11 * 4 + offset] as f32 - self.rgba[i10 * 4 + offset] as f32) * wx;
+        let sample = |values: &[u8], stride: usize, offsets: [usize; 4]| -> u8 {
+          let i00 = i00 * stride + offsets[0];
+          let i01 = i01 * stride + offsets[1];
+          let i10 = i10 * stride + offsets[2];
+          let i11 = i11 * stride + offsets[3];
+          let top = values[i00] as f32 + (values[i01] as f32 - values[i00] as f32) * wx;
+          let bottom = values[i10] as f32 + (values[i11] as f32 - values[i10] as f32) * wx;
           (top + (bottom - top) * wy).round().clamp(0.0, 255.0) as u8
         };
 
         let out_offset = out * 4;
-        rgba[out_offset] = channel(0);
-        rgba[out_offset + 1] = channel(1);
-        rgba[out_offset + 2] = channel(2);
-        rgba[out_offset + 3] = channel(3);
+        rgba[out_offset] = sample(&self.rgba, 4, [0, 0, 0, 0]);
+        rgba[out_offset + 1] = sample(&self.rgba, 4, [1, 1, 1, 1]);
+        rgba[out_offset + 2] = sample(&self.rgba, 4, [2, 2, 2, 2]);
+        rgba[out_offset + 3] = sample(&self.rgba, 4, [3, 3, 3, 3]);
 
-        let mask = |values: &[u8]| -> bool {
-          let top = values[i00] as f32 + (values[i01] as f32 - values[i00] as f32) * wx;
-          let bottom = values[i10] as f32 + (values[i11] as f32 - values[i10] as f32) * wx;
-          top + (bottom - top) * wy >= 127.5
-        };
-        outside_srgb[out] = u8::from(mask(&self.outside_srgb));
-        outside_p3[out] = u8::from(mask(&self.outside_p3));
+        srgb_gamut[out] = sample(&self.srgb_gamut, 1, [0, 0, 0, 0]);
+        p3_gamut[out] = sample(&self.p3_gamut, 1, [0, 0, 0, 0]);
       }
     }
 
@@ -298,9 +333,12 @@ impl Plane {
       width,
       height,
       rgba,
-      outside_srgb,
-      outside_p3,
+      srgb_gamut,
+      p3_gamut,
+      srgb_contours: Vec::new(),
+      p3_contours: Vec::new(),
     }
+    .finish()
   }
 
   /// Samples the plane at the picker's current position.
@@ -316,8 +354,8 @@ impl Plane {
     let conditions = ViewingConditions::default();
 
     let mut rgba = vec![0u8; width * height * 4];
-    let mut outside_srgb = vec![0u8; width * height];
-    let mut outside_p3 = vec![0u8; width * height];
+    let mut srgb_gamut = vec![0u8; width * height];
+    let mut p3_gamut = vec![0u8; width * height];
 
     for row in 0..height {
       // Row 0 is the top of the bitmap, which is the *maximum* of the vertical
@@ -351,12 +389,13 @@ impl Plane {
         // displayable.
         let xyz = Cam16::xyz_from_hct(tone, chroma, hue, &conditions);
         let linear = woocraft_colors::linear_srgb(xyz);
-        let inside = linear.iter().all(|c| (-1e-3..=1.0 + 1e-3).contains(c));
-        let p3_inside = woocraft_colors::in_p3(xyz);
+        let srgb_margin = gamut_margin(linear);
+        let inside = srgb_margin >= -GAMUT_SLACK;
+        let p3_margin = gamut_margin(woocraft_colors::linear_p3(xyz));
 
         let index = row * width + col;
-        outside_srgb[index] = u8::from(!inside);
-        outside_p3[index] = u8::from(!p3_inside);
+        srgb_gamut[index] = encode_gamut_margin(srgb_margin);
+        p3_gamut[index] = encode_gamut_margin(p3_margin);
 
         // Outside sRGB the sample is drawn clamped and dimmed, so the shape of
         // what the display cannot show is visible rather than blank.
@@ -373,8 +412,191 @@ impl Plane {
       width,
       height,
       rgba,
-      outside_srgb,
-      outside_p3,
+      srgb_gamut,
+      p3_gamut,
+      srgb_contours: Vec::new(),
+      p3_contours: Vec::new(),
+    }
+  }
+}
+
+/// Extracts iso-contour polylines of a scalar gamut field using marching
+/// squares, so the boundary is drawn as an anti-aliased vector stroke instead
+/// of a staircase of cells.
+fn gamut_contours(field: &[u8], width: usize, height: usize) -> Vec<ContourPolyline> {
+  if width < 2 || height < 2 || field.len() < width * height {
+    return Vec::new();
+  }
+
+  const INSIDE: u8 = 128;
+  const THRESHOLD: f32 = 127.5;
+  let scale_x = 1.0 / width as f32;
+  let scale_y = 1.0 / height as f32;
+  let crossing =
+    |a: u8, b: u8| -> f32 { ((THRESHOLD - a as f32) / (b as f32 - a as f32)).clamp(0.0, 1.0) };
+
+  let mut segments: Vec<(ContourPoint, ContourPoint)> = Vec::new();
+  for row in 0..height - 1 {
+    for col in 0..width - 1 {
+      let top_left = field[row * width + col];
+      let top_right = field[row * width + col + 1];
+      let bottom_left = field[(row + 1) * width + col];
+      let bottom_right = field[(row + 1) * width + col + 1];
+
+      let inside_tl = top_left >= INSIDE;
+      let inside_tr = top_right >= INSIDE;
+      let inside_bl = bottom_left >= INSIDE;
+      let inside_br = bottom_right >= INSIDE;
+      if inside_tl == inside_tr && inside_tr == inside_br && inside_br == inside_bl {
+        continue;
+      }
+
+      let fx = col as f32 + 0.5;
+      let fy = row as f32 + 0.5;
+      let mut points = [[0.0f32; 2]; 4];
+      let mut count = 0usize;
+      if inside_tl != inside_tr {
+        points[count] = [(fx + crossing(top_left, top_right)) * scale_x, fy * scale_y];
+        count += 1;
+      }
+      if inside_tr != inside_br {
+        points[count] = [
+          (fx + 1.0) * scale_x,
+          (fy + crossing(top_right, bottom_right)) * scale_y,
+        ];
+        count += 1;
+      }
+      if inside_bl != inside_br {
+        points[count] = [
+          (fx + crossing(bottom_left, bottom_right)) * scale_x,
+          (fy + 1.0) * scale_y,
+        ];
+        count += 1;
+      }
+      if inside_tl != inside_bl {
+        points[count] = [
+          fx * scale_x,
+          (fy + crossing(top_left, bottom_left)) * scale_y,
+        ];
+        count += 1;
+      }
+
+      match count {
+        2 => segments.push((points[0], points[1])),
+        4 => {
+          let index = u8::from(inside_tl)
+            | (u8::from(inside_tr) << 1)
+            | (u8::from(inside_bl) << 2)
+            | (u8::from(inside_br) << 3);
+          let center_inside =
+            top_left as u16 + top_right as u16 + bottom_left as u16 + bottom_right as u16 >= 510;
+          let around_tl_br = (index == 6 && center_inside) || (index == 9 && !center_inside);
+          if around_tl_br {
+            segments.push((points[3], points[0]));
+            segments.push((points[1], points[2]));
+          } else {
+            segments.push((points[0], points[1]));
+            segments.push((points[2], points[3]));
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  trace_contours(segments)
+}
+
+/// Joins marching-squares segments into continuous polylines so the stroke has
+/// clean joins and caps.
+fn trace_contours(segments: Vec<(ContourPoint, ContourPoint)>) -> Vec<ContourPolyline> {
+  use std::collections::HashMap;
+
+  fn key(point: &ContourPoint) -> (u32, u32) {
+    (point[0].to_bits(), point[1].to_bits())
+  }
+
+  let mut adjacency: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+  for (index, (a, b)) in segments.iter().enumerate() {
+    adjacency.entry(key(a)).or_default().push(index);
+    adjacency.entry(key(b)).or_default().push(index);
+  }
+
+  let mut used = vec![false; segments.len()];
+  let mut lines = Vec::new();
+  for start in 0..segments.len() {
+    if used[start] {
+      continue;
+    }
+    used[start] = true;
+    let mut chain = vec![segments[start].0, segments[start].1];
+
+    loop {
+      let tail = *chain.last().unwrap();
+      let Some(next) = adjacency
+        .get(&key(&tail))
+        .and_then(|indices| indices.iter().find(|&&i| !used[i]).copied())
+      else {
+        break;
+      };
+      used[next] = true;
+      let (a, b) = segments[next];
+      let next_point = if key(&a) == key(&tail) { b } else { a };
+      chain.push(next_point);
+      if key(&next_point) == key(&chain[0]) {
+        break;
+      }
+    }
+
+    loop {
+      let head = chain[0];
+      let Some(previous) = adjacency
+        .get(&key(&head))
+        .and_then(|indices| indices.iter().find(|&&i| !used[i]).copied())
+      else {
+        break;
+      };
+      used[previous] = true;
+      let (a, b) = segments[previous];
+      let previous_point = if key(&b) == key(&head) { a } else { b };
+      chain.insert(0, previous_point);
+      if key(&previous_point) == key(chain.last().unwrap()) {
+        break;
+      }
+    }
+
+    lines.push(chain);
+  }
+  lines
+}
+
+/// Strokes the gamut boundary polylines over the plane bitmap.
+fn paint_gamut_contours(
+  contours: &[ContourPolyline], color: Hsla, plot: Bounds<Pixels>, window: &mut Window,
+) {
+  if contours.is_empty() {
+    return;
+  }
+  let mut builder = PathBuilder::stroke(px(1.0));
+  for line in contours {
+    let Some(first) = line.first() else {
+      continue;
+    };
+    builder.move_to(point(
+      plot.origin.x + plot.size.width * first[0],
+      plot.origin.y + plot.size.height * first[1],
+    ));
+    for coord in &line[1..] {
+      builder.line_to(point(
+        plot.origin.x + plot.size.width * coord[0],
+        plot.origin.y + plot.size.height * coord[1],
+      ));
+    }
+  }
+  match builder.build() {
+    Ok(path) => window.paint_path(path, color),
+    Err(error) => {
+      tracing::warn!(%error, "woocraft: failed to build the color picker gamut contour");
     }
   }
 }
@@ -436,38 +658,13 @@ fn paint_plane(
     .paint_image(plot, plot, gpui::Corners::default(), image, 0, false)
     .ok();
 
-  // Gamut boundaries: only the edge pixels of each mask, so the interior is not
-  // overpainted.
+  // Gamut boundaries: vector contours extracted from the interpolated scalar
+  // gamut fields, stroked over the bitmap so the lines stay smooth at any
+  // display scale.
   let srgb_color = cx.theme().foreground.opacity(crate::opacity::QUIET);
   let p3_color = cx.theme().info.opacity(crate::opacity::QUIET);
-  let cell_w = plot.size.width / plane.width as f32;
-  let cell_h = plot.size.height / plane.height as f32;
-
-  let draw_edge = |mask: &[u8], color: Hsla, window: &mut Window| {
-    for row in 0..plane.height {
-      for col in 0..plane.width {
-        let index = row * plane.width + col;
-        if mask[index] == 0 {
-          continue;
-        }
-        let edge = (col > 0 && mask[index - 1] == 0)
-          || (col + 1 < plane.width && mask[index + 1] == 0)
-          || (row > 0 && mask[index - plane.width] == 0)
-          || (row + 1 < plane.height && mask[index + plane.width] == 0);
-        if !edge {
-          continue;
-        }
-        let x = plot.origin.x + cell_w * col as f32;
-        let y = plot.origin.y + cell_h * row as f32;
-        window.paint_quad(fill(
-          Bounds::new(point(x, y), size(cell_w.max(px(1.)), cell_h.max(px(1.)))),
-          color,
-        ));
-      }
-    }
-  };
-  draw_edge(&plane.outside_srgb, srgb_color, window);
-  draw_edge(&plane.outside_p3, p3_color, window);
+  paint_gamut_contours(&plane.srgb_contours, srgb_color, plot, window);
+  paint_gamut_contours(&plane.p3_contours, p3_color, plot, window);
 
   // Axes.
   let axis = cx.theme().border;

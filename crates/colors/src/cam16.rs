@@ -615,6 +615,20 @@ pub fn in_srgb(xyz: [f64; 3]) -> bool {
   })
 }
 
+/// Linear Display-P3 channels for an XYZ colour, on the 0..1 scale.
+///
+/// Values outside `0..=1` are kept as-is: the caller decides whether that means
+/// "out of gamut" or "clamp for display", and clamping here would hide the
+/// difference.
+pub fn linear_p3(xyz: [f64; 3]) -> [f64; 3] {
+  [0, 1, 2].map(|row| {
+    (xyz[0] * XYZ_TO_LINEAR_P3[row][0]
+      + xyz[1] * XYZ_TO_LINEAR_P3[row][1]
+      + xyz[2] * XYZ_TO_LINEAR_P3[row][2])
+      / 100.0
+  })
+}
+
 /// Whether a colour lies inside the Display-P3 gamut.
 ///
 /// P3 is a strict superset of sRGB, so anything in sRGB is in P3. A colour
@@ -622,17 +636,12 @@ pub fn in_srgb(xyz: [f64; 3]) -> bool {
 /// interesting boundary for a picker: it separates "reduced to sRGB" from
 /// "not displayable at all".
 pub fn in_p3(xyz: [f64; 3]) -> bool {
-  // `to_xyz` yields the 0..100 scale while the matrix expects 0..1, so the
-  // product is scaled back down here. The slack absorbs floating-point noise in
-  // the matrix product, well below what a display can show.
+  // The slack absorbs floating-point noise in the matrix product, well below
+  // what a display can show.
   const SLACK: f64 = 1e-3;
-  (0..3).all(|row| {
-    let linear = (xyz[0] * XYZ_TO_LINEAR_P3[row][0]
-      + xyz[1] * XYZ_TO_LINEAR_P3[row][1]
-      + xyz[2] * XYZ_TO_LINEAR_P3[row][2])
-      / 100.0;
-    (-SLACK..=1.0 + SLACK).contains(&linear)
-  })
+  linear_p3(xyz)
+    .iter()
+    .all(|linear| (-SLACK..=1.0 + SLACK).contains(linear))
 }
 
 /// Wraps an angle in degrees into `0.0..360.0`.
