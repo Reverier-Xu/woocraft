@@ -86,15 +86,17 @@ const CURSOR_SCROLL_MARGIN_X: Pixels = px(24.0);
 
 /// The colours the hand-drawn vertical scrollbar paints, for its state.
 ///
-/// A pure companion of `InputState::render_vertical_scrollbar`, and the same
-/// state table the shared [`Scrollbar`](crate::Scrollbar) element uses. A
-/// scrollbar borrows a button's states rather than carrying a weight of its
-/// own:
+/// A pure companion of `InputState::render_vertical_scrollbar`. A scrollbar
+/// borrows a button's states rather than carrying a weight of its own:
 ///
 /// | state                      | thumb          | track        | border |
 /// |----------------------------|----------------|--------------|--------|
 /// | resting                    | `state.hover`  | `background` | yes    |
 /// | pointer on the bar, onward | `state.active` | `scrollbar`  | yes    |
+///
+/// The track is a translucent ink layer over the text column (see
+/// `ThemeColors::scrollbar`); the shared [`Scrollbar`](crate::Scrollbar)
+/// element paints the thumb alone and leaves its lane to the content.
 ///
 /// There is no step past `state.active`: a scrollbar is dragged, never clicked
 /// and released, so it has no released look to fall back to. Whether the bar is

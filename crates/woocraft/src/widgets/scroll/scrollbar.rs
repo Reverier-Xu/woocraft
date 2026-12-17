@@ -7,11 +7,10 @@ use std::{
 };
 
 use gpui::{
-  App, Axis, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Edges, Element,
-  ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IsZero, LayoutId,
-  ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Position,
-  Rems, ScrollHandle, Size, Style, UniformListScrollHandle, Window, fill, point, px, relative,
-  rems, size,
+  App, Axis, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId,
+  Hitbox, HitboxBehavior, Hsla, InspectorElementId, IsZero, LayoutId, ListState, MouseDownEvent,
+  MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, Rems, ScrollHandle, Size, Style,
+  UniformListScrollHandle, Window, fill, point, px, relative, rems, size,
 };
 
 use crate::{ActiveTheme, ScrollbarShow};
@@ -369,11 +368,11 @@ impl Scrollbar {
     WIDTH
   }
 
-  fn style_for_active(cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
+  fn style_for_active(cx: &App) -> (Hsla, Rems, Rems, Rems) {
     // A scrollbar is dragged, never clicked and released, so there is no
     // released look to return to: every state past the pointer reaching the bar
     // is the pressed one.
-    Self::style_for_hovered_thumb(cx)
+    Self::style_for_hovered(cx)
   }
 
   /// The style once the pointer has reached the bar.
@@ -383,22 +382,12 @@ impl Scrollbar {
   /// holding after a drag — is the *pressed* one. There is no separate
   /// emphasised step, because a bar has nothing to emphasise beyond being
   /// grabbed.
-  fn style_for_hovered_thumb(cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
+  ///
+  /// Only the thumb is painted: the bar draws no track or frame of its own, so
+  /// the content it overlays stays visible right up to the edge.
+  fn style_for_hovered(cx: &App) -> (Hsla, Rems, Rems, Rems) {
     (
       cx.theme().state.active,
-      cx.theme().scrollbar,
-      cx.theme().border,
-      THUMB_ACTIVE_WIDTH,
-      THUMB_ACTIVE_INSET,
-      THUMB_ACTIVE_RADIUS,
-    )
-  }
-
-  fn style_for_hovered_bar(cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
-    (
-      cx.theme().state.active,
-      cx.theme().scrollbar,
-      gpui::transparent_black(),
       THUMB_ACTIVE_WIDTH,
       THUMB_ACTIVE_INSET,
       THUMB_ACTIVE_RADIUS,
@@ -407,12 +396,9 @@ impl Scrollbar {
 
   /// The style while the content is scrolling under a stationary pointer.
   ///
-  /// The thumb appears, the *track* does not: a track is the chrome that frames
-  /// a bar you are pointing at or dragging, and scrolling the content — a wheel
-  /// over the text, a keyboard page-down — is neither. Painting it here made
-  /// the track flash on every wheel tick, because `is_offset_changed` is true
-  /// for exactly one frame per scroll.
-  fn style_for_normal(&self, cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
+  /// The thumb appears at its resting look; a wheel over the text or a
+  /// keyboard page-down does not turn it into the hovered/pressed look.
+  fn style_for_normal(&self, cx: &App) -> (Hsla, Rems, Rems, Rems) {
     let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
     let (width, inset, radius) = match scrollbar_show {
       ScrollbarShow::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
@@ -422,31 +408,17 @@ impl Scrollbar {
     // The resting thumb is the hover layer, the same weight a hovered row
     // paints, so a scrollbar belongs to the state scale rather than carrying a
     // weight of its own.
-    (
-      cx.theme().state.hover,
-      gpui::transparent_black(),
-      gpui::transparent_black(),
-      width,
-      inset,
-      radius,
-    )
+    (cx.theme().state.hover, width, inset, radius)
   }
 
-  fn style_for_idle(&self, cx: &App) -> (Hsla, Hsla, Hsla, Rems, Rems, Rems) {
+  fn style_for_idle(&self, cx: &App) -> (Hsla, Rems, Rems, Rems) {
     let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
     let (width, inset, radius) = match scrollbar_show {
       ScrollbarShow::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
       _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
     };
 
-    (
-      gpui::transparent_black(),
-      gpui::transparent_black(),
-      gpui::transparent_black(),
-      width,
-      inset,
-      radius,
-    )
+    (gpui::transparent_black(), width, inset, radius)
   }
 }
 
@@ -461,8 +433,6 @@ pub struct AxisPrepaintState {
   bar_hitbox: Hitbox,
   bounds: Bounds<Pixels>,
   radius: Pixels,
-  bg: Hsla,
-  border: Hsla,
   thumb_bounds: Bounds<Pixels>,
   thumb_fill_bounds: Bounds<Pixels>,
   thumb_bg: Hsla,
@@ -585,64 +555,52 @@ impl Element for Scrollbar {
       let is_hovered_on_thumb = state.get().hovered_on_thumb == Some(axis);
       let is_offset_changed = state.get().last_scroll_offset != self.scroll_handle.offset();
 
-      let (thumb_bg, bar_bg, bar_border, thumb_width, inset, radius) =
-        if state.get().dragged_axis == Some(axis) {
-          Self::style_for_active(cx)
-        } else if is_hover_to_show && (is_hovered_on_bar || is_hovered_on_thumb) {
-          if is_hovered_on_thumb {
-            Self::style_for_hovered_thumb(cx)
-          } else {
-            Self::style_for_hovered_bar(cx)
-          }
-        } else if is_offset_changed {
-          self.style_for_normal(cx)
-        } else if is_always_to_show {
-          // `Always` keeps the thumb on screen; the track is still chrome that
-          // only a pointer earns, so a bar that is merely being pointed past
-          // keeps the resting look.
-          if is_hovered_on_thumb {
-            Self::style_for_hovered_thumb(cx)
-          } else if is_hovered_on_bar {
-            Self::style_for_hovered_bar(cx)
-          } else {
-            self.style_for_normal(cx)
-          }
+      let (thumb_bg, thumb_width, inset, radius) = if state.get().dragged_axis == Some(axis) {
+        Self::style_for_active(cx)
+      } else if is_hover_to_show && (is_hovered_on_bar || is_hovered_on_thumb) {
+        Self::style_for_hovered(cx)
+      } else if is_offset_changed {
+        self.style_for_normal(cx)
+      } else if is_always_to_show {
+        // `Always` keeps the thumb on screen at its resting look unless the
+        // pointer reaches the bar itself.
+        if is_hovered_on_bar || is_hovered_on_thumb {
+          Self::style_for_hovered(cx)
         } else {
-          let mut idle_state = self.style_for_idle(cx);
-          if let Some(last_time) = state.get().last_scroll_time {
-            let elapsed = Instant::now().duration_since(last_time).as_secs_f32();
-            if is_hovered_on_bar {
-              state.set(state.get().with_last_scroll_time(Some(Instant::now())));
-              idle_state = if is_hovered_on_thumb {
-                Self::style_for_hovered_thumb(cx)
-              } else {
-                Self::style_for_hovered_bar(cx)
-              };
-            } else if elapsed < FADE_OUT_DELAY {
-              idle_state.0 = cx.theme().state.hover;
+          self.style_for_normal(cx)
+        }
+      } else {
+        let mut idle_state = self.style_for_idle(cx);
+        if let Some(last_time) = state.get().last_scroll_time {
+          let elapsed = Instant::now().duration_since(last_time).as_secs_f32();
+          if is_hovered_on_bar {
+            state.set(state.get().with_last_scroll_time(Some(Instant::now())));
+            idle_state = Self::style_for_hovered(cx);
+          } else if elapsed < FADE_OUT_DELAY {
+            idle_state.0 = cx.theme().state.hover;
 
-              if !state.get().idle_timer_scheduled {
-                let state = state.clone();
-                state.set(state.get().with_idle_timer_scheduled(true));
-                let current_view = window.current_view();
-                let next_delay = Duration::from_secs_f32(FADE_OUT_DELAY - elapsed);
-                window
-                  .spawn(cx, async move |cx| {
-                    cx.background_executor().timer(next_delay).await;
-                    state.set(state.get().with_idle_timer_scheduled(false));
-                    cx.update(|_, cx| cx.notify(current_view)).ok();
-                  })
-                  .detach();
-              }
-            } else if elapsed < FADE_OUT_DURATION {
-              let opacity = 1.0 - (elapsed - FADE_OUT_DELAY).powi(10);
-              idle_state.0 = cx.theme().state.hover.opacity(opacity);
-              window.request_animation_frame();
+            if !state.get().idle_timer_scheduled {
+              let state = state.clone();
+              state.set(state.get().with_idle_timer_scheduled(true));
+              let current_view = window.current_view();
+              let next_delay = Duration::from_secs_f32(FADE_OUT_DELAY - elapsed);
+              window
+                .spawn(cx, async move |cx| {
+                  cx.background_executor().timer(next_delay).await;
+                  state.set(state.get().with_idle_timer_scheduled(false));
+                  cx.update(|_, cx| cx.notify(current_view)).ok();
+                })
+                .detach();
             }
+          } else if elapsed < FADE_OUT_DURATION {
+            let opacity = 1.0 - (elapsed - FADE_OUT_DELAY).powi(10);
+            idle_state.0 = cx.theme().state.hover.opacity(opacity);
+            window.request_animation_frame();
           }
+        }
 
-          idle_state
-        };
+        idle_state
+      };
 
       let thumb_width = thumb_width.to_pixels(rem_size);
       let inset = inset.to_pixels(rem_size);
@@ -686,8 +644,6 @@ impl Element for Scrollbar {
         bar_hitbox,
         bounds,
         radius,
-        bg: bar_bg,
-        border: bar_border,
         thumb_bounds,
         thumb_fill_bounds,
         thumb_bg,
@@ -783,22 +739,6 @@ impl Element for Scrollbar {
           window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
 
           window.paint_layer(state.bounds, |cx| {
-            cx.paint_quad(fill(state.bounds, state.bg));
-
-            cx.paint_quad(PaintQuad {
-              bounds: state.bounds,
-              corner_radii: (0.).into(),
-              background: gpui::transparent_black().into(),
-              border_widths: Edges {
-                top: px(0.),
-                right: px(0.),
-                bottom: px(0.),
-                left: px(0.),
-              },
-              border_color: state.border,
-              border_style: BorderStyle::default(),
-            });
-
             cx.paint_quad(fill(state.thumb_fill_bounds, state.thumb_bg).corner_radii(radius));
           });
         }
