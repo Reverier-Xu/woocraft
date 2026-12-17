@@ -99,6 +99,15 @@ const PRESS_STEP: f32 = 6.0;
 /// once it passes roughly twenty tones on a light page.
 const SELECTION_STEP: f32 = 6.0;
 
+/// How far the scrollbar track steps away from the page, in tone.
+///
+/// The track is the lane the thumb runs in, painted over arbitrary content
+/// (the editor draws it over the text column), so it is a translucent layer
+/// like the state layers rather than a solved surface. It sits behind a thumb
+/// that rests on [`HOVER_STEP`], so half a hover step keeps it a quiet recess
+/// that still reads as a lane.
+const SCROLLBAR_STEP: f32 = 3.0;
+
 impl InteractionStates {
   /// Build the layers for one polarity from the page tone.
   fn solve(is_dark: bool, page_tone: Tone, foreground: Hsla) -> Self {
@@ -172,6 +181,11 @@ pub struct ThemeColors {
   pub blue_foreground: Hsla,
   pub orange: Hsla,
   pub orange_foreground: Hsla,
+  /// The scrollbar track — the lane the thumb runs in, a translucent ink layer
+  /// over arbitrary content, solved to a tone step against the page so it reads
+  /// as a recess without hiding what sits under it. Only the hand-drawn editor
+  /// bar paints it; the shared [`Scrollbar`](crate::Scrollbar) element paints
+  /// the thumb alone.
   pub scrollbar: Hsla,
   pub transparent: Hsla,
   pub selection: Hsla,
@@ -199,6 +213,10 @@ pub struct ThemeColors {
   pub tab_active_foreground: Hsla,
   pub title_bar: Hsla,
   pub drag_border: Hsla,
+  /// The drop-target preview overlay — a translucent primary wash painted over
+  /// whatever content sits under the pointer while a panel is dragged. It
+  /// composites over arbitrary content, so like [`Self::scrim`] it is a fixed
+  /// alpha rather than a solved tone.
   pub drop_target: Hsla,
   pub tiles: Hsla,
   /// A recessed surface one step below the page — an input well, an inset
@@ -753,9 +771,9 @@ const FILL_TRACK_TO_SURFACE: f64 = 0.45;
 /// A fill's track keeps this fraction of the fill's chroma.
 const FILL_TRACK_CHROMA: f64 = 0.25;
 
-/// A selection or drop-target wash keeps this fraction of the theme's chroma: a
-/// wash sits behind text, so a full-chroma fill at the selection tone would
-/// leave the text on top of it under its own contrast contract.
+/// A selection wash keeps this fraction of the theme's chroma: a wash sits
+/// behind text, so a full-chroma fill at the selection tone would leave the
+/// text on top of it under its own contrast contract.
 const WASH_CHROMA: f64 = 0.45;
 
 /// The unfilled part of a track whose filled part is `fill`.
@@ -819,6 +837,13 @@ const THUMB_TINT: f64 = 0.2;
 /// so unlike a solved surface token it has no single surface to solve against:
 /// it dims by a fixed amount in both modes. See [`ThemeColors::scrim`].
 const SCRIM_ALPHA: f32 = 0.5;
+
+/// Opacity of the drop-target preview overlay.
+///
+/// The preview composites over arbitrary panel content (an editor, a terminal,
+/// an image), so like the scrim it has no single surface to solve against: it
+/// is a fixed alpha in both modes. See [`ThemeColors::drop_target`].
+const DROP_TARGET_ALPHA: f32 = 0.2;
 
 /// Multiplies a color's alpha by `factor` instead of replacing it.
 fn scale_alpha(color: Hsla, factor: f32) -> Hsla {
@@ -980,9 +1005,15 @@ impl ThemeColors {
     let input = border;
     let track = hct_to_hsla(background.foreground(Contrast::TRACK), 1.0);
 
-    // Scroll chrome is the recess the bar runs in. The thumb itself paints a
-    // state layer, so it needs no token of its own.
-    let scrollbar = hct_to_hsla(background.foreground(Contrast::SURFACE), 1.0);
+    // Scroll chrome is the lane the bar runs in. It is painted over arbitrary
+    // content — the editor draws its track over the text column — so like the
+    // state layers it is a translucent ink layer solved to a tone step against
+    // the page, not an opaque surface. The thumb itself paints a state layer,
+    // so it needs no token of its own.
+    let scrollbar = Hsla {
+      a: state_alpha(is_dark, background.tone(), SCROLLBAR_STEP),
+      ..state_ink(is_dark)
+    };
     let transparent = gpui::transparent_white();
     // A wash keeps the brand hue at a fraction of its chroma and sits on the
     // selection contract, so it covers the page by the same amount either way.
@@ -995,7 +1026,9 @@ impl ThemeColors {
       )
     };
     let selection = tinted_wash(Contrast::SELECTION);
-    let drop_target = tinted_wash(Contrast::SURFACE);
+    // The drop-target preview is a translucent wash over arbitrary content, so
+    // it keeps the brand fill at a fixed alpha instead of a solved tone.
+    let drop_target = hct_to_hsla(primary, DROP_TARGET_ALPHA);
     // The caret is the accent, so the insertion point reads as one with the
     // rest of the focus language.
     let caret = hct_to_hsla(primary, 1.0);
@@ -1212,8 +1245,9 @@ mod tests {
   use woocraft_colors::{Contrast, Hct, Tone};
 
   use super::{
-    HOVER_STEP, PRESS_STEP, SELECTION_STEP, ThemeColors, ThemeTokens, away_from_surface,
-    hct_of_hsla, hct_to_hsla, thumb_color, tone_of_hsla, toward_surface, wash,
+    DROP_TARGET_ALPHA, HOVER_STEP, PRESS_STEP, SCROLLBAR_STEP, SELECTION_STEP, ThemeColors,
+    ThemeTokens, away_from_surface, hct_of_hsla, hct_to_hsla, thumb_color, tone_of_hsla,
+    toward_surface, wash,
   };
 
   /// Contrast ratio between two theme colors, measured on the tone axis.
@@ -2081,8 +2115,6 @@ mod tests {
         ),
         ("card", card, page, Contrast::SURFACE),
         ("popover", colors.popover, page, Contrast::SURFACE),
-        ("scrollbar", colors.scrollbar, page, Contrast::SURFACE),
-        ("drop_target", colors.drop_target, page, Contrast::SURFACE),
         ("selection", colors.selection, page, Contrast::SELECTION),
         ("sunken", colors.sunken, page, Contrast::SURFACE),
         ("muted", colors.muted, page, Contrast::HINT),
@@ -2173,7 +2205,6 @@ mod tests {
         blue_foreground,
         orange,
         orange_foreground,
-        scrollbar,
         selection,
         caret,
         editor_background,
@@ -2192,7 +2223,6 @@ mod tests {
         tab_active_foreground,
         title_bar,
         drag_border,
-        drop_target,
         tiles,
         sunken,
         muted,
@@ -2743,6 +2773,65 @@ mod tests {
       assert_eq!(colors.focus_ring, colors.caret);
       assert_eq!(colors.focus_ring, colors.primary);
       assert_eq!(colors.placeholder, colors.muted_foreground);
+    }
+  }
+
+  /// The scrollbar track is a translucent layer solved to its tone step, so it
+  /// reads over arbitrary content without hiding what scrolls under it.
+  #[test]
+  fn the_scrollbar_track_is_a_translucent_layer() {
+    for (mode, colors) in [
+      ("light", ThemeColors::light()),
+      ("dark", ThemeColors::dark()),
+    ] {
+      let track = colors.scrollbar;
+      assert!(
+        track.a > 0.0 && track.a < 1.0,
+        "{mode}: the scrollbar track is translucent, got alpha {}",
+        track.a
+      );
+
+      let page_tone = hct_of_hsla(colors.background).tone();
+      let shift = hct_of_hsla(colors.background.blend(track)).tone().value() - page_tone.value();
+      assert!(
+        (shift.abs() - f64::from(SCROLLBAR_STEP)).abs() < 0.6,
+        "{mode}: the track steps {} tones, got {shift:+.2}",
+        SCROLLBAR_STEP
+      );
+      // Away from the page, like every other layer.
+      assert!(
+        if page_tone.value() > Tone::pivot().value() {
+          shift < 0.0
+        } else {
+          shift > 0.0
+        },
+        "{mode}: the track moves away from the page, got {shift:+.2} tones"
+      );
+    }
+  }
+
+  /// The drop-target preview is a translucent primary wash in both modes, so
+  /// the panel content underneath stays visible while a panel is dragged.
+  #[test]
+  fn the_drop_target_is_a_translucent_primary_wash() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      let drop_target = colors.drop_target;
+      assert!(
+        drop_target.a > 0.0 && drop_target.a < 1.0,
+        "the drop target is translucent, got alpha {} (dark: {is_dark})",
+        drop_target.a
+      );
+      assert!(
+        (drop_target.a - DROP_TARGET_ALPHA).abs() < 1e-6,
+        "the drop target keeps the documented alpha (dark: {is_dark}): {}",
+        drop_target.a
+      );
+      // It is the primary fill, so the preview reads as the same accent as the
+      // drop border it pairs with.
+      assert_eq!(drop_target.h, colors.primary.h);
+      assert_eq!(drop_target.s, colors.primary.s);
+      assert_eq!(drop_target.l, colors.primary.l);
     }
   }
 

@@ -575,13 +575,7 @@ impl Render for PaletteWindow {
           ("drop_target", colors.drop_target),
         ],
       ),
-      (
-        "Scrollbar",
-        vec![
-          ("scrollbar", colors.scrollbar),
-          ("scrollbar", colors.scrollbar),
-        ],
-      ),
+      ("Scrollbar", vec![("scrollbar", colors.scrollbar)]),
     ]
     .into_iter()
     .chain(syntax_sections(theme))

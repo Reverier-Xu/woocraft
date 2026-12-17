@@ -56,8 +56,8 @@ impl Contrast {
   /// moves whenever `INK` does — 3.74 now, 3.46 when the ink was 12:1 — and the
   /// test `a_fill_spends_its_budget_evenly` is what holds the two together.
   pub const FILL: f64 = 3.741_657_386_773_941_3;
-  /// The ratio a raised surface — a card, a popover, a menu, a drop target —
-  /// keeps against the page beneath it.
+  /// The ratio a raised surface — a card, a popover, a menu — keeps against
+  /// the page beneath it.
   ///
   /// Elevation is a hint and not a boundary, so this is small, but how small
   /// is worth stating: every design system that draws a card solves the same
