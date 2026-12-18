@@ -37,6 +37,17 @@
     group; the timestamp sits in the left gutter under the avatar (at the top
     for continuations) at opacity 0 and is revealed with `group_hover`.
     `ChatMessage::continuation(bool)` exposes the grouped-row mode manually.
+  - Added streaming updates: `ChatMessageData` keeps the markdown source and
+    re-parses it in `push_markdown` / `set_markdown`; `ChatMessageStore` is a
+    stateful `Entity` implementing `Render` with `push`, `start_stream`,
+    `push_delta`, `set_markdown` and `end_stream` (each notifies the entity so
+    only the chat log repaints). The example adds a `Input` box at the bottom:
+    pressing Enter or Send pushes the entered text as "You" stamped with the
+    current time (`chrono::Local`) and schedules a reply 1.5-4s later. The reply
+    picks a random identity and lorem ipsum markdown block (list, quote, code
+    fence or heading); half the time it is pushed whole, half the time it
+    streams through `start_stream` / `push_delta` / `end_stream` at a varying
+    chunk rate (all randomness from a small xorshift rng in the example).
   - The example shows a chat log built from `ChatMessageData` only: header
     labels, markdown bodies with table/task list/code, emoji reactions, a
     grouped continuation (same author 2 min later), a new header after the time

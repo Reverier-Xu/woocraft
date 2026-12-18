@@ -41,6 +41,8 @@
 //!   same-author messages within a time window
 //! - **Hover timestamp**: every row reveals its time in the left gutter under
 //!   the avatar while hovered
+//! - **Streaming updates**: [`ChatMessageStore`] is a stateful chat log whose
+//!   message bodies can be appended chunk by chunk as they arrive
 //! - **Size aware**: one [`Size`] drives the avatar, reactions, gutter and type
 //!   size
 //! - **Theme aware**: text and muted metadata derive from the active theme
@@ -72,8 +74,8 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-  SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+  AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement, Render,
+  RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::{
@@ -354,9 +356,12 @@ impl RenderOnce for ChatMessage {
 /// from the markdown source, and the tail from the reaction strings (rendered
 /// as rounded pill [`Tag`]s).
 ///
-/// The data is cheap to clone (the markdown source is parsed once and shared
-/// behind an `Rc`), so a view can keep a `Vec<ChatMessageData>` and pass a
-/// clone to the group on each render.
+/// The data is cheap to clone (the markdown parse result is shared behind an
+/// `Rc`), so a view can keep a `Vec<ChatMessageData>` and pass a clone to the
+/// group on each render. The body is parsed once when the data is constructed
+/// and re-parsed whenever it changes ([`ChatMessageData::set_markdown`] /
+/// [`ChatMessageData::push_markdown`]), which is what the streaming store
+/// uses.
 #[derive(Clone)]
 pub struct ChatMessageData {
   author: SharedString,
@@ -365,6 +370,7 @@ pub struct ChatMessageData {
   sent_at: Option<i64>,
   labels: Vec<SharedString>,
   reactions: Vec<SharedString>,
+  body: SharedString,
   parsed: Rc<ParsedMarkdown>,
 }
 
@@ -383,8 +389,36 @@ impl ChatMessageData {
       sent_at: None,
       labels: Vec::new(),
       reactions: Vec::new(),
+      body: source.clone(),
       parsed: Rc::new(ParsedMarkdown::parse(&source)),
     }
+  }
+
+  /// Returns the current markdown body source.
+  pub fn markdown_source(&self) -> &SharedString {
+    &self.body
+  }
+
+  /// Replaces the markdown body, re-parsing it.
+  ///
+  /// Use this to edit a message; for appending streamed chunks use
+  /// [`ChatMessageData::push_markdown`].
+  pub fn set_markdown(&mut self, source: impl Into<SharedString>) {
+    self.body = source.into();
+    self.parsed = Rc::new(ParsedMarkdown::parse(&self.body));
+  }
+
+  /// Appends a chunk to the markdown body, re-parsing it.
+  ///
+  /// This is the per-chunk entry point for streaming a message body: the
+  /// accumulated source is re-parsed so block structure (lists, fences, …)
+  /// completes as the chunks arrive. Prefer [`ChatMessageStore`] to also
+  /// trigger a re-render.
+  pub fn push_markdown(&mut self, chunk: impl AsRef<str>) {
+    let mut source = self.body.to_string();
+    source.push_str(chunk.as_ref());
+    self.body = source.into();
+    self.parsed = Rc::new(ParsedMarkdown::parse(&self.body));
   }
 
   /// Sets the message avatar. By default the group builds an initials avatar
@@ -571,5 +605,165 @@ impl RenderOnce for ChatMessageGroup {
       .text_size(size.text_size())
       .children(rows)
       .into_any_element()
+  }
+}
+
+/// Stateful chat log with streaming updates.
+///
+/// `ChatMessageStore` owns the messages and implements [`Render`], so it can
+/// be created as an entity and dropped into the element tree directly. Methods
+/// notify the entity after mutating, so a streamed chunk repaints only the
+/// chat log.
+///
+/// # Example
+/// ```no_run
+/// use gpui::{App, AppContext as _, Context, IntoElement, ParentElement, Window, div};
+/// use woocraft::{ChatMessageData, ChatMessageStore};
+///
+/// struct ChatView {
+///   store: gpui::Entity<ChatMessageStore>,
+/// }
+///
+/// impl ChatView {
+///   fn new(cx: &mut App) -> Self {
+///     let store = cx.new(|_| ChatMessageStore::new("chat-log"));
+///     store.update(cx, |store, cx| {
+///       store.push(ChatMessageData::new("Ada", "Hello").timestamp("12:04"), cx);
+///     });
+///     Self { store }
+///   }
+///
+///   fn stream_reply(&self, cx: &mut Context<Self>) {
+///     let store = self.store.clone();
+///     let id = store.update(cx, |store, cx| {
+///       store.start_stream(ChatMessageData::new("Ada", "").timestamp("12:05"), cx)
+///     });
+///     cx.spawn(async move |_, cx| {
+///       store.update(cx, |store, cx| {
+///         store.push_delta(id, "Hello, **streamed** world!", cx);
+///         store.end_stream(id, cx);
+///       });
+///     })
+///     .detach();
+///   }
+/// }
+/// ```
+pub struct ChatMessageStore {
+  id: SharedString,
+  style: StyleRefinement,
+  size: Size,
+  group_window: i64,
+  messages: Vec<ChatMessageData>,
+  /// Index of the message currently being streamed, if any.
+  streaming: Option<usize>,
+}
+
+impl ChatMessageStore {
+  /// Creates an empty store whose rows use `id` as their id namespace.
+  pub fn new(id: impl Into<SharedString>) -> Self {
+    Self {
+      id: id.into(),
+      style: StyleRefinement::default(),
+      size: Size::Medium,
+      group_window: DEFAULT_GROUP_WINDOW,
+      messages: Vec::new(),
+      streaming: None,
+    }
+  }
+
+  /// Sets the time window, in seconds, within which consecutive messages from
+  /// the same author share one header. See [`ChatMessageGroup::group_window`].
+  pub fn group_window(mut self, seconds: i64) -> Self {
+    self.group_window = seconds;
+    self
+  }
+
+  /// Returns all messages in order.
+  pub fn messages(&self) -> &[ChatMessageData] {
+    &self.messages
+  }
+
+  /// Returns the index of the message currently being streamed, if any.
+  pub fn streaming_message(&self) -> Option<usize> {
+    self.streaming
+  }
+
+  /// Appends a complete message and returns its index.
+  pub fn push(&mut self, message: ChatMessageData, cx: &mut Context<Self>) -> usize {
+    let id = self.messages.len();
+    self.messages.push(message);
+    cx.notify();
+    id
+  }
+
+  /// Appends a message whose body will be streamed chunk by chunk, returning
+  /// its index.
+  ///
+  /// The message renders immediately (with its header and whatever body it
+  /// already has, typically empty); feed it with
+  /// [`ChatMessageStore::push_delta`] and finish with
+  /// [`ChatMessageStore::end_stream`].
+  pub fn start_stream(&mut self, message: ChatMessageData, cx: &mut Context<Self>) -> usize {
+    let id = self.messages.len();
+    self.messages.push(message);
+    self.streaming = Some(id);
+    cx.notify();
+    id
+  }
+
+  /// Appends a markdown chunk to the message at `id` (typically the streaming
+  /// message) and re-renders.
+  ///
+  /// Returns `false` when `id` is out of range.
+  pub fn push_delta(&mut self, id: usize, delta: impl AsRef<str>, cx: &mut Context<Self>) -> bool {
+    let Some(message) = self.messages.get_mut(id) else {
+      return false;
+    };
+    message.push_markdown(delta);
+    cx.notify();
+    true
+  }
+
+  /// Replaces the markdown body of the message at `id` and re-renders.
+  ///
+  /// Returns `false` when `id` is out of range.
+  pub fn set_markdown(
+    &mut self, id: usize, source: impl Into<SharedString>, cx: &mut Context<Self>,
+  ) -> bool {
+    let Some(message) = self.messages.get_mut(id) else {
+      return false;
+    };
+    message.set_markdown(source);
+    cx.notify();
+    true
+  }
+
+  /// Marks the stream at `id` as finished and re-renders.
+  ///
+  /// Does nothing when `id` is out of range or is not the streaming message.
+  pub fn end_stream(&mut self, id: usize, cx: &mut Context<Self>) {
+    if self.streaming == Some(id) {
+      self.streaming = None;
+      cx.notify();
+    }
+  }
+}
+
+impl Default for ChatMessageStore {
+  fn default() -> Self {
+    Self::new("chat-message-store")
+  }
+}
+
+impl_sizable!(ChatMessageStore);
+impl_styled!(ChatMessageStore);
+
+impl Render for ChatMessageStore {
+  fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    ChatMessageGroup::new(self.id.clone())
+      .group_window(self.group_window)
+      .with_size(self.size)
+      .refine_style(&self.style)
+      .messages(self.messages.iter().cloned())
   }
 }
