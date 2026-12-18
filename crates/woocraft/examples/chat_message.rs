@@ -3,8 +3,8 @@ use gpui::{
   Styled, Window, div, px,
 };
 use woocraft::{
-  ActiveTheme, Avatar, Button, ChatMessage, Label, Markdown, Scroll, Selectable, Sizable, Tag,
-  Theme, ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
+  ActiveTheme, Button, ChatMessageData, ChatMessageGroup, Scroll, Selectable, Theme, ThemeMode,
+  TitleBar, WindowBorder, h_flex, init, v_flex,
 };
 
 mod support;
@@ -37,19 +37,55 @@ const CHECKLIST: &str = r##"Checklist for the release:
 | Chat message | Done |
 
 - [x] Avatar with initials
-- [x] Tags and labels in the header
-- [ ] Grouped continuation rows
+- [x] Reactions at the tail of the message
+- [x] Grouped continuation rows
 
 Ping me if anything looks off at <https://design.woooo.tech/>."##;
 
-const CONTINUATION: &str = "One more thing: the timestamp is muted, and the header \
-stays on one line with `flex_wrap` when it runs long.";
+const CONTINUATION: &str = "One more thing: consecutive messages from the same author \
+within the group window share one header, and every row reveals its timestamp under the \
+avatar while hovered.";
 
-struct ChatWindow;
+const LATER: &str = "A message sent after the group window gets a fresh header.";
+
+const FOLLOW_UP: &str = "Different author, so this row starts its own group.";
+
+struct ChatWindow {
+  messages: Vec<ChatMessageData>,
+}
 
 impl ChatWindow {
   fn view(cx: &mut App) -> Entity<Self> {
-    cx.new(|_| Self)
+    // `sent_at` is unix seconds used only for grouping; the displayed text is
+    // whatever `timestamp` carries. These pretend 12:00 is the epoch base.
+    cx.new(|_| Self {
+      messages: vec![
+        ChatMessageData::new("Ada Lovelace", REPLY)
+          .timestamp("12:04")
+          .sent_at(240)
+          .label("maintainer")
+          .reaction("👍 3")
+          .reaction("🎉 1"),
+        ChatMessageData::new("Grace Hopper", CHECKLIST)
+          .timestamp("12:09")
+          .sent_at(540)
+          .label("reviewer")
+          .reaction("✅ 2"),
+        // Grace again, two minutes later: continuation, no header.
+        ChatMessageData::new("Grace Hopper", CONTINUATION)
+          .timestamp("12:11")
+          .sent_at(660)
+          .reaction("🙌 1"),
+        // Grace again, but past the 7 minute window: a new header.
+        ChatMessageData::new("Grace Hopper", LATER)
+          .timestamp("12:30")
+          .sent_at(1800),
+        // Another author: a new header as well.
+        ChatMessageData::new("Katherine Johnson", FOLLOW_UP)
+          .timestamp("12:40")
+          .sent_at(2400),
+      ],
+    })
   }
 }
 
@@ -91,54 +127,16 @@ impl Render for ChatWindow {
             .child(
               div()
                 .text_color(cx.theme().muted_foreground)
-                .child("Avatar, Label, Markdown and reaction Tag in a flat Discord-style row."),
+                .child("Pass message data; grouping and hover timestamps are handled."),
             ),
         )
         .child(
           Scroll::vertical().flex_1().min_h_0().child(
-            v_flex()
-              .w_full()
-              .max_w(px(760.))
-              .py_4()
-              .child(
-                ChatMessage::new()
-                  .avatar(Avatar::new().name("Ada Lovelace"))
-                  .author("Ada Lovelace")
-                  .label(Label::new("maintainer").secondary("engineering"))
-                  .timestamp("Today at 12:04")
-                  .markdown(Markdown::new(REPLY))
-                  .reaction(Tag::new().rounded_full().child("👍 3"))
-                  .reaction(Tag::primary().rounded_full().child("🎉 1")),
-              )
-              .child(
-                ChatMessage::new()
-                  .avatar(Avatar::new().name("Grace Hopper"))
-                  .author("Grace Hopper")
-                  .label(Label::new("reviewer").text_color(cx.theme().success))
-                  .timestamp("Today at 12:09")
-                  .markdown(Markdown::new(CHECKLIST))
-                  .reaction(Tag::new().rounded_full().child("✅ 2")),
-              )
-              .child(
-                // A grouped continuation: no avatar or author, just the body.
-                // The row's own horizontal padding keeps it aligned when the
-                // application indents it, as a chat log does for consecutive
-                // messages from the same author.
-                ChatMessage::new()
-                  .markdown(Markdown::new(CONTINUATION))
-                  .pl(px(64.)),
-              )
-              .child(
-                ChatMessage::new()
-                  .avatar(Avatar::new().name("Katherine Johnson"))
-                  .author("Katherine Johnson")
-                  .timestamp("Today at 12:15")
-                  .markdown(Markdown::new(
-                    "Small messages stack the same way: `.small()` shrinks the avatar and the reactions together.",
-                  ))
-                  .reaction(Tag::new().rounded_full().child("🙌 4"))
-                  .small(),
-              ),
+            v_flex().w_full().max_w(px(760.)).py_4().child(
+              ChatMessageGroup::new("chat-log")
+                .messages(self.messages.iter().cloned())
+                .into_any_element(),
+            ),
           ),
         ),
     )

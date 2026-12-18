@@ -26,9 +26,21 @@
     and type size.
   - The module is gated behind the `markdown` feature because the body is a
     `Markdown` element; the example requires `resources` + `markdown`.
-  - The example shows a chat log: header labels, markdown bodies with table,
-    task list and code, emoji reactions on tail tags, a grouped continuation
-    row (no avatar/author), and a small message, with light/dark switching.
+  - Added `ChatMessageGroup` + `ChatMessageData` so callers only pass message
+    data (author, markdown source parsed once into `Rc<ParsedMarkdown>`, display
+    timestamp, optional `sent_at` unix seconds, labels, emoji reactions). The
+    group derives per-row ids, groups consecutive same-author messages within a
+    configurable window (default 7 min, `group_window`), hides the header and
+    avatar for continuations while keeping the content column aligned, and
+    renders reactions as rounded pill `Tag`s.
+  - Added hover timestamp: each `ChatMessage` with an `id` registers a hover
+    group; the timestamp sits in the left gutter under the avatar (at the top
+    for continuations) at opacity 0 and is revealed with `group_hover`.
+    `ChatMessage::continuation(bool)` exposes the grouped-row mode manually.
+  - The example shows a chat log built from `ChatMessageData` only: header
+    labels, markdown bodies with table/task list/code, emoji reactions, a
+    grouped continuation (same author 2 min later), a new header after the time
+    window, and another author, with light/dark switching.
 - **Verification:**
   - `cargo check -p woocraft --example chat_message` — passed
   - `cargo check -p woocraft --no-default-features --features resources` — passed

@@ -1,11 +1,17 @@
-//! Chat message component: a Discord-style message row.
+//! Chat message component: a Discord-style message row and message list.
 //!
-//! `ChatMessage` is a composite layout built from existing widgets: an
+//! [`ChatMessage`] is a composite layout built from existing widgets: an
 //! [`Avatar`] on the left and a content column on the right whose header is a
 //! row of [`Label`]s, followed by a [`Markdown`] body and a tail row of
 //! [`Tag`]s used as emoji reactions. It draws no card, bubble or background,
 //! so the row sits directly on whatever surface the application provides, the
 //! way a chat log reads.
+//!
+//! [`ChatMessageGroup`] adds the chat-log behaviors on top: give it a list of
+//! [`ChatMessageData`] and it renders the rows, shows the header (avatar,
+//! author, labels, timestamp) only once for consecutive messages from the same
+//! author sent close together, and reveals a message's timestamp under the
+//! avatar in the left gutter while the row is hovered.
 //!
 //! The header is assembled from the pieces the caller supplies:
 //!
@@ -16,7 +22,8 @@
 //!   status, …), rendered as supplied
 //! - [`ChatMessage::timestamp`] renders the muted timestamp label at the far
 //!   right of the header, separated from the name by a flexible [`Divider`]
-//!   line that fills the remaining width
+//!   line (`0.125em` high) that fills the remaining width; the same text is
+//!   revealed in the left gutter below the avatar on hover
 //! - [`ChatMessage::markdown`] is the message body, a [`Markdown`] document
 //!   (plain text can be wrapped in `Markdown::new`)
 //! - [`ChatMessage::reaction`] appends a [`Tag`] to the tail of the message,
@@ -30,30 +37,53 @@
 //!   aligned against the header
 //! - **Composable parts**: takes real [`Avatar`], [`Label`], [`Tag`] and
 //!   [`Markdown`] values, so each part keeps its own options
-//! - **Size aware**: one [`Size`] drives the avatar, reactions and type size
+//! - **Grouped headers**: [`ChatMessageGroup`] hides the header for consecutive
+//!   same-author messages within a time window
+//! - **Hover timestamp**: every row reveals its time in the left gutter under
+//!   the avatar while hovered
+//! - **Size aware**: one [`Size`] drives the avatar, reactions, gutter and type
+//!   size
 //! - **Theme aware**: text and muted metadata derive from the active theme
 //!
 //! # Example
 //! ```no_run
-//! use woocraft::{Avatar, ChatMessage, Label, Markdown, Tag};
+//! use woocraft::{Avatar, ChatMessage, ChatMessageData, ChatMessageGroup, Label, Markdown, Tag};
 //!
+//! // One-off, fully composed row.
 //! let _ = ChatMessage::new()
+//!   .id("hello")
 //!   .avatar(Avatar::new().name("Ada Lovelace"))
 //!   .author("Ada Lovelace")
 //!   .label(Label::new("maintainer"))
 //!   .timestamp("Today at 12:04")
 //!   .markdown(Markdown::new("Hello, **world**!"))
 //!   .reaction(Tag::new().rounded_full().child("👍 3"));
+//!
+//! // A chat log: pass data only, grouping and hover timestamps are handled.
+//! let _ = ChatMessageGroup::new("chat-log")
+//!   .message(ChatMessageData::new("Ada Lovelace", "Hello, **world**!").timestamp("12:04"))
+//!   .message(
+//!     ChatMessageData::new("Ada Lovelace", "A follow-up from the same author.")
+//!       .timestamp("12:05")
+//!       .sent_at(60),
+//!   );
 //! ```
 
+use std::rc::Rc;
+
 use gpui::{
-  AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, StyleRefinement, Styled,
-  Window, prelude::FluentBuilder as _,
+  AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+  SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::{
-  ActiveTheme, Avatar, Divider, Label, Markdown, Sizable, Size, StyledExt, Tag, h_flex, v_flex,
+  ActiveTheme, Avatar, Divider, Label, Markdown, ParsedMarkdown, Sizable, Size, StyledExt, Tag,
+  h_flex, v_flex,
 };
+
+/// Default window, in seconds, within which consecutive messages from the same
+/// author share one header (7 minutes, matching Discord).
+const DEFAULT_GROUP_WINDOW: i64 = 7 * 60;
 
 #[derive(IntoElement)]
 /// Discord-style chat message row: avatar beside a header of labels, a
@@ -65,12 +95,18 @@ use crate::{
 pub struct ChatMessage {
   style: StyleRefinement,
   size: Size,
+  /// Row key. When set the row is hoverable and reveals its timestamp in the
+  /// left gutter below the avatar.
+  id: Option<SharedString>,
   avatar: Option<Avatar>,
   author: Option<SharedString>,
   labels: Vec<Label>,
-  reactions: Vec<Tag>,
   timestamp: Option<SharedString>,
   markdown: Option<Markdown>,
+  reactions: Vec<Tag>,
+  /// Render as a continuation of the previous message: hide the header and the
+  /// avatar, keep the left gutter so the body aligns with the previous row.
+  continuation: bool,
   children: Vec<AnyElement>,
 }
 
@@ -80,21 +116,44 @@ impl ChatMessage {
     Self {
       style: StyleRefinement::default(),
       size: Size::Medium,
+      id: None,
       avatar: None,
       author: None,
       labels: Vec::new(),
-      reactions: Vec::new(),
       timestamp: None,
       markdown: None,
+      reactions: Vec::new(),
+      continuation: false,
       children: Vec::new(),
     }
+  }
+
+  /// Sets a row key, making the row hoverable.
+  ///
+  /// With a key set, hovering the row reveals [`ChatMessage::timestamp`] in
+  /// the left gutter below the avatar. Each row in a window needs its own key;
+  /// [`ChatMessageGroup`] derives one per message.
+  pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+    self.id = Some(id.into());
+    self
+  }
+
+  /// Sets whether the row is a continuation of the previous message.
+  ///
+  /// A continuation hides the header and the avatar but keeps the avatar
+  /// gutter, so its body lines up with the previous message's content. Its
+  /// timestamp is still revealed in the gutter on hover.
+  pub fn continuation(mut self, continuation: bool) -> Self {
+    self.continuation = continuation;
+    self
   }
 
   /// Sets the message avatar, rendered at the top-left of the row.
   ///
   /// The avatar is resized to the message [`Size`], so a `Small` message gets
   /// a small avatar and a `Large` message a large one. Passing an avatar is
-  /// optional: a grouped continuation message usually omits it.
+  /// optional: a continuation message hides it, and its gutter still holds the
+  /// hover timestamp.
   pub fn avatar(mut self, avatar: Avatar) -> Self {
     self.avatar = Some(avatar);
     self
@@ -140,7 +199,9 @@ impl ChatMessage {
   ///
   /// The header stretches to the full width of the message: a `0.125em`
   /// [`Divider`] with `flex_1` fills the space between the name (and any
-  /// labels) and the timestamp.
+  /// labels) and the timestamp. The same text is shown in the left gutter
+  /// below the avatar when the row is hovered (provided a key via
+  /// [`ChatMessage::id`] was set).
   pub fn timestamp(mut self, timestamp: impl Into<SharedString>) -> Self {
     self.timestamp = Some(timestamp.into());
     self
@@ -169,30 +230,47 @@ impl_parent_element!(ChatMessage);
 
 impl RenderOnce for ChatMessage {
   fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    let ChatMessage {
+      style,
+      size,
+      id,
+      avatar,
+      author,
+      labels,
+      timestamp,
+      markdown,
+      reactions,
+      continuation,
+      children,
+    } = self;
+
     let spacing = cx.theme().spacing;
     let muted_foreground = cx.theme().muted_foreground;
-    let size = self.size;
+    let avatar_size = size.component_height();
 
-    let has_leading = self.author.is_some() || !self.labels.is_empty();
-    let has_timestamp = self.timestamp.is_some();
-    let has_header = has_leading || has_timestamp;
-    let has_reactions = !self.reactions.is_empty();
+    let group = id
+      .as_ref()
+      .map(|id| SharedString::from(format!("chat-message-hover-{id}")));
 
-    let has_column =
-      has_header || self.markdown.is_some() || has_reactions || !self.children.is_empty();
+    let has_leading = author.is_some() || !labels.is_empty();
+    let has_timestamp = timestamp.is_some();
+    let has_header = !continuation && (has_leading || has_timestamp);
+    let has_body = markdown.is_some();
+    let has_reactions = !reactions.is_empty();
+    let has_column = has_header || has_body || has_reactions || !children.is_empty();
 
     let header = h_flex()
       .w_full()
       .min_w_0()
       .gap(spacing.xs)
-      .when_some(self.author, |this, author| {
+      .when_some(author, |this, author| {
         this.child(Label::new(author).font_semibold().flex_shrink_0())
       })
-      .children(self.labels.into_iter().map(|label| label.flex_shrink_0()))
+      .children(labels.into_iter().map(|label| label.flex_shrink_0()))
       .when(has_leading && has_timestamp, |this| {
         this.child(Divider::horizontal().flex_1().min_w_0().h(size.em(0.125)))
       })
-      .when_some(self.timestamp, |this, timestamp| {
+      .when_some(timestamp.clone(), |this, timestamp| {
         this.child(
           Label::new(timestamp)
             .text_color(muted_foreground)
@@ -200,12 +278,53 @@ impl RenderOnce for ChatMessage {
         )
       });
 
+    // The hover timestamp sits in the left gutter under the avatar (or at its
+    // top for a continuation, which has no avatar). It is laid out in the flow
+    // so revealing it never shifts the row: it stays in place at opacity 0.
+    let hover_time = timestamp.filter(|_| group.is_some()).map(|timestamp| {
+      div()
+        .flex_shrink_0()
+        .opacity(0.)
+        .when_some(group.clone(), |this, group| {
+          this.group_hover(group, |this| this.opacity(1.))
+        })
+        .child(
+          Label::new(timestamp)
+            .text_color(muted_foreground)
+            .whitespace_nowrap(),
+        )
+    });
+
+    let show_avatar = !continuation && avatar.is_some();
+    let has_gutter = show_avatar || hover_time.is_some();
+
+    let gutter = v_flex()
+      .w(avatar_size)
+      .flex_shrink_0()
+      .items_center()
+      .gap(spacing.x2s)
+      .when(show_avatar, |this| {
+        this.when_some(avatar, |this, avatar| this.child(avatar.with_size(size)))
+      })
+      .when_some(hover_time, |this, hover_time| this.child(hover_time));
+
     let reactions = h_flex()
       .flex_wrap()
       .gap(spacing.x2s)
-      .children(self.reactions.into_iter().map(|tag| tag.with_size(size)));
+      .children(reactions.into_iter().map(|tag| tag.with_size(size)));
 
-    h_flex()
+    let column = v_flex()
+      .flex_1()
+      .min_w_0()
+      .gap(spacing.x2s)
+      .when(has_header, |this| this.child(header))
+      .when_some(markdown, |this, markdown| {
+        this.child(v_flex().w_full().min_w_0().child(markdown))
+      })
+      .when(has_reactions, |this| this.child(reactions))
+      .children(children);
+
+    let root = h_flex()
       .items_start()
       .w_full()
       .gap(spacing.md)
@@ -213,23 +332,244 @@ impl RenderOnce for ChatMessage {
       .py(spacing.x2s)
       .text_size(size.text_size())
       .text_color(cx.theme().foreground)
-      .refine_style(&self.style)
-      .when_some(self.avatar, |this, avatar| {
-        this.child(avatar.with_size(size))
-      })
-      .when(has_column, |this| {
-        this.child(
-          v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(spacing.x2s)
-            .when(has_header, |this| this.child(header))
-            .when_some(self.markdown, |this, markdown| {
-              this.child(v_flex().w_full().min_w_0().child(markdown))
-            })
-            .when(has_reactions, |this| this.child(reactions))
-            .children(self.children),
-        )
-      })
+      .refine_style(&style)
+      .when(has_gutter, |this| this.child(gutter))
+      .when(has_column, |this| this.child(column));
+
+    match id {
+      Some(id) => {
+        let group = group.expect("group name derived from id");
+        root.id(ElementId::Name(id)).group(group).into_any_element()
+      }
+      None => root.into_any_element(),
+    }
+  }
+}
+
+/// One message's data for a [`ChatMessageGroup`].
+///
+/// The group renders each message into a [`ChatMessage`] row: the header from
+/// [`ChatMessageData::author`], [`ChatMessageData::avatar`],
+/// [`ChatMessageData::label`]s and [`ChatMessageData::timestamp`], the body
+/// from the markdown source, and the tail from the reaction strings (rendered
+/// as rounded pill [`Tag`]s).
+///
+/// The data is cheap to clone (the markdown source is parsed once and shared
+/// behind an `Rc`), so a view can keep a `Vec<ChatMessageData>` and pass a
+/// clone to the group on each render.
+#[derive(Clone)]
+pub struct ChatMessageData {
+  author: SharedString,
+  avatar: Option<Avatar>,
+  timestamp: Option<SharedString>,
+  sent_at: Option<i64>,
+  labels: Vec<SharedString>,
+  reactions: Vec<SharedString>,
+  parsed: Rc<ParsedMarkdown>,
+}
+
+impl ChatMessageData {
+  /// Creates message data with an author name and a markdown body source.
+  ///
+  /// An initials [`Avatar`] is derived from the author name when none is set
+  /// with [`ChatMessageData::avatar`].
+  pub fn new(author: impl Into<SharedString>, markdown: impl Into<SharedString>) -> Self {
+    let author: SharedString = author.into();
+    let source: SharedString = markdown.into();
+    Self {
+      author,
+      avatar: None,
+      timestamp: None,
+      sent_at: None,
+      labels: Vec::new(),
+      reactions: Vec::new(),
+      parsed: Rc::new(ParsedMarkdown::parse(&source)),
+    }
+  }
+
+  /// Sets the message avatar. By default the group builds an initials avatar
+  /// from the author name.
+  pub fn avatar(mut self, avatar: Avatar) -> Self {
+    self.avatar = Some(avatar);
+    self
+  }
+
+  /// Sets the display timestamp (for example `"12:04"` or `"Today at 12:04"`).
+  ///
+  /// It is shown in the header of the group's first message and revealed under
+  /// the avatar whenever a row is hovered.
+  pub fn timestamp(mut self, timestamp: impl Into<SharedString>) -> Self {
+    self.timestamp = Some(timestamp.into());
+    self
+  }
+
+  /// Sets the send time as unix seconds, used by [`ChatMessageGroup`] to
+  /// decide whether a message shares the previous message's header.
+  ///
+  /// The display text stays whatever [`ChatMessageData::timestamp`] was given.
+  /// Without a send time, consecutive messages from the same author always
+  /// share a header.
+  pub fn sent_at(mut self, seconds: i64) -> Self {
+    self.sent_at = Some(seconds);
+    self
+  }
+
+  /// Appends a header [`Label`] to the message (for example a role).
+  ///
+  /// The label is rendered as a plain [`Label`] next to the author name.
+  pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+    self.labels.push(label.into());
+    self
+  }
+
+  /// Appends an emoji reaction to the tail of the message.
+  ///
+  /// The text (for example `"👍 3"`) is rendered as a rounded pill [`Tag`]
+  /// below the body.
+  pub fn reaction(mut self, reaction: impl Into<SharedString>) -> Self {
+    self.reactions.push(reaction.into());
+    self
+  }
+
+  /// Appends several emoji reactions to the tail of the message.
+  pub fn reactions(mut self, reactions: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+    self.reactions.extend(reactions.into_iter().map(Into::into));
+    self
+  }
+}
+
+/// Key of the previous row used for header grouping: the author name and the
+/// optional send time.
+type HeaderKey = (SharedString, Option<i64>);
+
+/// Whether `next` shares `previous`'s header: same author, and either no
+/// send-time comparison is possible or the gap is within `window` seconds.
+fn shares_header(previous: &HeaderKey, next: &ChatMessageData, window: i64) -> bool {
+  if window <= 0 || previous.0 != next.author {
+    return false;
+  }
+
+  match (previous.1, next.sent_at) {
+    (Some(previous), Some(next)) => (next - previous).abs() <= window,
+    _ => true,
+  }
+}
+
+#[derive(IntoElement)]
+/// A chat log: renders [`ChatMessageData`] rows and groups consecutive messages
+/// from the same author sent close together under one header.
+///
+/// Only the first message of a group shows the avatar, author, labels and
+/// timestamp; the following rows render as continuations (body and reactions
+/// only, indented to the content column). Every row reveals its timestamp in
+/// the left gutter under the avatar when hovered.
+///
+/// The `id` passed to [`ChatMessageGroup::new`] namespaces the per-row element
+/// ids and hover groups, so two groups in one window need distinct ids.
+pub struct ChatMessageGroup {
+  id: SharedString,
+  style: StyleRefinement,
+  size: Size,
+  messages: Vec<ChatMessageData>,
+  group_window: i64,
+}
+
+impl ChatMessageGroup {
+  /// Creates an empty chat log with the given id namespace.
+  pub fn new(id: impl Into<SharedString>) -> Self {
+    Self {
+      id: id.into(),
+      style: StyleRefinement::default(),
+      size: Size::Medium,
+      messages: Vec::new(),
+      group_window: DEFAULT_GROUP_WINDOW,
+    }
+  }
+
+  /// Appends a message to the log.
+  pub fn message(mut self, message: ChatMessageData) -> Self {
+    self.messages.push(message);
+    self
+  }
+
+  /// Appends several messages to the log.
+  pub fn messages(mut self, messages: impl IntoIterator<Item = ChatMessageData>) -> Self {
+    self.messages.extend(messages);
+    self
+  }
+
+  /// Sets the time window, in seconds, within which consecutive messages from
+  /// the same author share one header.
+  ///
+  /// Defaults to 7 minutes (420s). `0` disables grouping, so every message
+  /// renders its own header.
+  pub fn group_window(mut self, seconds: i64) -> Self {
+    self.group_window = seconds;
+    self
+  }
+}
+
+impl Default for ChatMessageGroup {
+  fn default() -> Self {
+    Self::new("chat-message-group")
+  }
+}
+
+impl_sizable!(ChatMessageGroup);
+impl_styled!(ChatMessageGroup);
+
+impl RenderOnce for ChatMessageGroup {
+  fn render(self, _: &mut Window, _cx: &mut App) -> impl IntoElement {
+    let ChatMessageGroup {
+      id,
+      style,
+      size,
+      messages,
+      group_window,
+    } = self;
+
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(messages.len());
+    let mut previous: Option<HeaderKey> = None;
+
+    for (index, message) in messages.into_iter().enumerate() {
+      let head = match &previous {
+        Some(previous) => !shares_header(previous, &message, group_window),
+        None => true,
+      };
+      let key: HeaderKey = (message.author.clone(), message.sent_at);
+      let row_id = SharedString::from(format!("{id}-{index}"));
+      let body = Markdown::from_shared(message.parsed.clone()).id_prefix(row_id.clone());
+
+      let mut row = ChatMessage::new()
+        .id(row_id)
+        .markdown(body)
+        .continuation(!head);
+
+      if let Some(timestamp) = message.timestamp {
+        row = row.timestamp(timestamp);
+      }
+      for reaction in message.reactions {
+        row = row.reaction(Tag::new().rounded_full().child(reaction));
+      }
+      if head {
+        let avatar = message
+          .avatar
+          .unwrap_or_else(|| Avatar::new().name(message.author.clone()));
+        row = row.avatar(avatar).author(message.author);
+        for label in message.labels {
+          row = row.label(Label::new(label));
+        }
+      }
+
+      previous = Some(key);
+      rows.push(row.into_any_element());
+    }
+
+    v_flex()
+      .w_full()
+      .refine_style(&style)
+      .text_size(size.text_size())
+      .children(rows)
+      .into_any_element()
   }
 }
