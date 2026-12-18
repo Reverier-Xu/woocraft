@@ -4,6 +4,8 @@ mod breadcrumb;
 mod button;
 mod calendar;
 mod chart;
+#[cfg(feature = "markdown")]
+mod chat_message;
 mod checkbox;
 mod checkbox_group;
 mod color_picker;
@@ -58,6 +60,8 @@ pub use breadcrumb::*;
 pub use button::*;
 pub use calendar::*;
 pub use chart::*;
+#[cfg(feature = "markdown")]
+pub use chat_message::*;
 pub use checkbox::*;
 pub use checkbox_group::*;
 pub use color_picker::*;

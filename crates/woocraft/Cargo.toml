@@ -173,6 +173,10 @@ name              = "chart_pie"
 required-features = ["resources"]
 
 [[example]]
+name              = "chat_message"
+required-features = ["resources", "markdown"]
+
+[[example]]
 name              = "code_editor"
 required-features = ["resources"]
 
