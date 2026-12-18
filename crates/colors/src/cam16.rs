@@ -229,6 +229,27 @@ fn signum(value: f64) -> f64 {
   }
 }
 
+/// Locates the minimum of the luminance curve on `[a, b]` by ternary search.
+///
+/// Used when a walk down the CAM16 inverse branch passes the branch minimum:
+/// the returned lightness keeps the out-of-range fallback colour continuous
+/// across neighbouring samples instead of snapping to the sampling grid.
+fn refine_minimum(eval: &impl Fn(f64) -> Option<[f64; 3]>, mut a: f64, mut b: f64) -> f64 {
+  const RATIO: f64 = 0.618_033_988_749_894_9;
+  for _ in 0..16 {
+    let first = a + (b - a) * (1.0 - RATIO);
+    let second = a + (b - a) * RATIO;
+    let first_y = eval(first).map_or(f64::INFINITY, |xyz| xyz[1]);
+    let second_y = eval(second).map_or(f64::INFINITY, |xyz| xyz[1]);
+    if first_y < second_y {
+      b = second;
+    } else {
+      a = first;
+    }
+  }
+  (a + b) * 0.5
+}
+
 /// A color in CAM16.
 ///
 /// HCT uses [`Cam16::hue`] and [`Cam16::chroma`]; [`Cam16::j`] and the UCS
@@ -327,16 +348,31 @@ impl Cam16 {
 
   /// The XYZ colour for CAM16 coordinates, without building a [`Cam16`] first.
   ///
-  /// [`Cam16::from_jch`] computes the UCS coordinates and its own `Y`, then
-  /// [`Cam16::to_xyz`] inverts the model again; a caller that only wants the
-  /// colour pays for both. This is the same inverse without the round trip,
-  /// which matters when a plane sweeps tens of thousands of coordinates.
+  /// [`Cam16::to_xyz`] inverts the model again for an existing coordinate; a
+  /// caller that only wants the colour pays for building the UCS coordinates
+  /// as well. This is the same inverse without that round trip, which matters
+  /// when a plane sweeps tens of thousands of coordinates.
+  ///
+  /// Returns `None` where the inverse has no colour: at `j == 0` with chroma,
+  /// where the chromatic-adaptation term crosses zero (its denominator changes
+  /// sign at fixed chroma and hue), or where a cone response reaches `400`,
+  /// beyond which the inverse adaptation is unbounded. The inverse is not
+  /// one-to-one: for a hue whose adaptation term can go negative, a fixed
+  /// chroma traces a curve that diverges on one side of that pole and can fold
+  /// back through the same luminance on the other.
   ///
   /// `j` is CAM16 lightness; use [`Cam16::xyz_from_hct`] for tone.
   pub(crate) fn xyz_from_jch(
     j: f64, chroma: f64, hue: f64, conditions: &ViewingConditions,
-  ) -> [f64; 3] {
-    let alpha = if chroma == 0.0 || j == 0.0 {
+  ) -> Option<[f64; 3]> {
+    if !(j.is_finite() && chroma.is_finite() && hue.is_finite()) || chroma < 0.0 {
+      return None;
+    }
+    if j == 0.0 {
+      return (chroma == 0.0).then_some([0.0; 3]);
+    }
+
+    let alpha = if chroma == 0.0 {
       0.0
     } else {
       chroma / (j / 100.0).sqrt()
@@ -351,13 +387,25 @@ impl Cam16 {
 
     let h_sin = hue_radians.sin();
     let h_cos = hue_radians.cos();
-    let gamma = 23.0 * (p2 + 0.305) * t / (23.0 * p1 + 11.0 * t * h_cos + 108.0 * t * h_sin);
+    // The chromatic-adaptation response crosses zero for hues where the `t`
+    // coefficient is negative; past that pole the inverse is not a colour.
+    let denominator = 23.0 * p1 + 11.0 * t * h_cos + 108.0 * t * h_sin;
+    if denominator <= 0.0 {
+      return None;
+    }
+    let gamma = 23.0 * (p2 + 0.305) * t / denominator;
     let a = gamma * h_cos;
     let b = gamma * h_sin;
 
     let r_a = (460.0 * p2 + 451.0 * a + 288.0 * b) / 1403.0;
     let g_a = (460.0 * p2 - 891.0 * a - 261.0 * b) / 1403.0;
     let b_a = (460.0 * p2 - 220.0 * a - 6300.0 * b) / 1403.0;
+
+    // The inverse adaptation divides by `400 - |a|`, so a cone response at or
+    // past that magnitude has no finite inverse.
+    if r_a.abs() >= 400.0 || g_a.abs() >= 400.0 || b_a.abs() >= 400.0 {
+      return None;
+    }
 
     let inverse_adapt = |component: f64| {
       let base = (27.13 * component.abs() / (400.0 - component.abs())).max(0.0);
@@ -368,12 +416,23 @@ impl Cam16 {
     let g_f = inverse_adapt(g_a) / rgb_d[1];
     let b_f = inverse_adapt(b_a) / rgb_d[2];
 
-    [
+    let xyz = [
       r_f * CAM16RGB_TO_XYZ[0][0] + g_f * CAM16RGB_TO_XYZ[0][1] + b_f * CAM16RGB_TO_XYZ[0][2],
       r_f * CAM16RGB_TO_XYZ[1][0] + g_f * CAM16RGB_TO_XYZ[1][1] + b_f * CAM16RGB_TO_XYZ[1][2],
       r_f * CAM16RGB_TO_XYZ[2][0] + g_f * CAM16RGB_TO_XYZ[2][1] + b_f * CAM16RGB_TO_XYZ[2][2],
-    ]
+    ];
+    xyz.iter().all(|value| value.is_finite()).then_some(xyz)
   }
+
+  /// The top of the CAM16 lightness search, in `J`.
+  ///
+  /// White sits just above `J = 100`, and a saturated coordinate at tone 100
+  /// needs somewhat more lightness to keep the same luminance, so the search
+  /// starts above the neutral maximum rather than at it.
+  const HCT_J_TOP: f64 = 128.0;
+
+  /// The bottom of the CAM16 lightness search, in `J`.
+  const HCT_J_FLOOR: f64 = 1e-12;
 
   /// The XYZ colour for HCT coordinates.
   ///
@@ -383,30 +442,173 @@ impl Cam16 {
   /// directly is what keeps a sampled coordinate and the colour it denotes
   /// inside the same gamut — passing a tone where a `J` was expected makes a
   /// legal colour look like it lies outside sRGB.
+  ///
+  /// The lightness-to-luminance map is not one-to-one at a fixed chroma and
+  /// hue: at hues whose adaptation term can go negative the inverse has a pole,
+  /// and the curve can fold back through the same luminance. The branch that
+  /// carries the displayable colours is the increasing one, rising from the
+  /// branch minimum through the gamut to white. This walks down from the top of
+  /// that branch to the first crossing of the requested luminance, so a request
+  /// outside the branch's range lands on the nearest point of the branch
+  /// instead of on a pole spike.
+  ///
+  /// The returned XYZ is the requested colour and may lie outside sRGB (and
+  /// beyond Display-P3); [`in_srgb`], [`in_p3`] and [`linear_srgb`] read it.
+  /// A coordinate with no physical colour — most of the hue/chroma plane at
+  /// tone 0, where no colour can have luminance below the branch minimum —
+  /// still returns an XYZ, but one whose linear channels fall outside
+  /// `0..=1`, so callers treat it as out of gamut rather than as a colourable
+  /// answer.
   pub fn xyz_from_hct(
     tone: f64, chroma: f64, hue: f64, conditions: &ViewingConditions,
   ) -> [f64; 3] {
-    // `Y` is what tone pins down; `J` is what the model inverts. Bisect on `J`
-    // until the produced colour's luminance matches the requested tone, which
-    // keeps this consistent with the forward conversion used to read a colour
-    // back into HCT.
+    let tone = if tone.is_finite() {
+      tone.clamp(0.0, 100.0)
+    } else {
+      0.0
+    };
     let target_y = crate::tone::y_from_tone(tone);
-    let mut low = 0.0;
-    let mut high = 100.0;
-    let mut best = [0.0; 3];
+    let eval = |j: f64| Self::xyz_from_jch(j, chroma, hue, conditions);
 
-    for _ in 0..24 {
-      let mid = (low + high) / 2.0;
-      let xyz = Self::xyz_from_jch(mid, chroma, hue, conditions);
-      best = xyz;
-      if xyz[1] < target_y {
-        low = mid;
-      } else {
-        high = mid;
+    // Find the top of the valid lightness range first: an extreme chroma can
+    // push a cone response past its bound even at the top of the search.
+    let mut top_j = Self::HCT_J_TOP;
+    let top = if let Some(xyz) = eval(top_j) {
+      xyz
+    } else {
+      let mut invalid = top_j;
+      let mut valid = top_j * 0.5;
+      loop {
+        if valid < Self::HCT_J_FLOOR {
+          return [0.0; 3];
+        }
+        if eval(valid).is_some() {
+          break;
+        }
+        invalid = valid;
+        valid *= 0.5;
+      }
+      // Bisect the boundary between the valid range and the invalid lightness
+      // above it, so the upper end of the branch is kept rather than lost to
+      // the halving step.
+      let mut edge = eval(valid).unwrap_or([0.0; 3]);
+      for _ in 0..40 {
+        let mid = (valid + invalid) * 0.5;
+        match eval(mid) {
+          Some(xyz) => {
+            valid = mid;
+            edge = xyz;
+          }
+          None => invalid = mid,
+        }
+      }
+      top_j = valid;
+      edge
+    };
+
+    // The branch never gets brighter than its top: hand back that point (an
+    // out-of-gamut colour) rather than inventing an in-gamut one.
+    if top[1] < target_y {
+      return top;
+    }
+
+    let mut best = (top[1], top_j);
+    let mut high_j = top_j;
+    let mut high_y = top[1];
+    let mut low_j = top_j * 0.5;
+    let mut bracket = None;
+
+    while low_j >= Self::HCT_J_FLOOR {
+      match eval(low_j) {
+        Some(xyz) if xyz[1] <= target_y => {
+          bracket = Some((low_j, high_j));
+          break;
+        }
+        Some(xyz) if xyz[1] > high_y => {
+          // The walk down turned back up, so it passed the branch minimum.
+          // If the minimum itself clears the request no colour on this branch
+          // reaches it; otherwise the crossing sits between the minimum and
+          // `high_j` and bisection finds it.
+          let min_j = refine_minimum(&eval, low_j, high_j);
+          match eval(min_j) {
+            Some(min) if min[1] <= target_y => {
+              bracket = Some((min_j, high_j));
+              break;
+            }
+            Some(min) => {
+              if min[1] < best.0 {
+                best = (min[1], min_j);
+              }
+              return eval(best.1).unwrap_or(top);
+            }
+            None => return eval(best.1).unwrap_or(top),
+          }
+        }
+        Some(xyz) => {
+          if xyz[1] < best.0 {
+            best = (xyz[1], low_j);
+          }
+          high_j = low_j;
+          high_y = xyz[1];
+          low_j *= 0.5;
+        }
+        None => {
+          // The valid range ends inside `(low_j, high_j)`: locate it so a
+          // crossing squeezed against the boundary is not skipped.
+          let mut invalid = low_j;
+          let mut valid = high_j;
+          for _ in 0..40 {
+            let mid = (invalid + valid) * 0.5;
+            if eval(mid).is_some() {
+              valid = mid;
+            } else {
+              invalid = mid;
+            }
+          }
+          let boundary = valid;
+          match eval(boundary + (high_j - boundary) * 1e-6) {
+            Some(xyz) if xyz[1] <= target_y => {
+              bracket = Some((boundary, high_j));
+              break;
+            }
+            Some(_) => {
+              let min_j = refine_minimum(&eval, boundary, high_j);
+              match eval(min_j) {
+                Some(min) if min[1] <= target_y => {
+                  bracket = Some((min_j, high_j));
+                  break;
+                }
+                Some(min) => {
+                  if min[1] < best.0 {
+                    best = (min[1], min_j);
+                  }
+                  return eval(best.1).unwrap_or(top);
+                }
+                None => return eval(best.1).unwrap_or(top),
+              }
+            }
+            None => return eval(best.1).unwrap_or(top),
+          }
+        }
       }
     }
 
-    best
+    let Some((mut low_j, mut high_j)) = bracket else {
+      return eval(best.1).unwrap_or(top);
+    };
+
+    // `low_j` is on the increasing branch at or below the request and `high_j`
+    // at or above it, so bisection cannot land on the pole again.
+    for _ in 0..22 {
+      let mid = (low_j + high_j) * 0.5;
+      match eval(mid) {
+        Some(xyz) if xyz[1] < target_y => low_j = mid,
+        Some(_) => high_j = mid,
+        None => break,
+      }
+    }
+
+    eval((low_j + high_j) * 0.5).unwrap_or(top)
   }
 
   /// Hue angle in degrees, `0.0..360.0`.
@@ -833,6 +1035,157 @@ mod srgb_gamut_tests {
       let cam = Cam16::from_srgb(Srgb::from_hex(hex).unwrap(), &conditions);
       let xyz = cam.to_xyz(&conditions);
       assert!(in_srgb(xyz) && in_p3(xyz), "{hex} should be inside both");
+    }
+  }
+}
+
+#[cfg(test)]
+mod hct_inverse_tests {
+  use super::*;
+  use crate::{Hct, Srgb, Tone};
+
+  /// `xyz_from_hct` has to reproduce the colour a rendered sRGB sample came
+  /// from: forward HCT, then back through the tone-based inverse. The inverse
+  /// is not one-to-one, so landing on the wrong branch shows up here as a
+  /// large XYZ error even though both branches satisfy the same hue, chroma
+  /// and luminance.
+  #[test]
+  fn every_srgb_colour_survives_the_hct_inverse() {
+    let conditions = ViewingConditions::default();
+    let steps = 6;
+    for r in 0..=steps {
+      for g in 0..=steps {
+        for b in 0..=steps {
+          let color = Srgb::new(
+            f64::from(r) / f64::from(steps),
+            f64::from(g) / f64::from(steps),
+            f64::from(b) / f64::from(steps),
+          );
+          let cam = Cam16::from_srgb(color, &conditions);
+          let expected = cam.to_xyz(&conditions);
+          let got = Cam16::xyz_from_hct(cam.tone(), cam.chroma(), cam.hue(), &conditions);
+          let scale = expected[1].max(1.0);
+          for channel in 0..3 {
+            assert!(
+              (got[channel] - expected[channel]).abs() <= 1e-4 * scale,
+              "{}: channel {channel} {} != {}",
+              color.to_hex(),
+              got[channel],
+              expected[channel]
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /// A coordinate the inverse reports as inside sRGB must actually be the
+  /// colour the request asked for. A pole spike from the old bisection showed
+  /// up here as an opaque saturated red/green/blue whose forward HCT was
+  /// nowhere near the requested hue, chroma and tone.
+  #[test]
+  fn an_in_gamut_inverse_is_the_requested_colour() {
+    let conditions = ViewingConditions::default();
+    for tone in [1.0, 5.0, 20.0, 50.0, 90.0, 99.0] {
+      for hue in (0..360).step_by(30) {
+        for chroma in [5.0, 30.0, 60.0, 100.0, 130.0] {
+          let xyz = Cam16::xyz_from_hct(tone, chroma, f64::from(hue), &conditions);
+          assert!(
+            xyz.iter().all(|value| value.is_finite()),
+            "tone {tone} hue {hue} chroma {chroma}: non-finite XYZ {xyz:?}"
+          );
+          if !in_srgb(xyz) {
+            continue;
+          }
+          // Samples only inside by the `in_srgb` slack sit on the boundary;
+          // clamping their negative channel would move a dark colour's hue.
+          let linear = linear_srgb(xyz);
+          if linear.iter().any(|value| *value < 0.0 || *value > 1.0) {
+            continue;
+          }
+          let produced = Cam16::from_srgb(Srgb::from_linear(linear), &conditions);
+          let hue_delta = {
+            let raw = (produced.hue() - f64::from(hue)).abs() % 360.0;
+            raw.min(360.0 - raw)
+          };
+          assert!(
+            hue_delta < 2.0,
+            "tone {tone} hue {hue} chroma {chroma}: in gamut but hue is {}",
+            produced.hue()
+          );
+          assert!(
+            (produced.chroma() - chroma).abs() < 2.0,
+            "tone {tone} hue {hue} chroma {chroma}: in gamut but chroma is {}",
+            produced.chroma()
+          );
+          assert!(
+            (produced.tone() - tone).abs() < 1.0,
+            "tone {tone} hue {hue} chroma {chroma}: in gamut but tone is {}",
+            produced.tone()
+          );
+        }
+      }
+    }
+  }
+
+  /// At tone 0 every colour is black and at tone 100 every colour is white, so
+  /// anything the inverse calls displayable at those tones has to be black or
+  /// white — not a saturated colour leaked from the pole side of the branch.
+  #[test]
+  fn tone_extremes_are_only_black_and_white() {
+    let conditions = ViewingConditions::default();
+    for hue in (0..360).step_by(15) {
+      for chroma in [0.0, 3.0, 10.0, 40.0, 80.0, 130.0] {
+        let black = Cam16::xyz_from_hct(0.0, chroma, f64::from(hue), &conditions);
+        if in_srgb(black) {
+          let linear = linear_srgb(black);
+          assert!(
+            linear.iter().all(|value| *value <= 5e-3),
+            "tone 0 hue {hue} chroma {chroma}: displayable but linear {linear:?}"
+          );
+        }
+        let white = Cam16::xyz_from_hct(100.0, chroma, f64::from(hue), &conditions);
+        if in_srgb(white) {
+          let linear = linear_srgb(white);
+          assert!(
+            linear.iter().all(|value| *value >= 0.99),
+            "tone 100 hue {hue} chroma {chroma}: displayable but linear {linear:?}"
+          );
+        }
+      }
+    }
+  }
+
+  /// The sRGB boundary the plane derives from `xyz_from_hct` and the gamut
+  /// ceiling the solver reports have to agree: at a fixed hue and tone, the
+  /// largest chroma whose XYZ stays inside `[0, 1]` in every linear channel is
+  /// `Hct::max_chroma`.
+  #[test]
+  fn the_plane_boundary_matches_the_solver_ceiling() {
+    let conditions = ViewingConditions::default();
+    for tone in [5.0, 20.0, 50.0, 90.0] {
+      for hue in [0.0, 120.0, 180.0, 240.0, 300.0] {
+        let ceiling = Hct::max_chroma(hue, Tone::new(tone));
+        let mut low = 0.0;
+        let mut high = 130.0;
+        for _ in 0..24 {
+          let mid = (low + high) * 0.5;
+          let linear = linear_srgb(Cam16::xyz_from_hct(tone, mid, hue, &conditions));
+          let inside = linear
+            .iter()
+            .all(|value| (-1e-4..=1.0 + 1e-4).contains(value));
+          if inside {
+            low = mid;
+          } else {
+            high = mid;
+          }
+        }
+        let plane_edge = (low + high) * 0.5;
+        assert!(
+          (plane_edge - ceiling).abs() < 1.0,
+          "tone {tone} hue {hue}: plane edge {plane_edge} vs solver ceiling {ceiling}"
+        );
+      }
     }
   }
 }
