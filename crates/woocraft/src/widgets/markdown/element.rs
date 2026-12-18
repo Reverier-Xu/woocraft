@@ -58,9 +58,10 @@ use std::{
 
 use gpui::{
   AnyElement, App, ClipboardItem, DispatchPhase, Div, ElementId, HighlightStyle,
-  InteractiveElement as _, InteractiveText, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-  ParentElement, Pixels, Rems, RenderOnce, SharedString, StyleRefinement, Styled, StyledText,
-  Window, div, prelude::FluentBuilder as _, px, relative, rems,
+  InteractiveElement as _, InteractiveText, IntoElement, MouseButton, MouseDownEvent,
+  MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, RenderOnce, SharedString,
+  StyleRefinement, Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, relative,
+  rems,
 };
 use ropey::Rope;
 
@@ -202,6 +203,7 @@ pub(super) fn render_inlines(
     )
     .absolute()
     .size_full()
+    .into_any_element()
   });
 
   let content: AnyElement = if built.links.is_empty() {
@@ -261,8 +263,8 @@ pub(super) fn render_inlines(
     ElementId::NamedInteger(ctx.id_prefix.clone(), selection_id as u64),
     ctx,
     window,
+    background,
   )
-  .children(background)
 }
 
 /// Wraps a `StyledText` in a selectable, pointer-aware container.
@@ -492,6 +494,7 @@ pub(super) fn render_code_block(
                 ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64 + 2),
                 ctx,
                 window,
+                None,
               ),
             ),
         ),
@@ -971,8 +974,8 @@ pub(super) fn highlighted_runs(
 ///
 /// Each rendered text run registers itself and its byte range, so a pointer
 /// position can be mapped back to a document offset. Offsets are relative to
-/// the concatenation of all runs in render order, which is what
-/// [`Markdown::selected_text`] slices.
+/// the concatenation of all runs in render order, which is what the copy
+/// action, the context menu and `on_selection_change` slice.
 #[derive(Default, Clone, IntoElement)]
 pub struct Markdown {
   style: StyleRefinement,
@@ -984,8 +987,6 @@ pub struct Markdown {
   selectable: bool,
   on_selection_change: Option<Rc<dyn Fn(Option<String>)>>,
   context_menu_builder: Option<MarkdownContextMenuBuilder>,
-  /// Populated on the first render; shared with the element's pointer handlers.
-  selection: Option<MarkdownSelection>,
 }
 
 impl Markdown {
@@ -1019,7 +1020,6 @@ impl Markdown {
       selectable: true,
       on_selection_change: None,
       context_menu_builder: None,
-      selection: None,
     }
   }
 
@@ -1123,11 +1123,6 @@ impl Markdown {
     self
   }
 
-  /// Returns the currently selected text, if any.
-  pub fn selected_text(&self) -> Option<String> {
-    self.selection.as_ref()?.selected_text()
-  }
-
   /// Returns the parsed document backing this element.
   pub fn parsed(&self) -> &ParsedMarkdown {
     &self.parsed
@@ -1197,10 +1192,12 @@ impl RenderOnce for Markdown {
       .read(cx)
       .clone();
 
-    // One window-level drag listener for the whole document: every run
+    // One window-level gesture listener for the whole document: every run
     // registers its layout with the selection, and this resolves the pointer
-    // against all of them. Per-run listeners would each clamp the offset to
-    // their own bounds and fight over the shared anchor.
+    // against all of them. The gesture belongs to the document only between a
+    // left press that landed on a text run and its release: anything else
+    // (dragging the title bar, a slider, another widget) must not extend a
+    // selection left over from an earlier gesture.
     let drag_selection = selection.clone();
     let drag_root = gpui::canvas(
       |_, _, _| (),
@@ -1208,44 +1205,45 @@ impl RenderOnce for Markdown {
         let Some(selection) = drag_selection.clone() else {
           return;
         };
+
+        // Capture runs before any element handler, so a press that lands on a
+        // text run clears the old anchor here and then sets a fresh one in its
+        // own bubble mouse-down handler; a press anywhere else leaves it
+        // cleared.
+        let press = selection.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+          if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+            press.cancel_drag();
+          }
+        });
+
         let drag = selection.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
           if phase != DispatchPhase::Bubble || !event.dragging() {
             return;
           }
-          let Some(anchor) = drag.anchor() else {
+          if drag.drag_anchor().is_none() {
             return;
-          };
+          }
           if let Some(offset) = drag.offset_at(event.position) {
-            // Mark the gesture as a drag so mouse-up keeps the dragged range
-            // instead of resetting it.
-            drag.mark_dragging();
-            drag.set(anchor, offset);
+            drag.extend_drag(offset);
             cx.refresh_windows();
           }
         });
 
-        // Only a real drag finalizes on mouse up. A plain click, double click
-        // or triple click sets its range in `on_click`; overwriting it here
-        // would reset every click to "press point → release point".
+        // The release commits the dragged range and clears the anchor. A
+        // double or triple click clears the anchor in its own click handler,
+        // which runs before this listener, so the range it picked is kept.
         let release = selection;
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
           if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
             return;
           }
-          // Not a drag: a click, double click or triple click owns its range,
-          // so the finalizer must leave it alone.
-          if !release.is_dragging() {
+          if release.drag_anchor().is_none() {
             return;
           }
-          let Some(anchor) = release.anchor() else {
-            return;
-          };
-          if let Some(offset) = release.offset_at(event.position) {
-            release.set(anchor, offset);
-            cx.refresh_windows();
-          }
-          release.end_drag();
+          release.finish_drag(release.offset_at(event.position));
+          cx.refresh_windows();
         });
       },
     )

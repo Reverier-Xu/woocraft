@@ -2,9 +2,14 @@
 //!
 //! Every rendered text run registers itself here with its document offset and
 //! its shaped layout. That registry is the single source of truth for offsets:
-//! pointer positions are mapped back through the same layouts, and
-//! [`Markdown::selected_text`](super::Markdown::selected_text) slices the same
-//! concatenation.
+//! pointer positions are mapped back through the same layouts, and the copied
+//! text and `on_selection_change` callback slice the same concatenation.
+//!
+//! A pointer gesture belongs to the document only while a left press that
+//! started inside one of its runs is still down: the press records the anchor,
+//! the window-level drag listener extends it, and the release commits and
+//! clears it. Left drags that start anywhere else in the window (a title bar,
+//! a button, another widget) must never touch the selection.
 //!
 //! Highlighting is deliberately *not* painted here. The selection is handed to
 //! the text engine as a [`HighlightStyle`] background run, so wrapping,
@@ -15,8 +20,8 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
   AnyElement, ClickEvent, Div, ElementId, HighlightStyle, InteractiveElement as _, MouseButton,
-  MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
-  StatefulInteractiveElement as _, Styled as _, Window, div,
+  MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+  Styled as _, Window, div,
 };
 
 use super::element::{RenderContext, SelectionChangeHandler};
@@ -60,10 +65,10 @@ pub(super) fn next_run_start(ctx: &RenderContext<'_>) -> usize {
 
 pub(super) fn selectable_text(
   content: AnyElement, layout: gpui::TextLayout, text: &str, id: ElementId,
-  ctx: &RenderContext<'_>, _window: &mut Window,
+  ctx: &RenderContext<'_>, _window: &mut Window, behind: Option<AnyElement>,
 ) -> gpui::Stateful<Div> {
   let Some(selection) = ctx.selection.clone() else {
-    return div().id(id).w_full().child(content);
+    return div().id(id).w_full().children(behind).child(content);
   };
 
   let len = text.len();
@@ -85,26 +90,18 @@ pub(super) fn selectable_text(
     .w_full()
     .relative()
     .cursor_text()
+    // `behind` paints before the text: gpui paints children in order, so a
+    // backdrop appended after it would cover the glyphs.
+    .children(behind)
     .child(content)
     .on_mouse_down(MouseButton::Left, {
       let run = run.clone();
       move |event: &MouseDownEvent, _, _| {
         let offset = run.offset_for(event.position);
-        run.selection.set(offset, offset);
-      }
-    })
-    .on_mouse_move({
-      let run = run.clone();
-      move |event: &MouseMoveEvent, _, cx| {
-        if !event.dragging() {
-          return;
-        }
-        let Some(anchor) = run.selection.anchor() else {
-          return;
-        };
-        let offset = run.offset_for(event.position);
-        run.selection.set(anchor, offset);
-        cx.refresh_windows();
+        // A press on text starts the gesture: it collapses the old selection
+        // and records the anchor the drag extends from. A press anywhere else
+        // never reaches this handler, so no anchor is created for it.
+        run.selection.begin_drag(offset);
       }
     })
     .on_click({
@@ -129,18 +126,19 @@ pub(super) fn selectable_text(
         let offset = run.offset_for(position);
         let local = offset.saturating_sub(run.start).min(run.len);
 
-        // A click is not a drag: clear the flag so the mouse-up finalizer does
-        // not overwrite the range chosen here.
-        run.selection.end_drag();
-
         match event.click_count() {
           2 => {
             let (from, to) = word_range(&run.text, local);
+            // The click owns this gesture now: drop the drag anchor so the
+            // window-level mouse-up finalizer (which runs after this handler)
+            // leaves the word range alone.
+            run.selection.cancel_drag();
             run.selection.set(run.start + from, run.start + to);
             cx.refresh_windows();
           }
           3 => {
             let (from, to) = line_range(&run.text, local);
+            run.selection.cancel_drag();
             run.selection.set(run.start + from, run.start + to);
             cx.refresh_windows();
           }
@@ -227,19 +225,20 @@ pub(super) fn line_range(text: &str, offset: usize) -> (usize, usize) {
 /// direction.
 #[derive(Default, Clone)]
 pub(crate) struct MarkdownSelection {
-  /// Document offset where the drag started, and the one currently under the
-  /// pointer. Wrapped in `Rc<RefCell<_>>` because pointer handlers are `Fn`
-  /// closures.
-  pub(super) range_state: Rc<RefCell<(Option<usize>, Option<usize>)>>,
+  /// The committed selection as a normalised `(start, end)` pair; an empty
+  /// pair (`start == end`) means no selection.
+  pub(super) range_state: Rc<RefCell<(usize, usize)>>,
+  /// Anchor of the pointer gesture in progress. `Some` only between a left
+  /// press that started inside a text run and its release; every other press
+  /// in the window leaves it `None`, so a drag elsewhere cannot extend a stale
+  /// selection.
+  pub(super) drag_anchor: Rc<std::cell::Cell<Option<usize>>>,
   /// Registered runs, in render order: document offset, layout and length.
   /// The root uses these to map a pointer anywhere in the document to an
   /// offset, instead of every run guessing from its own bounds.
   pub(super) runs: Rc<RefCell<Vec<RegisteredRun>>>,
   /// Invoked with the new selection text whenever the range changes.
   pub(super) on_change: Rc<RefCell<Option<SelectionChangeHandler>>>,
-  /// Whether the current press has turned into a drag. Multi-click selection
-  /// must not be overwritten by the mouse-up finalizer.
-  pub(super) dragging: Rc<std::cell::Cell<bool>>,
   /// URL of the link under the pointer, if any. Drives the "copy link" menu
   /// item, which is only meaningful while a link is hovered.
   pub(super) hovered_link: Rc<RefCell<Option<SharedString>>>,
@@ -293,8 +292,45 @@ impl MarkdownSelection {
   }
 
   pub(super) fn set(&self, anchor: usize, cursor: usize) {
-    *self.range_state.borrow_mut() = (Some(anchor), Some(cursor));
+    *self.range_state.borrow_mut() = (anchor.min(cursor), anchor.max(cursor));
     self.notify();
+  }
+
+  /// Starts a pointer gesture anchored at `offset` inside the document.
+  pub(super) fn begin_drag(&self, offset: usize) {
+    self.drag_anchor.set(Some(offset));
+    self.set(offset, offset);
+  }
+
+  /// The anchor of the gesture in progress, if the press that started it is
+  /// still down.
+  pub(super) fn drag_anchor(&self) -> Option<usize> {
+    self.drag_anchor.get()
+  }
+
+  /// Moves the cursor end of the gesture in progress to `offset`.
+  pub(super) fn extend_drag(&self, offset: usize) {
+    if let Some(anchor) = self.drag_anchor.get() {
+      self.set(anchor, offset);
+    }
+  }
+
+  /// Ends the gesture in progress, committing the range at `offset` when the
+  /// release maps to one. Clears the anchor either way so a later drag that
+  /// started outside the document cannot extend this one.
+  pub(super) fn finish_drag(&self, offset: Option<usize>) {
+    let Some(anchor) = self.drag_anchor.take() else {
+      return;
+    };
+    if let Some(offset) = offset {
+      self.set(anchor, offset);
+    }
+  }
+
+  /// Drops the gesture in progress without touching the committed range: a
+  /// multi-click selection owns the range that follows.
+  pub(super) fn cancel_drag(&self) {
+    self.drag_anchor.set(None);
   }
 
   /// Selects the whole document.
@@ -312,18 +348,6 @@ impl MarkdownSelection {
     if end > 0 {
       self.set(0, end);
     }
-  }
-
-  pub(super) fn is_dragging(&self) -> bool {
-    self.dragging.get()
-  }
-
-  pub(super) fn mark_dragging(&self) {
-    self.dragging.set(true);
-  }
-
-  pub(super) fn end_drag(&self) {
-    self.dragging.set(false);
   }
 
   /// Records the link under the pointer.
@@ -400,15 +424,9 @@ impl MarkdownSelection {
     callback(self.selected_text());
   }
 
-  /// Anchor offset, if a drag is in progress.
-  pub(super) fn anchor(&self) -> Option<usize> {
-    self.range_state.borrow().0
-  }
-
   pub(super) fn range(&self) -> Option<Range<usize>> {
-    let (anchor, cursor) = *self.range_state.borrow();
-    let (anchor, cursor) = (anchor?, cursor?);
-    (anchor != cursor).then(|| anchor.min(cursor)..anchor.max(cursor))
+    let (start, end) = *self.range_state.borrow();
+    (start < end).then_some(start..end)
   }
 
   pub(super) fn is_empty(&self) -> bool {

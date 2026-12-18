@@ -245,7 +245,7 @@ impl MarkdownPalette {
       input_border: theme.input,
       table_stripe: theme.table_stripe,
       table_head_foreground: theme.sunken_foreground,
-      selection: theme.state.selected,
+      selection: theme.selection,
       // Markers read as structure, so they sit the same fraction of the way
       // back toward the page as any other faded state.
       list_marker: toward_surface(theme.background, theme.primary, step::TOWARD),

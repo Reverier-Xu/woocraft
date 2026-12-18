@@ -188,6 +188,12 @@ pub struct ThemeColors {
   /// the thumb alone.
   pub scrollbar: Hsla,
   pub transparent: Hsla,
+  /// Text selection: the wash behind selected glyphs in the editor, the
+  /// terminal and rendered markdown. It is one token for every text surface so
+  /// the same drag reads the same wherever it happens.
+  ///
+  /// Not [`InteractionStates::selected`], which is the state layer a
+  /// selectable row or option paints as its own background.
   pub selection: Hsla,
   /// The text-insertion caret, in an input, the code editor and
   /// the terminal alike. It is [`Self::primary`], so it belongs to the focus
