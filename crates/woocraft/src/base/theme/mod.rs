@@ -220,7 +220,8 @@ fn default_tile_radius() -> Rems {
 impl<'de> Deserialize<'de> for Theme {
   fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
   where
-    D: Deserializer<'de>, {
+    D: Deserializer<'de>,
+  {
     let config = ThemeConfig::deserialize(deserializer)?;
     Ok(Self::from_config(config))
   }

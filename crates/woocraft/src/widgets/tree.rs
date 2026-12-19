@@ -698,7 +698,8 @@ impl Tree {
   pub fn render_item<R, E>(mut self, render_item: R) -> Self
   where
     R: Fn(usize, &TreeEntry, bool, &mut Window, &mut App) -> E + 'static,
-    E: IntoElement, {
+    E: IntoElement,
+  {
     self.render_item = Rc::new(move |ix, entry, selected, window, cx| {
       render_item(ix, entry, selected, window, cx).into_any_element()
     });
@@ -721,7 +722,8 @@ impl Tree {
   /// Set a context menu builder for right-clicks on blank area.
   pub fn blank_context_menu<F>(mut self, builder: F) -> Self
   where
-    F: Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static, {
+    F: Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+  {
     self.blank_context_menu_builder = Some(Rc::new(builder));
     self
   }

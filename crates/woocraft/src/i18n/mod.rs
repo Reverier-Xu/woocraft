@@ -510,7 +510,8 @@ pub fn init() {
 
 fn detect_locale_with<F>(mut lookup: F) -> String
 where
-  F: FnMut(&str) -> Option<String>, {
+  F: FnMut(&str) -> Option<String>,
+{
   for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
     if let Some(value) = lookup(name).filter(|value| !value.trim().is_empty()) {
       return normalize_locale(&value);
@@ -616,7 +617,8 @@ pub fn load_locale<I, K, V>(locale: impl AsRef<str>, translations: I)
 where
   I: IntoIterator<Item = (K, V)>,
   K: Into<String>,
-  V: Into<String>, {
+  V: Into<String>,
+{
   let locale = normalize_locale(locale.as_ref());
   let mut table = HashMap::new();
   for (key, value) in translations {
@@ -646,7 +648,8 @@ pub fn extend_locale<I, K, V>(locale: impl AsRef<str>, translations: I)
 where
   I: IntoIterator<Item = (K, V)>,
   K: Into<String>,
-  V: Into<String>, {
+  V: Into<String>,
+{
   let locale = normalize_locale(locale.as_ref());
   // Consume the caller's iterator before taking the store lock: a lazy
   // iterator may call back into i18n, and a panicking iterator must not

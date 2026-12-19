@@ -8,9 +8,7 @@
 use gpui::{Anchor, App, ElementId, IntoElement, ParentElement, SharedString, Styled, Window};
 
 use super::super::{ChatMessageActionContext, ChatMessageActionTrigger, ChatMessagePlugin};
-use crate::{
-  Button, EmojiPicker, FluentEmoji, Icon, IconName, Selectable, Sizable, h_flex,
-};
+use crate::{Button, EmojiPicker, FluentEmoji, Icon, IconName, Selectable, Sizable, h_flex};
 
 /// Key of the built-in emoji reactions plugin.
 pub const CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS: &str =

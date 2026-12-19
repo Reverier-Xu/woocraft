@@ -174,7 +174,8 @@ pub fn spring<T>(
   id: impl Into<TransitionId>, target: T, policy: Spring, window: &mut Window, cx: &mut App,
 ) -> T::Output
 where
-  T: SpringTarget, {
+  T: SpringTarget,
+{
   let id: ElementId = id.into().into();
   let now = cx.background_executor().now();
   let target_position = target.target();

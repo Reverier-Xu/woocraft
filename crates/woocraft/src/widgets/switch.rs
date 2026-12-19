@@ -140,7 +140,8 @@ impl Switch {
   /// The handler receives the state the switch is toggled into.
   pub fn on_click<F>(mut self, handler: F) -> Self
   where
-    F: Fn(&bool, &mut Window, &mut App) + 'static, {
+    F: Fn(&bool, &mut Window, &mut App) + 'static,
+  {
     self.on_click = Some(Rc::new(handler));
     self
   }

@@ -524,7 +524,6 @@ impl RenderOnce for DatePicker {
                 .top_0()
                 .bottom_0()
                 .right(rems(-self.size.component_px().0))
-
                 .flex()
                 .items_center()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
