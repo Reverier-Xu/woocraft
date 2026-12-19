@@ -13,8 +13,8 @@
 //!   variety
 //! - **Icon Support**: Use custom icons instead of initials or images
 //! - **Size Flexibility**: Supports Small, Medium, Large sizing
-//! - **Styled Border**: Respects corner radius settings for circular or rounded
-//!   display
+//! - **Styled Border**: Rounded square by default (`Size::component_radius()`),
+//!   overridable through the style `corner_radii`
 //!
 //! # Example
 //! ```no_run
@@ -58,8 +58,10 @@ fn extract_text_initials(text: &str) -> String {
 #[derive(IntoElement)]
 /// User profile picture component with image, initial, or icon display.
 ///
-/// Avatar renders a circular or rounded square showing user identity through an
-/// image, auto-generated initials, or a placeholder icon. The component
+/// Avatar renders a rounded square showing user identity through an image,
+/// auto-generated initials, or a placeholder icon. The corner radius follows
+/// the size tier's `component_radius()`, so it stays on the same geometry scale
+/// as the avatar's own `component_height()`. The component
 /// automatically derives initials from names and assigns consistent background
 /// colors. Useful in any UI showing user information.
 pub struct Avatar {
@@ -181,7 +183,7 @@ impl RenderOnce for Avatar {
       .items_center()
       .justify_center()
       .flex_shrink_0()
-      .rounded_full()
+      .rounded(self.size.component_radius())
       .overflow_hidden()
       .border_1()
       .border_color(cx.theme().border)
@@ -211,7 +213,7 @@ impl RenderOnce for Avatar {
         Some(src) => this.child(
           img(src)
             .size(self.size.component_height())
-            .rounded_full()
+            .rounded(self.size.component_radius())
             .refine_style(&inner_style),
         ),
       })
