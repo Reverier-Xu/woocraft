@@ -78,6 +78,9 @@ pub mod duration {
   pub const NOTIFICATION_EXIT: Duration = Duration::from_millis(160);
   /// Chat message header timestamp cross-fade when the message is hovered.
   pub const CHAT_MESSAGE_TIMESTAMP: Duration = Duration::from_millis(300);
+  /// Avatar group spread: the overlap opens to a gap and the alternating
+  /// stagger levels out on hover, and both close up again on leave.
+  pub const AVATAR_GROUP_SPREAD: Duration = Duration::from_millis(160);
 }
 
 /// The spacing scale, as named `rem` steps.

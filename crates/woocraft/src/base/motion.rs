@@ -31,6 +31,11 @@
 //!   reduced motion settles on a solid caret; the header timestamp cross-fades
 //!   between display and ISO forms (cross-fade plus eased width with
 //!   `overflow_hidden`) with [`transition`] on row hover.
+//! - **avatar group** — one [`transition`] sample drives the row's spread: the
+//!   overlap margin crosses from one container gap (overlapping) to one
+//!   container gap (apart), and the alternating vertical stagger levels out at
+//!   the same time. The hover flag is keyed element state fed by the row's own
+//!   `on_hover`, since the motion system samples in `render`.
 //! - **dialog**, **popover**, **tooltip**, **notification** cards — enter
 //!   animations via [`Presence`]; their overlay/card subtrees unmount when
 //!   closed, so keyed state drops and each open replays the entrance. Exit
