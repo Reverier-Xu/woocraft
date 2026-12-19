@@ -514,12 +514,17 @@ impl RenderOnce for DatePicker {
             )
           })
           .when(show_clean, |this| {
+            // The trigger is a `Button`, whose own `component_px` padding
+            // insets this content box. Push the overlay back out by that
+            // padding so the clear button sits flush with the border box, the
+            // same place `Input`'s suffix lands.
             this.child(
               div()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right_0()
+                .right(rems(-self.size.component_px().0))
+
                 .flex()
                 .items_center()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
