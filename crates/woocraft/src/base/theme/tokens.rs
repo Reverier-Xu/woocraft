@@ -76,6 +76,8 @@ pub mod duration {
   pub const NOTIFICATION_ENTER: Duration = Duration::from_millis(200);
   /// Notification item fade-out and collapse on close.
   pub const NOTIFICATION_EXIT: Duration = Duration::from_millis(160);
+  /// Chat message header timestamp cross-fade when the message is hovered.
+  pub const CHAT_MESSAGE_TIMESTAMP: Duration = Duration::from_millis(300);
 }
 
 /// The spacing scale, as named `rem` steps.

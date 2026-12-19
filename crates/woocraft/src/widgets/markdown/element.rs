@@ -60,18 +60,21 @@ use gpui::{
   AnyElement, App, ClipboardItem, DispatchPhase, Div, ElementId, HighlightStyle,
   InteractiveElement as _, InteractiveText, IntoElement, MouseButton, MouseDownEvent,
   MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, RenderOnce, SharedString,
-  StyleRefinement, Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, relative,
-  rems,
+  StyleRefinement, Styled, StyledText, TextLayout, Window, div, prelude::FluentBuilder as _, px,
+  relative, rems,
 };
 use ropey::Rope;
 
 use super::{
+  cursor::{MarkdownCursor, TextEndCursor},
   palette::{CodeBoxes, InlineRender, MarkdownPalette},
   parser::{
     MarkdownBlock, MarkdownCodeBlock, MarkdownHeadingLevel, MarkdownInline, MarkdownList,
     ParsedMarkdown,
   },
-  selection::{MarkdownSelection, next_run_start, selectable_text, with_selection_highlight},
+  selection::{
+    MarkdownSelection, TextLayers, next_run_start, selectable_text, with_selection_highlight,
+  },
   table::render_table,
 };
 use crate::{
@@ -126,6 +129,8 @@ pub(super) struct RenderContext<'a> {
   pub(super) id_prefix: SharedString,
   /// Shared text selection for this document, if selection is enabled.
   pub(super) selection: Option<MarkdownSelection>,
+  /// Optional trailing caret drawn at the end of the last text run.
+  pub(super) cursor: Option<MarkdownCursor>,
 }
 
 impl RenderContext<'_> {
@@ -140,8 +145,32 @@ impl RenderContext<'_> {
   }
 }
 
+/// Builds the overlay that paints the trailing cursor at the end of `layout`.
+fn trailing_cursor_overlay(
+  layout: &TextLayout, index: usize, ctx: &RenderContext<'_>,
+) -> Option<AnyElement> {
+  let cursor = ctx.cursor.as_ref()?;
+  Some(TextEndCursor::new(layout.clone(), index, cursor.color).into_any_element())
+}
+
+/// A standalone cursor block for a document (or trailing block) with no text
+/// run to attach the overlay to.
+fn standalone_cursor(ctx: &RenderContext<'_>, window: &Window) -> AnyElement {
+  let Some(cursor) = ctx.cursor.as_ref() else {
+    return div().into_any_element();
+  };
+  let height = crate::Size::Medium.caret_height(body_line_height(window));
+  div()
+    .flex_shrink_0()
+    .w(crate::CARET_THICKNESS)
+    .h(height)
+    .bg(cursor.color)
+    .into_any_element()
+}
+
 pub(super) fn render_inlines(
   inlines: &[MarkdownInline], ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
+  trailing: bool,
 ) -> gpui::Stateful<Div> {
   let built = InlineRender::build(inlines, ctx.palette);
 
@@ -256,14 +285,20 @@ pub(super) fn render_inlines(
   // blocks, so a drag can span a paragraph and a fence.
   let selection_id = *ids;
   *ids += 1;
+  let cursor = trailing
+    .then(|| trailing_cursor_overlay(&styled_layout, built_text.len(), ctx))
+    .flatten();
   selectable_text(
     content,
     styled_layout,
     &built_text,
     ElementId::NamedInteger(ctx.id_prefix.clone(), selection_id as u64),
     ctx,
+    TextLayers {
+      behind: background,
+      suffix: cursor,
+    },
     window,
-    background,
   )
 }
 
@@ -278,30 +313,71 @@ pub(super) fn render_inlines(
 /// Merges the current selection into `highlights`, rebased to `run_start`.
 fn render_blocks(
   blocks: &[MarkdownBlock], ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
-  cx: &mut App,
+  cx: &mut App, trailing: bool,
 ) -> Vec<AnyElement> {
   let last = blocks.len().saturating_sub(1);
+  let mut rendered = Vec::with_capacity(blocks.len() + 1);
 
-  blocks
-    .iter()
-    .enumerate()
-    .map(|(index, block)| {
-      if index == last {
-        let no_trailing_margin = RenderContext {
-          block_spacing: false,
-          ..ctx.clone()
-        };
-        render_block(block, &no_trailing_margin, ids, window, cx)
-      } else {
-        render_block(block, ctx, ids, window, cx)
+  for (index, block) in blocks.iter().enumerate() {
+    let is_last = index == last;
+    let block_ctx = if is_last {
+      RenderContext {
+        block_spacing: false,
+        ..ctx.clone()
       }
-    })
-    .collect()
+    } else {
+      ctx.clone()
+    };
+    let hosts_cursor = is_last && trailing && block_hosts_cursor(block);
+    rendered.push(render_block(
+      block,
+      &block_ctx,
+      hosts_cursor,
+      ids,
+      window,
+      cx,
+    ));
+    // A trailing block with no text run of its own (a rule, an image, raw
+    // HTML, an empty paragraph) cannot host the inline overlay; draw the
+    // cursor as its own small block right after it.
+    if is_last && trailing && ctx.cursor.is_some() && !block_hosts_cursor(block) {
+      rendered.push(standalone_cursor(ctx, window));
+    }
+  }
+  rendered
+}
+
+/// Whether `block` has an inline text run that can host the trailing cursor.
+fn block_hosts_cursor(block: &MarkdownBlock) -> bool {
+  match block {
+    MarkdownBlock::Paragraph(inlines) => {
+      !inlines.is_empty() && !matches!(inlines.as_slice(), [MarkdownInline::Image { .. }])
+    }
+    MarkdownBlock::Heading { inlines, .. } => !inlines.is_empty(),
+    MarkdownBlock::CodeBlock(code) => !code.code.is_empty(),
+    MarkdownBlock::BlockQuote { blocks, .. } => blocks.last().is_some_and(block_hosts_cursor),
+    MarkdownBlock::List(list) => list
+      .items
+      .last()
+      .and_then(|item| item.blocks.last())
+      .is_some_and(block_hosts_cursor),
+    MarkdownBlock::FootnoteDefinition { blocks, .. } => {
+      blocks.last().is_some_and(block_hosts_cursor)
+    }
+    MarkdownBlock::Table(table) => table
+      .rows
+      .last()
+      .unwrap_or(&table.header)
+      .cells
+      .last()
+      .is_some_and(|cell| !cell.is_empty()),
+    _ => false,
+  }
 }
 
 fn render_block(
-  block: &MarkdownBlock, ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
-  cx: &mut App,
+  block: &MarkdownBlock, ctx: &RenderContext<'_>, trailing: bool, ids: &mut usize,
+  window: &mut Window, cx: &mut App,
 ) -> AnyElement {
   match block {
     MarkdownBlock::Paragraph(inlines) => {
@@ -311,18 +387,20 @@ fn render_block(
         return render_image(url, alt, ctx, window, cx);
       }
 
-      render_inlines(inlines, ctx, ids, window)
+      render_inlines(inlines, ctx, ids, window, trailing)
         .mb(ctx.block_margin())
         .into_any_element()
     }
-    MarkdownBlock::Heading { level, inlines } => render_heading(*level, inlines, ctx, ids, window),
-    MarkdownBlock::CodeBlock(code) => render_code_block(code, ctx, ids, window),
+    MarkdownBlock::Heading { level, inlines } => {
+      render_heading(*level, inlines, ctx, ids, window, trailing)
+    }
+    MarkdownBlock::CodeBlock(code) => render_code_block(code, ctx, ids, window, trailing),
     MarkdownBlock::BlockQuote { kind, blocks } => {
       let accent = ctx.palette.quote_accent(*kind);
       // `render_blocks` drops the trailing margin of the last inner block, so
       // the symmetric padding below is the only bottom spacing and the text is
       // vertically centered. Inter-block spacing inside the quote is kept.
-      let inner = render_blocks(blocks, ctx, ids, window, cx);
+      let inner = render_blocks(blocks, ctx, ids, window, cx, trailing);
 
       v_flex()
         .w_full()
@@ -341,9 +419,9 @@ fn render_block(
       // lists would share a hover group and an element id.
       let list_id = *ids;
       *ids += 1;
-      render_list(list, list_id, ctx, ids, window, cx)
+      render_list(list, list_id, ctx, ids, window, cx, trailing)
     }
-    MarkdownBlock::Table(table) => render_table(table, ctx, ids, window, cx),
+    MarkdownBlock::Table(table) => render_table(table, ctx, ids, window, cx, trailing),
     MarkdownBlock::Rule => Divider::horizontal()
       .my(ctx.palette.spacing.md)
       .into_any_element(),
@@ -369,7 +447,7 @@ fn render_block(
         v_flex()
           .w_full()
           .pl(ctx.palette.spacing.sm)
-          .children(render_blocks(blocks, ctx, ids, window, cx)),
+          .children(render_blocks(blocks, ctx, ids, window, cx, trailing)),
       )
       .into_any_element(),
   }
@@ -377,9 +455,9 @@ fn render_block(
 
 pub(super) fn render_heading(
   level: MarkdownHeadingLevel, inlines: &[MarkdownInline], ctx: &RenderContext<'_>,
-  ids: &mut usize, window: &mut Window,
+  ids: &mut usize, window: &mut Window, trailing: bool,
 ) -> AnyElement {
-  let text = render_inlines(inlines, ctx, ids, window).line_height(relative(1.25));
+  let text = render_inlines(inlines, ctx, ids, window, trailing).line_height(relative(1.25));
 
   match level {
     MarkdownHeadingLevel::H1 => text.text_3xl().font_bold(),
@@ -396,6 +474,7 @@ pub(super) fn render_heading(
 
 pub(super) fn render_code_block(
   block: &MarkdownCodeBlock, ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
+  trailing: bool,
 ) -> AnyElement {
   // Each code block consumes two ids: the horizontally scrollable body and
   // the copy button, which are siblings.
@@ -489,12 +568,17 @@ pub(super) fn render_code_block(
               // Code is selectable through the same path as prose.
               selectable_text(
                 styled.into_any_element(),
-                code_layout,
+                code_layout.clone(),
                 &block.code,
                 ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64 + 2),
                 ctx,
+                TextLayers {
+                  behind: None,
+                  suffix: trailing
+                    .then(|| trailing_cursor_overlay(&code_layout, block.code.len(), ctx))
+                    .flatten(),
+                },
                 window,
-                None,
               ),
             ),
         ),
@@ -504,7 +588,7 @@ pub(super) fn render_code_block(
 
 pub(super) fn render_list(
   list: &MarkdownList, list_id: usize, ctx: &RenderContext<'_>, ids: &mut usize,
-  window: &mut Window, cx: &mut App,
+  window: &mut Window, cx: &mut App, trailing: bool,
 ) -> AnyElement {
   // One text line, resolved from the window's text style. Markers are centered
   // inside a box of this height so they line up with the text's optical center
@@ -528,12 +612,20 @@ pub(super) fn render_list(
   let gutter = rems(gutter);
   let mut items = Vec::with_capacity(list.items.len());
 
+  let last_item = list.items.len().saturating_sub(1);
   for (index, item) in list.items.iter().enumerate() {
     let content = v_flex()
       .flex_1()
       .min_w_0()
       .gap(ctx.palette.spacing.x2s)
-      .children(render_blocks(&item.blocks, ctx, ids, window, cx));
+      .children(render_blocks(
+        &item.blocks,
+        ctx,
+        ids,
+        window,
+        cx,
+        trailing && index == last_item,
+      ));
 
     // Each item is its own hover group, so only the marker under the pointer
     // brightens to full opacity instead of the whole list. The list id keeps
@@ -987,6 +1079,7 @@ pub struct Markdown {
   selectable: bool,
   on_selection_change: Option<Rc<dyn Fn(Option<String>)>>,
   context_menu_builder: Option<MarkdownContextMenuBuilder>,
+  cursor: Option<MarkdownCursor>,
 }
 
 impl Markdown {
@@ -1020,6 +1113,7 @@ impl Markdown {
       selectable: true,
       on_selection_change: None,
       context_menu_builder: None,
+      cursor: None,
     }
   }
 
@@ -1113,6 +1207,19 @@ impl Markdown {
     self
   }
 
+  /// Draws a caret at the end of the document's last text run.
+  ///
+  /// Markdown is block based, so a caret appended after the element would sit
+  /// at the start of a new block. This cursor is painted by an overlay on the
+  /// last rendered text run instead (paragraph, heading, list item, quote, code
+  /// block or table cell), following the last wrapped line. The color carries
+  /// its alpha, so an application can animate the cursor by passing a
+  /// different color on each frame.
+  pub fn cursor(mut self, cursor: MarkdownCursor) -> Self {
+    self.cursor = Some(cursor);
+    self
+  }
+
   /// Enables or disables pointer text selection.
   ///
   /// Selection is on by default: dragging over the document highlights text,
@@ -1170,6 +1277,7 @@ impl RenderOnce for Markdown {
       block_spacing: true,
       id_prefix,
       selection: selection.clone(),
+      cursor: self.cursor.clone(),
     };
 
     // The document inherits the surrounding font size (1em) instead of forcing
@@ -1281,13 +1389,14 @@ impl RenderOnce for Markdown {
           })
       })
       .refine_style(&self.style)
-      .children(render_blocks(
-        self.parsed.blocks(),
-        &ctx,
-        &mut ids,
-        window,
-        cx,
-      ))
+      .children({
+        let blocks = self.parsed.blocks();
+        let mut children = render_blocks(blocks, &ctx, &mut ids, window, cx, true);
+        if blocks.is_empty() && ctx.cursor.is_some() {
+          children.push(standalone_cursor(&ctx, window));
+        }
+        children
+      })
       .map(|this| match menu_selection {
         Some(selection) => this
           .menu(move |menu, window, cx| {

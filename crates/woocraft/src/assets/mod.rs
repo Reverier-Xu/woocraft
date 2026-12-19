@@ -15,6 +15,7 @@ const ZSTD_EXTENSION: &str = ".zst";
 #[derive(RustEmbed)]
 #[folder = "src/assets"]
 #[include = "icons/**/*.svg"]
+#[include = "emojis/**/*.svg"]
 #[include = "fonts/**/*.ttf.zst"]
 #[include = "fonts/**/*.otf.zst"]
 pub struct Assets;
@@ -256,6 +257,18 @@ pub fn list_icons() -> Vec<crate::IconName> {
     .iter()
     .copied()
     .filter(|icon| has_icon(*icon))
+    .collect()
+}
+
+pub fn has_emoji(emoji: crate::FluentEmoji) -> bool {
+  has_asset(emoji.path().as_ref())
+}
+
+pub fn list_emojis() -> Vec<crate::FluentEmoji> {
+  crate::FluentEmoji::all()
+    .iter()
+    .copied()
+    .filter(|emoji| has_emoji(*emoji))
     .collect()
 }
 

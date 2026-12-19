@@ -26,6 +26,11 @@
 //!   [`transition`] (replaces the former settle-timer scheme; interruptions
 //!   reverse from the sampled value).
 //! - **checkbox** — checkmark fade plus fill/border cross-fade.
+//! - **chat message** — the streaming caret pulses with an infinite
+//!   [`animate_keyframes`] track whose final keyframe is full opacity, so
+//!   reduced motion settles on a solid caret; the header timestamp cross-fades
+//!   between display and ISO forms (cross-fade plus eased width with
+//!   `overflow_hidden`) with [`transition`] on row hover.
 //! - **dialog**, **popover**, **tooltip**, **notification** cards — enter
 //!   animations via [`Presence`]; their overlay/card subtrees unmount when
 //!   closed, so keyed state drops and each open replays the entrance. Exit

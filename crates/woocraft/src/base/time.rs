@@ -4,8 +4,8 @@
 //! for disabling specific dates (weekends, date ranges, custom rules), and
 //! formatting utilities.
 
-use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::SharedString;
+use jiff::{ToSpan, ZonedDateTime, civil::Date as CivilDate};
 
 /// Selected date value for calendar and date picker widgets.
 ///
@@ -15,9 +15,9 @@ use gpui::SharedString;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Date {
   /// Single date selection (None = no date selected).
-  Single(Option<NaiveDate>),
+  Single(Option<CivilDate>),
   /// Date range selection (start, end; either can be None = incomplete range).
-  Range(Option<NaiveDate>, Option<NaiveDate>),
+  Range(Option<CivilDate>, Option<CivilDate>),
 }
 
 impl std::fmt::Display for Date {
@@ -33,14 +33,14 @@ impl std::fmt::Display for Date {
   }
 }
 
-impl From<NaiveDate> for Date {
-  fn from(date: NaiveDate) -> Self {
+impl From<CivilDate> for Date {
+  fn from(date: CivilDate) -> Self {
     Self::Single(Some(date))
   }
 }
 
-impl From<(NaiveDate, NaiveDate)> for Date {
-  fn from((start, end): (NaiveDate, NaiveDate)) -> Self {
+impl From<(CivilDate, CivilDate)> for Date {
+  fn from((start, end): (CivilDate, CivilDate)) -> Self {
     Self::Range(Some(start), Some(end))
   }
 }
@@ -58,7 +58,7 @@ impl Date {
   }
 
   /// Returns the start date (single date or range start).
-  pub fn start(&self) -> Option<NaiveDate> {
+  pub fn start(&self) -> Option<CivilDate> {
     match self {
       Self::Single(Some(date)) => Some(*date),
       Self::Range(Some(start), _) => Some(*start),
@@ -67,19 +67,19 @@ impl Date {
   }
 
   /// Returns the end date (only for ranges; None for single dates).
-  pub fn end(&self) -> Option<NaiveDate> {
+  pub fn end(&self) -> Option<CivilDate> {
     match self {
       Self::Range(_, Some(end)) => Some(*end),
       _ => None,
     }
   }
 
-  /// Formats the date using the provided format string (chrono fmt syntax).
+  /// Formats the date using the provided strftime format string (jiff syntax).
   pub fn format(&self, format: &str) -> Option<SharedString> {
     match self {
-      Self::Single(Some(date)) => Some(date.format(format).to_string().into()),
+      Self::Single(Some(date)) => Some(date.strftime(format).to_string().into()),
       Self::Range(Some(start), Some(end)) => {
-        Some(format!("{} - {}", start.format(format), end.format(format)).into())
+        Some(format!("{} - {}", start.strftime(format), end.strftime(format)).into())
       }
       _ => None,
     }
@@ -92,7 +92,7 @@ impl Date {
 
   /// Checks if a value is one of the active endpoints (single date or range
   /// start/end).
-  pub fn is_active(&self, value: &NaiveDate) -> bool {
+  pub fn is_active(&self, value: &CivilDate) -> bool {
     let value = *value;
     match self {
       Self::Single(date) => Some(value) == *date,
@@ -102,7 +102,7 @@ impl Date {
 
   /// Checks if a value falls within a selected range (returns false for single
   /// dates).
-  pub fn is_in_range(&self, value: &NaiveDate) -> bool {
+  pub fn is_in_range(&self, value: &CivilDate) -> bool {
     let value = *value;
     match self {
       Self::Range(Some(start), Some(end)) => value >= *start && value <= *end,
@@ -123,16 +123,16 @@ pub enum Matcher {
   DayOfWeek(Vec<u32>),
   /// Match values outside of `[before, after]`.
   Interval {
-    before: Option<NaiveDate>,
-    after: Option<NaiveDate>,
+    before: Option<CivilDate>,
+    after: Option<CivilDate>,
   },
   /// Match values inside of `[from, to]`.
   Range {
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<CivilDate>,
+    to: Option<CivilDate>,
   },
   /// Match values via custom predicate.
-  Custom(Box<dyn Fn(&NaiveDate) -> bool + Send + Sync>),
+  Custom(Box<dyn Fn(&CivilDate) -> bool + Send + Sync>),
 }
 
 impl From<Vec<u32>> for Matcher {
@@ -143,7 +143,7 @@ impl From<Vec<u32>> for Matcher {
 
 impl<F> From<F> for Matcher
 where
-  F: Fn(&NaiveDate) -> bool + Send + Sync + 'static,
+  F: Fn(&CivilDate) -> bool + Send + Sync + 'static,
 {
   fn from(f: F) -> Self {
     Self::Custom(Box::new(f))
@@ -151,17 +151,17 @@ where
 }
 
 impl Matcher {
-  pub fn interval(before: Option<NaiveDate>, after: Option<NaiveDate>) -> Self {
+  pub fn interval(before: Option<CivilDate>, after: Option<CivilDate>) -> Self {
     Self::Interval { before, after }
   }
 
-  pub fn range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> Self {
+  pub fn range(from: Option<CivilDate>, to: Option<CivilDate>) -> Self {
     Self::Range { from, to }
   }
 
   pub fn custom<F>(f: F) -> Self
   where
-    F: Fn(&NaiveDate) -> bool + Send + Sync + 'static, {
+    F: Fn(&CivilDate) -> bool + Send + Sync + 'static, {
     Self::Custom(Box::new(f))
   }
 
@@ -173,9 +173,9 @@ impl Matcher {
     }
   }
 
-  pub fn matched(&self, date: &NaiveDate) -> bool {
+  pub fn matched(&self, date: &CivilDate) -> bool {
     match self {
-      Self::DayOfWeek(days) => days.contains(&date.weekday().num_days_from_sunday()),
+      Self::DayOfWeek(days) => days.contains(&(date.weekday().to_sunday_zero_offset() as u32)),
       Self::Interval { before, after } => {
         let before_check = before.is_some_and(|before| date < &before);
         let after_check = after.is_some_and(|after| date > &after);
@@ -191,29 +191,27 @@ impl Matcher {
   }
 }
 
-pub fn local_today() -> NaiveDate {
-  Local::now().date_naive()
+pub fn local_today() -> CivilDate {
+  ZonedDateTime::now().date()
+}
+
+fn civil_date(year: i32, month: u32, day: u32) -> CivilDate {
+  let year = i16::try_from(year).expect("year out of calendar range");
+  let month = i8::try_from(month).expect("month out of calendar range");
+  let day = i8::try_from(day).expect("day out of calendar range");
+  CivilDate::new(year, month, day).expect("invalid calendar date")
 }
 
 /// Number of days in `month` of `year` (month must be in 1..=12).
 fn days_in_month(year: i32, month: u32) -> u32 {
-  let (next_year, next_month) = if month == 12 {
-    (year + 1, 1)
-  } else {
-    (year, month + 1)
-  };
-  NaiveDate::from_ymd_opt(next_year, next_month, 1)
-    .expect("invalid first day of next month")
-    .pred_opt()
-    .expect("date out of representable range")
-    .day()
+  civil_date(year, month, 1).days_in_month() as u32
 }
 
 /// Build a month matrix for calendar display, including adjacent month days.
 ///
 /// Returns whole-week rows (Sunday-first): 5 weeks normally, 6 weeks when the
 /// month starts late enough that 5 rows would truncate its last days.
-pub fn month_days(year: i32, month: u32) -> Vec<Vec<NaiveDate>> {
+pub fn month_days(year: i32, month: u32) -> Vec<Vec<CivilDate>> {
   let mut year = year;
   let mut month = month as i32;
 
@@ -227,8 +225,8 @@ pub fn month_days(year: i32, month: u32) -> Vec<Vec<NaiveDate>> {
   }
 
   let month = month as u32;
-  let date = NaiveDate::from_ymd_opt(year, month, 1).expect("invalid month start");
-  let start_weekday = date.weekday().num_days_from_sunday() as i32;
+  let date = civil_date(year, month, 1);
+  let start_weekday = date.weekday().to_sunday_zero_offset() as i32;
 
   // Whole weeks needed to fit the leading offset plus every day of the month;
   // keep at least 5 weeks so the grid height stays stable across months.
@@ -240,7 +238,7 @@ pub fn month_days(year: i32, month: u32) -> Vec<Vec<NaiveDate>> {
     for weekday in 0..7 {
       let day = week * 7 + weekday - start_weekday;
       let current = date
-        .checked_add_signed(Duration::days(day as i64))
+        .checked_add((day as i64).days())
         .expect("invalid shifted day in calendar grid");
       week_days.push(current);
     }

@@ -1,13 +1,18 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+  collections::HashSet,
+  time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use chrono::Local;
 use gpui::{
   App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
   Styled, Subscription, Window, div, px,
 };
+use jiff::ZonedDateTime;
 use woocraft::{
-  ActiveTheme, Button, ButtonVariants as _, ChatMessageData, ChatMessageStore, Input, InputEvent,
-  InputState, Scroll, Selectable, Theme, ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
+  ActiveTheme, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
+  CHAT_MESSAGE_ACTION_REPLY, ChatMessageData, ChatMessageEvent, ChatMessageStore, FluentEmoji,
+  Input, InputEvent, InputState, Scroll, Selectable, Theme, ThemeMode, TitleBar, WindowBorder,
+  h_flex, init, v_flex,
 };
 
 mod support;
@@ -41,17 +46,16 @@ const CHECKLIST: &str = r##"Checklist for the release:
 
 - [x] Avatar with initials
 - [x] Reactions at the tail of the message
-- [x] Grouped continuation rows
+- [x] A header on every message
 
 Ping me if anything looks off at <https://design.woooo.tech/>."##;
 
-const CONTINUATION: &str = "One more thing: consecutive messages from the same author \
-within the group window share one header, and every row reveals its timestamp under the \
-avatar while hovered.";
+const CONTINUATION: &str = "One more thing: this follow-up message still shows its own \
+avatar, author and timestamp.";
 
-const LATER: &str = "A message sent after the group window gets a fresh header.";
+const LATER: &str = "A message sent later shows its own header as well.";
 
-const FOLLOW_UP: &str = "Different author, so this row starts its own group.";
+const FOLLOW_UP: &str = "A message from another author, also with its own header.";
 
 const IDENTITIES: &[&str] = &[
   "Ada Lovelace",
@@ -128,6 +132,10 @@ fn lorem_sentence(rng: &mut Rng, words: usize) -> String {
   format!("{}.", out.join(" "))
 }
 
+fn zoned(iso: &str) -> ZonedDateTime {
+  iso.parse().expect("valid zoned datetime")
+}
+
 fn lorem_paragraph(rng: &mut Rng, sentences: usize) -> String {
   let mut paragraph = Vec::with_capacity(sentences);
   for _ in 0..sentences {
@@ -182,52 +190,50 @@ struct ChatWindow {
   input: Entity<InputState>,
   /// Seed mixed into the rng of each scheduled reply.
   seed: u64,
+  /// Reactions the local user has added, keyed by `(message index, emoji)`.
+  ///
+  /// This is example-owned state: the chat message only emits trigger events
+  /// and leaves the counting policy to the application.
+  my_reactions: HashSet<(usize, FluentEmoji)>,
   _subscriptions: Vec<Subscription>,
 }
 
 impl ChatWindow {
   fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
-    // `sent_at` is unix seconds used only for grouping; the displayed text is
-    // whatever `timestamp` carries. These pretend 12:00 is the epoch base.
     let store = cx.new(|_| ChatMessageStore::new("chat-log"));
     store.update(cx, |store, cx| {
       store.push(
         ChatMessageData::new("Ada Lovelace", REPLY)
-          .timestamp("12:04")
-          .sent_at(240)
+          .timestamp(zoned("2026-12-19T12:04:00+08:00[Asia/Shanghai]"))
           .label("maintainer")
-          .reaction("👍 3")
-          .reaction("🎉 1"),
+          .reaction(FluentEmoji::ThumbsUp, 3)
+          .reaction(FluentEmoji::PartyPopper, 1),
         cx,
       );
       store.push(
         ChatMessageData::new("Grace Hopper", CHECKLIST)
-          .timestamp("12:09")
-          .sent_at(540)
+          .timestamp(zoned("2026-12-19T12:09:00+08:00[Asia/Shanghai]"))
           .label("reviewer")
-          .reaction("✅ 2"),
+          .reaction(FluentEmoji::CheckMarkButton, 2),
         cx,
       );
-      // Grace again, two minutes later: continuation, no header.
+      // Grace again, with her own header.
       store.push(
         ChatMessageData::new("Grace Hopper", CONTINUATION)
-          .timestamp("12:11")
-          .sent_at(660)
-          .reaction("🙌 1"),
+          .timestamp(zoned("2026-12-19T12:11:00+08:00[Asia/Shanghai]"))
+          .reaction(FluentEmoji::FoldedHands, 1),
         cx,
       );
-      // Grace again, but past the 7 minute window: a new header.
+      // Grace again, later, also with its own header.
       store.push(
         ChatMessageData::new("Grace Hopper", LATER)
-          .timestamp("12:30")
-          .sent_at(1800),
+          .timestamp(zoned("2026-12-19T12:30:00+08:00[Asia/Shanghai]")),
         cx,
       );
-      // Another author: a new header as well.
+      // Another author, also with a header.
       store.push(
         ChatMessageData::new("Katherine Johnson", FOLLOW_UP)
-          .timestamp("12:40")
-          .sent_at(2400),
+          .timestamp(zoned("2026-12-19T12:40:00+08:00[Asia/Shanghai]")),
         cx,
       );
     });
@@ -236,15 +242,99 @@ impl ChatWindow {
       let input =
         cx.new(|cx| InputState::text_field(cx).placeholder("Send a message and press Enter"));
 
-      let subscriptions = vec![cx.subscribe_in(
-        &input,
-        window,
-        |this: &mut Self, _, event: &InputEvent, window, cx| {
-          if matches!(event, InputEvent::PressEnter { .. }) {
-            this.submit(window, cx);
-          }
-        },
-      )];
+      let event_store = store.clone();
+      let subscriptions = vec![
+        cx.subscribe_in(
+          &input,
+          window,
+          |this: &mut Self, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+              this.submit(window, cx);
+            }
+          },
+        ),
+        cx.subscribe_in(
+          &store,
+          window,
+          move |this: &mut Self, _, event: &ChatMessageEvent, window, cx| match event {
+            ChatMessageEvent::ReactionClicked {
+              message,
+              emoji,
+              count,
+            } => {
+              let message = *message;
+              let emoji = *emoji;
+              let count = *count;
+              let key = (message, emoji);
+              let reacted = this.my_reactions.remove(&key);
+              if !reacted {
+                this.my_reactions.insert(key);
+              }
+              let next = if reacted {
+                count.saturating_sub(1)
+              } else {
+                count.saturating_add(1)
+              };
+              event_store.update(cx, |store, cx| {
+                store.update_message(
+                  message,
+                  |data| {
+                    data.set_reaction_count(emoji, next);
+                    if next > 0 {
+                      data.set_reaction_selected(emoji, !reacted);
+                    }
+                  },
+                  cx,
+                );
+              });
+            }
+            ChatMessageEvent::Action {
+              message,
+              action,
+              payload,
+            } => match action.as_ref() {
+              CHAT_MESSAGE_ACTION_EMOJI_PICKER => {
+                let message = *message;
+                let Some(emoji) = payload.as_deref().and_then(FluentEmoji::from_identifier) else {
+                  return;
+                };
+                if !this.my_reactions.insert((message, emoji)) {
+                  return;
+                }
+                let current = event_store
+                  .read(cx)
+                  .messages()
+                  .get(message)
+                  .map(|data| data.reaction_count(emoji))
+                  .unwrap_or(0);
+                event_store.update(cx, |store, cx| {
+                  store.update_message(
+                    message,
+                    |data| {
+                      data.set_reaction_count(emoji, current + 1);
+                      data.set_reaction_selected(emoji, true);
+                    },
+                    cx,
+                  );
+                });
+              }
+              CHAT_MESSAGE_ACTION_REPLY => {
+                let author = event_store
+                  .read(cx)
+                  .messages()
+                  .get(*message)
+                  .map(|data| data.author().clone());
+                if let Some(author) = author {
+                  this.input.update(cx, |input, cx| {
+                    input.set_value(format!("@{author} "), window, cx);
+                  });
+                }
+              }
+              _ => {}
+            },
+          },
+        ),
+      ];
 
       Self {
         store,
@@ -253,6 +343,7 @@ impl ChatWindow {
           .duration_since(UNIX_EPOCH)
           .map(|elapsed| elapsed.as_nanos() as u64)
           .unwrap_or(0),
+        my_reactions: HashSet::new(),
         _subscriptions: subscriptions,
       }
     })
@@ -269,14 +360,9 @@ impl ChatWindow {
       .input
       .update(cx, |input, cx| input.set_value("", window, cx));
 
-    let now = Local::now();
+    let now = ZonedDateTime::now();
     self.store.update(cx, |store, cx| {
-      store.push(
-        ChatMessageData::new("You", message)
-          .timestamp(now.format("%H:%M").to_string())
-          .sent_at(now.timestamp()),
-        cx,
-      );
+      store.push(ChatMessageData::new("You", message).timestamp(now), cx);
     });
 
     self.schedule_reply(window, cx);
@@ -302,27 +388,18 @@ impl ChatWindow {
       cx.background_executor().timer(delay).await;
 
       let (author, body) = random_reply(&mut rng);
-      let now = Local::now();
-      let timestamp = now.format("%H:%M").to_string();
-      let sent_at = now.timestamp();
+      let timestamp = ZonedDateTime::now();
 
       if rng.below(2) == 0 {
         // Instant: push the whole message at once.
         let _ = store.update_in(cx, |store, _, cx| {
-          store.push(
-            ChatMessageData::new(author, body)
-              .timestamp(timestamp)
-              .sent_at(sent_at),
-            cx,
-          );
+          store.push(ChatMessageData::new(author, body).timestamp(timestamp), cx);
         });
         return;
       }
 
       // Streaming: insert the row, then append chunks at a varying rate.
-      let message = ChatMessageData::new(author, "")
-        .timestamp(timestamp)
-        .sent_at(sent_at);
+      let message = ChatMessageData::new(author, "").timestamp(timestamp);
       let Ok(id) = store.update_in(cx, |store, _, cx| store.start_stream(message, cx)) else {
         return;
       };
@@ -422,26 +499,28 @@ impl Render for ChatWindow {
 }
 
 fn main() {
-  gpui_platform::application().run(|cx: &mut App| {
-    init(cx).expect("failed to initialize woocraft");
-    cx.activate(true);
+  gpui_platform::application()
+    .with_assets(woocraft::Assets)
+    .run(|cx: &mut App| {
+      init(cx).expect("failed to initialize woocraft");
+      cx.activate(true);
 
-    let bounds = Bounds::centered(None, GpuiSize::new(px(900.), px(760.)), cx);
-    cx.spawn(async move |cx| {
-      let window = cx
-        .open_window(support::window_options(bounds), |window, cx| {
-          ChatWindow::view(window, cx)
-        })
-        .await
-        .expect("open chat message demo window failed");
+      let bounds = Bounds::centered(None, GpuiSize::new(px(900.), px(760.)), cx);
+      cx.spawn(async move |cx| {
+        let window = cx
+          .open_window(support::window_options(bounds), |window, cx| {
+            ChatWindow::view(window, cx)
+          })
+          .await
+          .expect("open chat message demo window failed");
 
-      window
-        .update(cx, |_, window, _| {
-          window.activate_window();
-          window.set_window_title("Woocraft Chat Message Example");
-        })
-        .expect("update chat message demo window failed");
-    })
-    .detach();
-  });
+        window
+          .update(cx, |_, window, _| {
+            window.activate_window();
+            window.set_window_title("Woocraft Chat Message Example");
+          })
+          .expect("update chat message demo window failed");
+      })
+      .detach();
+    });
 }

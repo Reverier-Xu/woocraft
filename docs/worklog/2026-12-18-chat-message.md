@@ -48,6 +48,22 @@
     fence or heading); half the time it is pushed whole, half the time it
     streams through `start_stream` / `push_delta` / `end_stream` at a varying
     chunk rate (all randomness from a small xorshift rng in the example).
+  - Streaming caret + motion: `ChatMessageData::streaming` / `ChatMessage::streaming`
+    set the streaming state (toggled by `ChatMessageStore::start_stream` /
+    `end_stream`). `ChatMessage` animates the caret color alpha with
+    `animate_keyframes` (1.2s, `IterationCount::Infinite`, final keyframe at 1.0
+    so reduced motion renders it solid), keyed by the row id, and hands the
+    color to `Markdown::cursor` (`MarkdownCursor`). Decision: the streaming
+    state/motion lives in `ChatMessage`; `Markdown` only gains a generic
+    trailing cursor overlay (`markdown/cursor.rs`) because it renders blocks —
+    the overlay (`TextEndCursor`, placed after the last text element) reads the
+    measured `TextLayout` in prepaint to find `position_for_index(text.len())`,
+    so it follows the last wrapped line of the last inline run (paragraph,
+    heading, list item, quote, code block, table cell) instead of starting a new
+    block. Its geometry and paint reuse the shared caret helpers
+    (`CARET_THICKNESS`, `Size::caret_height` and `paint_caret`) instead of
+    defining its own caret; non-text trailing blocks and empty documents fall
+    back to a standalone cursor block with the same caret geometry.
   - The example shows a chat log built from `ChatMessageData` only: header
     labels, markdown bodies with table/task list/code, emoji reactions, a
     grouped continuation (same author 2 min later), a new header after the time

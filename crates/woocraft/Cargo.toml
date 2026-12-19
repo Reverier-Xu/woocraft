@@ -20,7 +20,7 @@ doctest = false
 aho-corasick                  = { workspace = true }
 anyhow                        = { workspace = true }
 async-channel                 = { workspace = true }
-chrono                        = { workspace = true }
+jiff                          = { workspace = true }
 crossbeam-channel             = { workspace = true, optional = true }
 enum-iterator                 = { workspace = true }
 gpui                          = { workspace = true }

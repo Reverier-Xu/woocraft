@@ -40,13 +40,13 @@ use std::{
   sync::{LazyLock, Mutex},
 };
 
-use chrono::{Datelike, NaiveDate};
 use gpui::{
   App, ClickEvent, Context, Div, ElementId, Empty, Entity, EventEmitter, FocusHandle,
   InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString, Stateful,
   StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
   relative,
 };
+use jiff::civil::Date as CivilDate;
 
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Date, Disableable as _, Icon, IconName, Matcher,
@@ -132,7 +132,7 @@ static DAY_LABELS: LazyLock<[SharedString; 32]> =
 /// them whenever it differs.
 struct DaysCache {
   key: (i32, u8, usize),
-  months: Vec<Vec<Vec<NaiveDate>>>,
+  months: Vec<Vec<Vec<CivilDate>>>,
 }
 
 /// Events emitted by the calendar component.
@@ -191,7 +191,7 @@ pub struct CalendarState {
   current_month: u8,
   years: Vec<Vec<i32>>,
   year_page: i32,
-  today: NaiveDate,
+  today: CivilDate,
   /// Number of the months view to show.
   number_of_months: usize,
   pub(crate) disabled_matcher: Option<Rc<Matcher>>,
@@ -211,18 +211,18 @@ impl CalendarState {
       view_mode: ViewMode::Day,
       date: Date::Single(None),
       current_month: today.month() as u8,
-      current_year: today.year(),
+      current_year: today.year() as i32,
       years: vec![],
       year_page: 0,
       today,
       number_of_months: 1,
       disabled_matcher: None,
       days_cache: DaysCache {
-        key: (today.year(), today.month() as u8, 1),
-        months: vec![month_days(today.year(), today.month())],
+        key: (today.year() as i32, today.month() as u8, 1),
+        months: vec![month_days(today.year() as i32, today.month() as u32)],
       },
     }
-    .year_range((today.year() - 50, today.year() + 50))
+    .year_range((today.year() as i32 - 50, today.year() as i32 + 50))
   }
 
   /// Set a matcher for disabling specific dates. Builder method.
@@ -261,11 +261,11 @@ impl CalendarState {
     match self.date {
       Date::Single(Some(date)) => {
         self.current_month = date.month() as u8;
-        self.current_year = date.year();
+        self.current_year = date.year() as i32;
       }
       Date::Range(Some(start), _) => {
         self.current_month = start.month() as u8;
-        self.current_year = start.year();
+        self.current_year = start.year() as i32;
       }
       _ => {}
     }
@@ -323,7 +323,7 @@ impl CalendarState {
   }
 
   /// Returns the cached month day matrices, one grid per visible month.
-  fn days(&self) -> &[Vec<Vec<NaiveDate>>] {
+  fn days(&self) -> &[Vec<Vec<CivilDate>>] {
     &self.days_cache.months
   }
 
@@ -447,12 +447,12 @@ impl Calendar {
   }
 
   fn render_day(
-    &self, day_date: &NaiveDate, offset_month: usize, month: u32, window: &mut Window, cx: &App,
+    &self, day_date: &CivilDate, offset_month: usize, month: u32, window: &mut Window, cx: &App,
   ) -> Stateful<Div> {
     let state = self.state.read(cx);
     let spacing = cx.theme().spacing;
     let day = day_date.day();
-    let is_current_month = day_date.month() == month;
+    let is_current_month = day_date.month() as u32 == month;
     let is_active = state.date.is_active(day_date);
     let is_in_range = state.date.is_in_range(day_date);
 
@@ -463,7 +463,7 @@ impl Calendar {
       .as_ref()
       .is_some_and(|matcher| matcher.matched(&date));
 
-    let date_id: SharedString = format!("{}_{}", date.format("%Y-%m-%d"), offset_month).into();
+    let date_id: SharedString = format!("{}_{}", date.strftime("%Y-%m-%d"), offset_month).into();
 
     self
       .item_button(

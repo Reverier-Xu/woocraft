@@ -17,6 +17,10 @@ pub enum WidgetGroupChild {
   Button(Box<Button>),
   Input(Box<Input>),
   Element(AnyElement),
+  /// A composite child built with the group's computed child style, for
+  /// controls whose visible button is nested inside another element (for
+  /// example a popover trigger).
+  Custom(Box<dyn FnOnce(WidgetGroupChildStyle) -> AnyElement + 'static>),
   /// A plain element rendered as-is: no borders, padding or forced height.
   /// Use it for children that manage their own presentation (e.g. a wrapper
   /// that reveals its content on hover).
@@ -29,6 +33,7 @@ impl WidgetGroupChild {
       Self::Button(button) => button.is_selected(),
       Self::Input(input) => input.is_selected(),
       Self::Element(_) => false,
+      Self::Custom(_) => false,
       Self::Raw(_) => false,
     }
   }
@@ -70,6 +75,66 @@ impl From<Label> for WidgetGroupChild {
   }
 }
 
+/// Presentation the group gives one child, passed to
+/// [`WidgetGroup::styled_child`] builders.
+///
+/// A composite child (for example a popover trigger button wrapped by its own
+/// element) applies this to its nested [`Button`] so it joins the group with
+/// the same size, variant, corner radii and stripped facing border as a direct
+/// button child.
+#[derive(Clone, Copy)]
+pub struct WidgetGroupChildStyle {
+  /// Explicit group size, if set.
+  pub size: Option<Size>,
+  /// Explicit group variant, if set.
+  pub variant: Option<ButtonVariant>,
+  /// Whether the group renders outline buttons.
+  pub outline: bool,
+  /// Whether the group is disabled.
+  pub disabled: bool,
+  /// Rounded corner flags for this child's position in the group.
+  pub corners: Corners<bool>,
+  /// Whether the leading border faces another child and must be stripped.
+  pub hide_leading: bool,
+  /// Whether the trailing border faces another child and must be stripped.
+  pub hide_trailing: bool,
+  /// Layout axis the group lays children along.
+  pub layout: Axis,
+}
+
+impl WidgetGroupChildStyle {
+  /// The effective size tier for this child.
+  pub fn button_size(self) -> Size {
+    self.size.unwrap_or_default()
+  }
+
+  /// Applies this child's group presentation to a button.
+  pub fn apply_button(self, button: Button) -> Button {
+    let horizontal = matches!(self.layout, Axis::Horizontal);
+    let button = button
+      .disabled(self.disabled)
+      .border_corners(self.corners)
+      .when_some(self.variant, |this, variant| this.with_variant(variant))
+      .when_some(self.size, |this, size| this.with_size(size))
+      .when(self.outline, |this| this.outline(true));
+    if self.hide_leading {
+      if horizontal {
+        button.border_l_0()
+      } else {
+        button.border_t_0()
+      }
+    } else if self.hide_trailing {
+      if horizontal {
+        button.border_r(px(0.))
+      } else {
+        button.border_b(px(0.))
+      }
+    } else {
+      button
+    }
+  }
+}
+
 #[derive(IntoElement)]
 pub struct WidgetGroup {
   id: ElementId,
@@ -104,6 +169,21 @@ impl WidgetGroup {
 
   pub fn child(mut self, child: impl Into<WidgetGroupChild>) -> Self {
     self.children.push(child.into());
+    self
+  }
+
+  /// Add a composite child built with the group's computed child style.
+  ///
+  /// Use this when the visible control is nested inside another element (a
+  /// popover trigger button, for example): the builder receives the same
+  /// corners and border stripping a direct [`Button`] child would get, via
+  /// [`WidgetGroupChildStyle::apply_button`].
+  pub fn styled_child(
+    mut self, build: impl FnOnce(WidgetGroupChildStyle) -> AnyElement + 'static,
+  ) -> Self {
+    self
+      .children
+      .push(WidgetGroupChild::Custom(Box::new(build)));
     self
   }
 
@@ -376,6 +456,16 @@ impl RenderOnce for WidgetGroup {
             let is_first = ix == 0;
             let is_last = ix + 1 == children_len;
             let corners = Self::corners_for(ix, children_len, self.layout);
+            let child_style = WidgetGroupChildStyle {
+              size: self.size,
+              variant: self.variant,
+              outline: self.outline,
+              disabled: self.disabled,
+              corners,
+              hide_leading: !is_first,
+              hide_trailing: !is_last,
+              layout: self.layout,
+            };
             let mut elements = Vec::with_capacity(2);
 
             if ix > 0 && show_dividers {
@@ -390,23 +480,14 @@ impl RenderOnce for WidgetGroup {
             }
 
             let child = match child {
-              WidgetGroupChild::Button(button) => Self::strip_facing_borders(
-                button
-                  .disabled(self.disabled)
-                  .border_corners(corners)
-                  .when_some(self.variant, |this, variant| this.with_variant(variant))
-                  .when_some(self.size, |this, size| this.with_size(size))
-                  .when(self.outline, |this| this.outline(true)),
-                !is_first,
-                !is_last,
-                self.layout,
-              )
-              .when(self.on_click.is_some() && !self.disabled, |this| {
-                this.on_click(move |_, _, _| {
-                  clicked_ix.set(Some(ix));
+              WidgetGroupChild::Button(button) => child_style
+                .apply_button(*button)
+                .when(self.on_click.is_some() && !self.disabled, |this| {
+                  this.on_click(move |_, _, _| {
+                    clicked_ix.set(Some(ix));
+                  })
                 })
-              })
-              .into_any_element(),
+                .into_any_element(),
               WidgetGroupChild::Input(input) => Self::strip_facing_borders(
                 input
                   .disabled(self.disabled)
@@ -417,6 +498,7 @@ impl RenderOnce for WidgetGroup {
                 self.layout,
               )
               .into_any_element(),
+              WidgetGroupChild::Custom(build) => build(child_style),
               WidgetGroupChild::Raw(element) => element,
               WidgetGroupChild::Element(element) => Self::strip_facing_borders(
                 h_flex()

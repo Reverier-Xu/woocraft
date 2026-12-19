@@ -1,9 +1,9 @@
-use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::{
   App, AppContext, Bounds, Context, Entity, IntoElement, Menu, ParentElement, Render,
   ScrollStrategy, SharedString, Size as GpuiSize, Styled, Subscription, Task, Window, div,
   prelude::FluentBuilder as _, px,
 };
+use jiff::{ToSpan, ZonedDateTime, civil::Date};
 use woocraft::{
   ActiveTheme, AppMenuBar, Avatar, AvatarGroup, Badge, Breadcrumb, BreadcrumbItem, Button,
   ButtonVariants, Calendar, CalendarEvent, CalendarState, Checkbox, CheckboxGroup, CheckboxOption,
@@ -383,23 +383,18 @@ struct ControlsWindow {
   app_menu_bar: Entity<AppMenuBar>,
 }
 
-fn nearest_weekday(mut date: NaiveDate) -> NaiveDate {
+fn nearest_weekday(mut date: Date) -> Date {
   loop {
-    let weekday = date.weekday().num_days_from_sunday();
+    let weekday = date.weekday().to_sunday_zero_offset();
     if weekday != 0 && weekday != 6 {
       return date;
     }
-    date += Duration::days(1);
+    date = date.tomorrow().expect("valid next weekday date");
   }
 }
 
-fn month_end(date: NaiveDate) -> NaiveDate {
-  let (next_year, next_month) = if date.month() == 12 {
-    (date.year() + 1, 1)
-  } else {
-    (date.year(), date.month() + 1)
-  };
-  NaiveDate::from_ymd_opt(next_year, next_month, 1).expect("valid month") - Duration::days(1)
+fn month_end(date: Date) -> Date {
+  date.last_of_month()
 }
 
 impl ControlsWindow {
@@ -428,14 +423,14 @@ impl ControlsWindow {
         .selectable(true)
     });
     let app_menu_bar = AppMenuBar::new(cx);
-    let today = Local::now().date_naive();
+    let today = ZonedDateTime::now().date();
     let single_date = nearest_weekday(today);
-    let range_start = nearest_weekday(today + Duration::days(1));
-    let range_end = nearest_weekday(range_start + Duration::days(6));
-    let bounded_start = nearest_weekday(today + Duration::days(2));
-    let bounded_end = nearest_weekday(today + Duration::days(10));
-    let limit_min = today - Duration::days(30);
-    let limit_max = today + Duration::days(120);
+    let range_start = nearest_weekday(today.tomorrow().expect("valid next day"));
+    let range_end = nearest_weekday(range_start.checked_add(6.days()).expect("valid range end"));
+    let bounded_start = nearest_weekday(today.checked_add(2.days()).expect("valid start"));
+    let bounded_end = nearest_weekday(today.checked_add(10.days()).expect("valid end"));
+    let limit_min = today.checked_sub(30.days()).expect("valid limit min");
+    let limit_max = today.checked_add(120.days()).expect("valid limit max");
 
     let calendar_single_state = cx.new(|cx| {
       let mut state = CalendarState::new(window, cx);
@@ -450,7 +445,7 @@ impl ControlsWindow {
     let calendar_limited_state = cx.new(|cx| {
       let mut state = CalendarState::new(window, cx).disabled_matcher(Matcher::custom({
         move |date| {
-          let weekday = date.weekday().num_days_from_sunday();
+          let weekday = date.weekday().to_sunday_zero_offset();
           let weekend = weekday == 0 || weekday == 6;
           let outside_window = *date < limit_min || *date > limit_max;
           weekend || outside_window || date.day() == 13
@@ -472,7 +467,7 @@ impl ControlsWindow {
         .date_format("%Y-%m-%d")
         .number_of_months(2)
         .disabled_matcher(Matcher::custom(move |date| {
-          let weekday = date.weekday().num_days_from_sunday();
+          let weekday = date.weekday().to_sunday_zero_offset();
           weekday == 0 || weekday == 6
         }));
       state.set_date((range_start, range_end), window, cx);
@@ -485,7 +480,11 @@ impl ControlsWindow {
     });
     let date_picker_disabled_state = cx.new(|cx| {
       let mut state = DatePickerState::new(window, cx).date_format("%Y-%m-%d");
-      state.set_date(today + Duration::days(15), window, cx);
+      state.set_date(
+        today.checked_add(15.days()).expect("valid future date"),
+        window,
+        cx,
+      );
       state
     });
 
@@ -1435,12 +1434,15 @@ impl ControlsWindow {
     let date_picker_range_value = self.date_picker_range_state.read(cx).date();
     let date_picker_minimal_value = self.date_picker_minimal_state.read(cx).date();
     let date_picker_disabled_value = self.date_picker_disabled_state.read(cx).date();
-    let today = Local::now().date_naive();
-    let month_start =
-      NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("valid month start");
+    let today = ZonedDateTime::now().date();
+    let month_start = today.first_of_month();
     let range_presets = vec![
       DateRangePreset::single("Today", today),
-      DateRangePreset::range("Next 7 Days", today, today + Duration::days(7)),
+      DateRangePreset::range(
+        "Next 7 Days",
+        today,
+        today.checked_add(7.days()).expect("valid range end"),
+      ),
       DateRangePreset::range("This Month", month_start, month_end(today)),
     ];
 

@@ -50,13 +50,13 @@
 
 use std::rc::Rc;
 
-use chrono::NaiveDate;
 use gpui::{
   Anchor, AnyElement, App, AppContext, ClickEvent, Context, ElementId, Empty, Entity, EventEmitter,
   FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
   ParentElement as _, Render, RenderOnce, SharedString, StyleRefinement, Styled, Subscription,
   Window, actions, div, prelude::FluentBuilder as _, rems,
 };
+use jiff::civil::Date as CivilDate;
 
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Calendar, CalendarEvent, CalendarState, Date,
@@ -108,9 +108,9 @@ pub enum DatePickerEvent {
 #[derive(Clone)]
 pub enum DateRangePresetValue {
   /// Single date preset.
-  Single(NaiveDate),
+  Single(CivilDate),
   /// Date range preset (start, end).
-  Range(NaiveDate, NaiveDate),
+  Range(CivilDate, CivilDate),
 }
 
 /// Quick-select preset button for date picker.
@@ -130,7 +130,7 @@ impl DateRangePreset {
   /// # Arguments
   /// * `label` - Display text for the preset button
   /// * `date` - The date to apply
-  pub fn single(label: impl Into<SharedString>, date: NaiveDate) -> Self {
+  pub fn single(label: impl Into<SharedString>, date: CivilDate) -> Self {
     Self {
       label: label.into(),
       value: DateRangePresetValue::Single(date),
@@ -143,7 +143,7 @@ impl DateRangePreset {
   /// * `label` - Display text for the preset button
   /// * `start` - Start date of the range
   /// * `end` - End date of the range
-  pub fn range(label: impl Into<SharedString>, start: NaiveDate, end: NaiveDate) -> Self {
+  pub fn range(label: impl Into<SharedString>, start: CivilDate, end: CivilDate) -> Self {
     Self {
       label: label.into(),
       value: DateRangePresetValue::Range(start, end),

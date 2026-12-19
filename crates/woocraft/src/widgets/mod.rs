@@ -14,6 +14,7 @@ mod dialog;
 mod divider;
 mod dock;
 mod editor;
+mod emoji_picker;
 mod form;
 mod history;
 mod icon_label;
@@ -77,6 +78,7 @@ pub use editor::{
   RopeEditorSnapshot, RopeExt, ScrollbarMarker, ScrollbarMarkerKind, ScrollbarPreview,
   ScrollbarPreviewLine, TabSize, highlighter::*, lsp::*,
 };
+pub use emoji_picker::*;
 pub use form::*;
 pub use history::*;
 pub use icon_label::*;
@@ -116,6 +118,8 @@ pub use widget_group::*;
 pub use window_border::*;
 
 pub fn init(cx: &mut gpui::App) {
+  #[cfg(feature = "markdown")]
+  chat_message::init(cx);
   date_picker::init(cx);
   editor::init(cx);
   list::init(cx);

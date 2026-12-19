@@ -76,7 +76,7 @@ pub(super) fn measure_table_columns(
 
 pub(super) fn render_table(
   table: &MarkdownTable, ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
-  cx: &mut App,
+  cx: &mut App, trailing: bool,
 ) -> AnyElement {
   let column_count = table.alignments.len().max(table.header.cells.len()).max(
     table
@@ -118,8 +118,10 @@ pub(super) fn render_table(
     ctx,
     ids,
     window,
+    trailing && table.rows.is_empty(),
   ));
 
+  let last_row = table.rows.len().saturating_sub(1);
   for (index, row) in table.rows.iter().enumerate() {
     rendered_rows.push(render_table_row(
       row,
@@ -133,6 +135,7 @@ pub(super) fn render_table(
       ctx,
       ids,
       window,
+      trailing && index == last_row,
     ));
   }
 
@@ -181,7 +184,7 @@ struct RowStyle {
 
 fn render_table_row(
   row: &MarkdownTableRow, layout: &TableLayout<'_>, style: RowStyle, ctx: &RenderContext<'_>,
-  ids: &mut usize, window: &mut Window,
+  ids: &mut usize, window: &mut Window, trailing: bool,
 ) -> AnyElement {
   let mut cells = Vec::with_capacity(layout.alignments.len());
 
@@ -194,10 +197,11 @@ fn render_table_row(
     } else {
       1.
     };
+    let trailing_cell = trailing && index + 1 == layout.alignments.len();
     let content = row
       .cells
       .get(index)
-      .map(|inlines| render_inlines(inlines, ctx, ids, window))
+      .map(|inlines| render_inlines(inlines, ctx, ids, window, trailing_cell))
       .unwrap_or_else(|| {
         let empty_id = *ids;
         *ids += 1;

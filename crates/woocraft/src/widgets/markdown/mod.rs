@@ -14,11 +14,13 @@
 //! - [`element`] is the component itself: block rendering plus the [`Markdown`]
 //!   element and its builder.
 
+mod cursor;
 mod element;
 mod palette;
 mod parser;
 mod selection;
 mod table;
 
+pub use cursor::MarkdownCursor;
 pub use element::*;
 pub use parser::*;

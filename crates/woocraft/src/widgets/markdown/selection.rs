@@ -63,12 +63,26 @@ pub(super) fn next_run_start(ctx: &RenderContext<'_>) -> usize {
     .unwrap_or_default()
 }
 
+/// Extra layers painted around a text run.
+pub(super) struct TextLayers {
+  /// Painted before the glyphs (for example inline-code boxes).
+  pub behind: Option<AnyElement>,
+  /// Painted after the text element (for example the trailing cursor).
+  pub suffix: Option<AnyElement>,
+}
+
 pub(super) fn selectable_text(
   content: AnyElement, layout: gpui::TextLayout, text: &str, id: ElementId,
-  ctx: &RenderContext<'_>, _window: &mut Window, behind: Option<AnyElement>,
+  ctx: &RenderContext<'_>, layers: TextLayers, _window: &mut Window,
 ) -> gpui::Stateful<Div> {
+  let TextLayers { behind, suffix } = layers;
   let Some(selection) = ctx.selection.clone() else {
-    return div().id(id).w_full().children(behind).child(content);
+    return div()
+      .id(id)
+      .w_full()
+      .children(behind)
+      .child(content)
+      .children(suffix);
   };
 
   let len = text.len();
@@ -94,6 +108,7 @@ pub(super) fn selectable_text(
     // backdrop appended after it would cover the glyphs.
     .children(behind)
     .child(content)
+    .children(suffix)
     .on_mouse_down(MouseButton::Left, {
       let run = run.clone();
       move |event: &MouseDownEvent, _, _| {
