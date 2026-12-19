@@ -468,8 +468,10 @@ fn alacritty_cursor_shape_of(shape: AlacCursorShape) -> CursorShape {
 // Emulator operations (all short-lived lock critical sections)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn scroll_display(term: &mut Term<BackendListener>, scroll: ScrollKind) {
+pub(crate) fn scroll_display(term: &mut Term<BackendListener>, scroll: ScrollKind) -> bool {
+  let before = term.grid().display_offset();
   term.scroll_display(scroll.to_alacritty());
+  term.grid().display_offset() != before
 }
 
 pub(crate) fn set_selection(

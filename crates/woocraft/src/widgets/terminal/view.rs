@@ -698,6 +698,7 @@ impl TerminalView {
           self.session.write_pty(report);
         }
         cx.notify();
+        cx.stop_propagation();
       }
     } else if self
       .content
@@ -707,9 +708,10 @@ impl TerminalView {
     {
       self.session.write_pty(alt_scroll(scroll_lines));
       cx.notify();
-    } else {
-      self.session.scroll(ScrollKind::Delta(scroll_lines));
+      cx.stop_propagation();
+    } else if self.session.scroll(ScrollKind::Delta(scroll_lines)) {
       cx.notify();
+      cx.stop_propagation();
     }
   }
 

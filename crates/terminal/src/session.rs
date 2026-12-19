@@ -182,11 +182,15 @@ impl TerminalSession {
     self.wake();
   }
 
-  /// Scrolls the display.
-  pub fn scroll(&self, scroll: ScrollKind) {
-    backend::scroll_display(&mut self.inner.term.lock(), scroll);
-    self.bump_revision();
-    self.wake();
+  /// Scrolls the display, returning whether the viewport offset changed
+  /// (already at the top/bottom or nothing to scroll returns `false`).
+  pub fn scroll(&self, scroll: ScrollKind) -> bool {
+    let changed = backend::scroll_display(&mut self.inner.term.lock(), scroll);
+    if changed {
+      self.bump_revision();
+      self.wake();
+    }
+    changed
   }
 
   /// The current viewport bounds.

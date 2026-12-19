@@ -41,19 +41,26 @@ using `Scroll::vertical()`.
 
 ## Nested scroll routing fix
 
-GPUI dispatches wheel events to every scrollable hitbox under the pointer, so
-nested regions could both scroll (or an outer one could consume the gesture).
-The rule is intentionally simple and reliable:
+GPUI's overflow-scroll listener receives wheel events for every scrollable
+hitbox containing the pointer, so nested scroll regions both scrolled on one
+wheel tick. The fix is event propagation plus a small amount of state to know
+whether the inner region actually moved:
 
-- a scrollable region owns the wheel while the pointer is over it and calls
-  `cx.stop_propagation()`; it never scrolls an ancestor;
-- to scroll the outer region, move the pointer outside the inner one;
-- this applies to `Scroll` and the exempt self-drawn scrollers:
-  `VirtualList`/`List`, `Tree`, `Table`, `Editor` and `TerminalView`.
+- each scroller remembers its last observed offset (`WheelRoute`, a small
+  shared `Rc<Cell<Point<Pixels>>>` wrapper) and stops propagation only when the
+  offset changed during the event;
+- `Scroll` attaches its listener to the viewport after GPUI's overflow listener;
+- the exempt self-drawn scrollers use the same rule: `VirtualList` (and therefore
+  `List`) observes its base scroll handle, `Tree` wraps its `uniform_list`,
+  `Table` observes both synced handles, `Editor` stops on a real scroll, and
+  `TerminalView` stops propagation only when the emulator consumes the wheel
+  (mouse report, alternate-screen scroll, or a scrollback offset that moved).
 
-No offset tracking or boundary chaining is involved. `Scroll` also lays out its
-base as a column flexbox with a `flex_1`/`min_h_0` viewport, so `max_h`-bounded
-popovers (e.g. `PopupMenu`) scroll correctly without forcing a fixed height.
+This gives the innermost scrollable region priority and lets the wheel chain to
+its enclosing scroller only when the inner one is already at its boundary or has
+no extent to scroll. `Scroll` also lays out its base as a column flexbox with a
+`flex_1`/`min_h_0` viewport, so `max_h`-bounded popovers (e.g. `PopupMenu`) scroll
+correctly without forcing a fixed height.
 
 ## Verification policy
 

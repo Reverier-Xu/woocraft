@@ -6,7 +6,7 @@ use gpui::{
   Window, div, prelude::FluentBuilder as _,
 };
 
-use super::{Scrollbar, ScrollbarAxis};
+use super::{Scrollbar, ScrollbarAxis, WheelRoute};
 use crate::ScrollbarShow;
 
 /// A scroll container.
@@ -68,9 +68,10 @@ use crate::ScrollbarShow;
 ///
 /// # Nested scrolling
 ///
-/// Wheel events belong to the scroll region under the pointer. A wheel over a
-/// nested `Scroll` never scrolls its ancestors; move the pointer outside the
-/// inner region to scroll the outer one.
+/// A wheel over an inner `Scroll` scrolls the innermost one that can move and
+/// stops propagation to its ancestors. Once the inner container reaches its
+/// scroll boundary (or cannot scroll at all), the wheel continues to the outer
+/// container.
 #[derive(IntoElement)]
 pub struct Scroll {
   base: Div,
@@ -196,6 +197,20 @@ impl RenderOnce for Scroll {
       scrollbar.max_fps(self.max_fps)
     };
 
+    // GPUI's overflow-scroll listener is installed after any user scroll
+    // listener on the same element, so bubble dispatch runs the overflow first
+    // and our listener afterwards. Track the offset from the previous frame and
+    // stop propagation only when this Scroll actually moved: a nested Scroll
+    // consumes the wheel before its ancestor, while an inner Scroll already at
+    // its boundary lets the wheel continue to the outer one.
+    let wheel_route = window
+      .use_keyed_state(self.element_id.clone(), cx, |_, _| {
+        WheelRoute::new(scroll_handle.offset())
+      })
+      .read(cx)
+      .clone();
+    wheel_route.sync(scroll_handle.offset());
+
     let viewport = div()
       .id("scroll-area")
       .flex()
@@ -209,10 +224,11 @@ impl RenderOnce for Scroll {
         ScrollbarAxis::Both => this.flex_col().overflow_scroll(),
       })
       .track_scroll(&scroll_handle)
-      // Wheel events belong to the region under the pointer: nested regions
-      // must not scroll the outer one, and the user moves the pointer outside
-      // to scroll the ancestor.
-      .on_scroll(|_, _, cx| cx.stop_propagation())
+      .on_scroll(move |_, _, cx| {
+        if wheel_route.moved(scroll_handle.offset()) {
+          cx.stop_propagation();
+        }
+      })
       .children(self.children);
 
     let show_scrollbar = !window.is_inspector_picking(cx);

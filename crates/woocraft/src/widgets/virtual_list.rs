@@ -20,13 +20,14 @@ use std::{
 
 use gpui::{
   Along, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, Context, DeferredScrollToItem,
-  Div, Element, ElementId, Entity, GlobalElementId, Half, Hitbox, InteractiveElement, IntoElement,
-  IsZero as _, ListSizingBehavior, Pixels, Point, Render, ScrollHandle, ScrollStrategy, Size,
-  Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, point, px, size,
+  DispatchPhase, Div, Element, ElementId, Entity, GlobalElementId, Half, Hitbox,
+  InteractiveElement, IntoElement, IsZero as _, ListSizingBehavior, Pixels, Point, Render,
+  ScrollEvent, ScrollHandle, ScrollStrategy, Size, Stateful, StatefulInteractiveElement,
+  StyleRefinement, Styled, Window, div, point, px, size,
 };
 use smallvec::SmallVec;
 
-use crate::{PixelsExt, ScrollbarHandle};
+use crate::{PixelsExt, ScrollbarHandle, widgets::WheelRoute};
 
 type RenderItemsCallback =
   dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>;
@@ -223,17 +224,19 @@ where
   // `item_sizes` is immutable once the `VirtualList` is built, so its hash
   // is computed once here instead of on every layout pass.
   let size_hash = VirtualList::compute_size_hash(&item_sizes);
+  let wheel_route = WheelRoute::new(scroll_handle.offset());
 
   VirtualList {
     id: id.clone(),
     axis,
+    wheel_scrollable: track_scroll,
+    wheel_route,
     base: if track_scroll {
       div()
         .id(id)
         .size_full()
         .overflow_scroll()
         .track_scroll(&scroll_handle)
-        .on_scroll(|_, _, cx| cx.stop_propagation())
     } else {
       div().id(id).size_full()
     },
@@ -253,6 +256,10 @@ pub struct VirtualList {
   axis: Axis,
   base: Stateful<Div>,
   scroll_handle: VirtualListScrollHandle,
+  /// Whether this list owns a GPUI overflow viewport (false for the table's
+  /// per-row horizontal mirror driven by an external handle).
+  wheel_scrollable: bool,
+  wheel_route: WheelRoute,
   items_count: usize,
   item_sizes: Rc<Vec<Size<Pixels>>>,
   size_hash: u64,
@@ -625,7 +632,7 @@ impl Element for VirtualList {
       self.scroll_handle.set_offset(scroll_offset);
     }
 
-    self.base.interactivity().prepaint(
+    let prepaint_state = self.base.interactivity().prepaint(
       global_id,
       inspector_id,
       bounds,
@@ -705,7 +712,9 @@ impl Element for VirtualList {
 
         hitbox
       },
-    )
+    );
+    self.wheel_route.sync(self.scroll_handle.offset());
+    prepaint_state
   }
 
   fn paint(
@@ -714,6 +723,26 @@ impl Element for VirtualList {
     layout: &mut Self::RequestLayoutState, hitbox: &mut Self::PrepaintState, window: &mut Window,
     cx: &mut App,
   ) {
+    if self.wheel_scrollable {
+      let wheel_hitbox = hitbox.clone();
+      let wheel_route = self.wheel_route.clone();
+      let scroll_handle = self.scroll_handle.clone();
+      window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+          return;
+        }
+        let Some(hitbox) = wheel_hitbox.as_ref() else {
+          return;
+        };
+        if !hitbox.should_handle_scroll(window) {
+          return;
+        }
+        if wheel_route.moved(scroll_handle.offset()) {
+          cx.stop_propagation();
+        }
+      });
+    }
+
     self.base.interactivity().paint(
       global_id,
       inspector_id,
