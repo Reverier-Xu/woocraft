@@ -1,100 +1,91 @@
-//! Chat message component: a Discord-style message row and message list.
+//! Chat message component: a composable message row and message list.
 //!
-//! [`ChatMessage`] is a composite layout built from existing widgets: an
-//! [`Avatar`] on the left and a content column on the right whose header is a
-//! row of [`Label`]s, followed by a [`Markdown`] body and a tail row of
-//! compact [`Button`]s used as emoji reactions, each rendering a bundled
-//! [`FluentEmoji`] SVG icon plus its count. Below the body is a permanent
-//! footer row: reactions sit on the left and the hover action group (a
-//! [`WidgetGroup`] composed from registered plugins) sits on the right; when
-//! there are neither reactions nor hover, that row's button-height space reads
-//! as the gap before the next message. Hovering the body area only reveals the
-//! actions; it paints no background. The row draws no card, bubble or
-//! background, so it sits directly on whatever surface the application
-//! provides, the way a chat log reads.
+//! [`ChatMessage`] is a host for message content (avatar, author, labels,
+//! timestamp, markdown body, streaming state and caller children) and a
+//! plugin composition pipeline. It does not hard-code a message layout: the
+//! registered [`ChatMessagePlugin`]s receive a [`ChatMessageComposer`] for
+//! every row, contribute whatever elements or actions they want, and one
+//! plugin installs the complete layout with
+//! [`ChatMessageComposer::set_layout`]. The built-in default layout is itself a
+//! plugin, so application plugins can replace it, wrap the rendered result,
+//! attach blocks in any slot (header, body, footer, column, leading, trailing)
+//! or contribute buttons and handlers.
 //!
-//! Messages are composable through the plugin registry
-//! ([`ChatMessageRegistry`]): plugins registered with
-//! [`register_chat_message_plugin`] / [`register_chat_message_action`] receive
-//! a [`ChatMessageComposer`] for every row and can add action buttons with
-//! handlers, composite actions and elements in the header, body, footer or
-//! column slots. The built-in emoji picker and reply actions are themselves
-//! registered plugins. The framework only dispatches generic action events
-//! ([`ChatMessageActionEvent`]); concrete action behavior belongs to plugins.
+//! Plugins are configured per message, group or store, so different chat
+//! groups can have completely different capabilities. Leave the plugin list
+//! empty for the minimal built-in host layout, call `.register_default()` to
+//! include all built-in plugins (default layout plus the complete emoji
+//! reaction feature: reaction buttons, add-reaction picker and reply action),
+//! or append/replace plugins with `.register_plugin(...)` /
+//! `.register_plugins(...)`.
+//!
+//! The built-in emoji reaction plugin
+//! ([`CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS`]) keeps all of its types, builders
+//! and state in its own module and stores them through the generic extension
+//! map. If it is not included in a group's plugin set, that group has no
+//! reaction-related UI, actions or extension state while the message body and
+//! layout keep working.
 //!
 //! [`ChatMessageGroup`] adds the chat-log behavior on top: give it a list of
-//! [`ChatMessageData`] and it renders the rows, each with its own header
-//! (avatar, author, labels, timestamp).
+//! [`ChatMessageData`] and it renders the rows, each with its own content and
+//! plugin context.
 //!
-//! The header is assembled from the pieces the caller supplies:
+//! Message content is supplied through the builder methods:
 //!
 //! - [`ChatMessage::avatar`] takes an [`Avatar`], sized from the message size
-//! - [`ChatMessage::author`] renders the name label, emphasized with
-//!   `font_semibold`
-//! - [`ChatMessage::label`] appends any other [`Label`] to the header (roles,
-//!   status, …), rendered as supplied
-//! - [`ChatMessage::timestamp`] takes a `jiff::ZonedDateTime` and renders the
-//!   muted timestamp label at the far right of the header, separated from the
-//!   name by a flexible [`Divider`] line (`0.125em` high) that fills the
-//!   remaining width; the component formats the short `HH:MM` display and,
-//!   while the message is hovered, cross-fades the label to the full ISO
-//!   timestamp (`YYYY-MM-DDTHH:MM:SS±HH:MM`)
-//! - [`ChatMessage::markdown`] is the message body, a [`Markdown`] document
-//!   (plain text can be wrapped in `Markdown::new`)
-//! - [`ChatMessage::reaction`] appends an emoji reaction to the tail of the
-//!   message from a bundled [`FluentEmoji`] identifier and a count, rendered as
-//!   a smaller rounded [`Button`] with the coloured SVG icon and the count
-//!   digits (never a UTF-8 emoji character)
+//! - [`ChatMessage::author`] supplies the author name
+//! - [`ChatMessage::label`] appends extra header labels
+//! - [`ChatMessage::timestamp`] takes a `jiff::ZonedDateTime`; the default
+//!   layout plugin formats its compact and full ISO hover forms internally
+//! - [`ChatMessage::markdown`] supplies the markdown body
+//! - [`ChatMessage::extension`] / [`ChatMessage::set_extension`] store opaque
+//!   plugin-owned values; [`ChatMessageData::extension`] /
+//!   [`ChatMessageData::set_extension`] provide the same for log rows
 //!
-//! Every change is a trigger only: [`ChatMessage::on_reaction_click`] fires
-//! when a reaction button is clicked and [`ChatMessage::on_action`] receives
-//! generic events from registered plugins (for example the picked emoji
-//! identifier from the built-in emoji picker plugin). The widget never changes
-//! reaction counts itself; callers own that logic and update their data.
-//!
-//! Anything else the application wants under the body (attachments, action
-//! rows, …) is added through [`ParentElement::child`].
+//! Every change is a trigger only: plugins emit generic
+//! [`ChatMessageActionEvent`] values and notebooks update their own data
+//! through [`ChatMessage::on_action`] / [`ChatMessageGroup::on_action`] /
+//! [`ChatMessageEvent::Action`].
 //!
 //! # Features
-//! - **No card or bubble**: a flat, Discord-style row with the avatar top
-//!   aligned against the header
-//! - **Composable parts**: takes real [`Avatar`], [`Label`], [`Button`] and
-//!   [`Markdown`] values, so each part keeps its own options
-//! - **Extensible actions**: plugins register buttons and handlers through
-//!   [`ChatMessageRegistry`], and can contribute header/body/footer/column
-//!   elements; reaction clicks and generic action events are reported through
-//!   callbacks, while counting stays with the caller
+//! - **Injectable layout**: every message layout is provided by a plugin; the
+//!   built-in layout can be replaced or wrapped, and plugins can add custom
+//!   blocks, components and render hooks
+//! - **Per-instance plugins**: each message/group/store chooses its own plugin
+//!   set; `.register_default()` opts into the built-in layout and complete
+//!   emoji reaction feature, while an empty set gives basic hosting only
+//! - **Extensible action dispatch**: generic action events with opaque keys and
+//!   payloads, with no plugin-specific event variants in the framework
 //! - **Per-message header**: every row shows its own avatar, author, labels and
-//!   timestamp
+//!   timestamp through the layout plugin
 //! - **Streaming updates**: [`ChatMessageStore`] is a stateful chat log whose
-//!   message bodies can be appended chunk by chunk as they arrive; a streaming
-//!   row shows a motion-driven blinking caret after its body
-//! - **Size aware**: one [`Size`] drives the avatar, reactions, footer and type
-//!   size
+//!   message bodies can be appended chunk by chunk as they arrive
+//! - **Size aware**: one [`Size`] drives avatar, actions and type size
 //! - **Theme aware**: text and muted metadata derive from the active theme
 //!
 //! # Example
 //! ```no_run
 //! use jiff::ZonedDateTime;
 //! use woocraft::{
-//!   Avatar, ChatMessage, ChatMessageData, ChatMessageGroup, FluentEmoji, Label, Markdown,
+//!   Avatar, ChatMessage, ChatMessageData, ChatMessageGroup, Label, Markdown,
 //! };
 //! let timestamp: ZonedDateTime = "2026-12-19T12:04:00+08:00[Asia/Shanghai]"
 //!   .parse()
 //!   .expect("valid zoned datetime");
 //!
-//! // One-off, fully composed row.
+//! // One-off row; keep the plugin list empty for basic hosting or call
+//! // `.register_default()` for the built-in layout and emoji reactions.
 //! let _ = ChatMessage::new()
 //!   .id("hello")
 //!   .avatar(Avatar::new().name("Ada Lovelace"))
 //!   .author("Ada Lovelace")
 //!   .label(Label::new("maintainer"))
 //!   .timestamp(timestamp.clone())
-//!   .markdown(Markdown::new("Hello, **world**!"))
-//!   .reaction(FluentEmoji::ThumbsUp, 3);
+//!   .markdown(Markdown::new("Hello, **world**!"));
 //!
-//! // A chat log: pass data only, each row renders its own header.
+//! // A chat log with the built-in layout and emoji reaction plugin.
 //! let _ = ChatMessageGroup::new("chat-log")
+//!   .register_default()
 //!   .message(ChatMessageData::new("Ada Lovelace", "Hello, **world**!").timestamp(timestamp.clone()))
 //!   .message(
 //!     ChatMessageData::new("Ada Lovelace", "A follow-up from the same author.")
@@ -106,45 +97,34 @@ mod composer;
 mod plugin;
 mod plugins;
 
-use std::{collections::HashSet, rc::Rc, time::Duration};
+use std::{collections::HashSet, rc::Rc};
 
 pub use composer::*;
 use gpui::{
-  AnyElement, App, Context, ElementId, EventEmitter, InteractiveElement as _, IntoElement,
-  ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
-  StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+  AnyElement, App, Context, ElementId, EventEmitter, IntoElement, ParentElement, Render,
+  RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 use jiff::ZonedDateTime;
 pub use plugin::*;
-pub use plugins::{CHAT_MESSAGE_ACTION_EMOJI_PICKER, CHAT_MESSAGE_ACTION_REPLY};
-
-use crate::{
-  ActiveTheme, Avatar, Button, Divider, Easing, FluentEmoji, Icon, IterationCount, Keyframe,
-  Keyframes, Label, Markdown, MarkdownCursor, ParsedMarkdown, Selectable, Sizable, Size, StyledExt,
-  Timing, Transition, TransitionId, WidgetGroup, animate_keyframes, default_font, duration, h_flex,
-  transition, v_flex,
+pub use plugins::{
+  CHAT_MESSAGE_ACTION_EMOJI_PICKER, CHAT_MESSAGE_ACTION_EMOJI_REACTION, CHAT_MESSAGE_ACTION_REPLY,
+  CHAT_MESSAGE_PLUGIN_DEFAULT_LAYOUT, CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS,
 };
 
-/// Registers the built-in chat message actions in the global registry.
-///
-/// Called from [`crate::init`] (via `widgets::init`). Application plugins are
-/// registered with [`register_chat_message_plugin`] or
-/// [`register_chat_message_action`].
-pub fn init(cx: &mut App) {
-  plugins::init(cx);
-}
+use crate::{
+  ActiveTheme, Avatar, Label, Markdown, ParsedMarkdown, Sizable, Size, StyledExt as _, WidgetGroup,
+  h_flex, v_flex,
+};
 
-type ReactionClickHandler = Rc<dyn Fn(FluentEmoji, u32, &mut Window, &mut App)>;
-type GroupReactionClickHandler = Rc<dyn Fn(usize, FluentEmoji, u32, &mut Window, &mut App)>;
 type GroupActionHandler = Rc<dyn Fn(usize, ChatMessageActionEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
-/// Discord-style chat message row: avatar beside a header of labels, a
-/// markdown body and a tail row of emoji reaction buttons.
+/// Composable chat message host.
 ///
-/// A composite of existing widgets, not a styled container: it deliberately
-/// paints no background, border or corner radius. Compose it with
-/// [`ChatMessage::new`] and the builder methods for each part.
+/// Carries the message content and plugin extensions; the actual layout is
+/// produced by the registered [`ChatMessagePlugin`]s (the built-in default
+/// layout plugin renders the standard avatar/header/body/footer structure).
+/// Compose it with [`ChatMessage::new`] and the content builder methods.
 pub struct ChatMessage {
   style: StyleRefinement,
   size: Size,
@@ -155,9 +135,9 @@ pub struct ChatMessage {
   labels: Vec<Label>,
   timestamp: Option<ZonedDateTime>,
   markdown: Option<Markdown>,
-  reactions: Vec<(FluentEmoji, u32, bool)>,
-  on_reaction_click: Option<ReactionClickHandler>,
   on_action: Option<ChatMessageActionCallback>,
+  extensions: ChatMessageExtensions,
+  plugins: Vec<ChatMessagePlugin>,
   /// Optional row index supplied by [`ChatMessageGroup`] for plugin context.
   index: Option<usize>,
   /// Optional message data supplied by [`ChatMessageGroup`] for plugin context.
@@ -179,9 +159,9 @@ impl ChatMessage {
       labels: Vec::new(),
       timestamp: None,
       markdown: None,
-      reactions: Vec::new(),
-      on_reaction_click: None,
       on_action: None,
+      extensions: ChatMessageExtensions::default(),
+      plugins: Vec::new(),
       index: None,
       data: None,
       streaming: false,
@@ -240,61 +220,49 @@ impl ChatMessage {
     self
   }
 
-  /// Appends an emoji reaction to the tail of the message, below the body.
-  ///
-  /// `emoji` is one of the bundled [`FluentEmoji`] identifiers; the reaction
-  /// renders its full-colour SVG icon followed by `count` (the digits are
-  /// omitted when `count` is `0`), inside a default [`Button`] one size tier
-  /// below the message (`Size::smaller`), rather than a UTF-8 emoji character.
-  pub fn reaction(mut self, emoji: FluentEmoji, count: u32) -> Self {
-    self.reactions.push((emoji, count, false));
-    self
-  }
-
-  /// Appends an emoji reaction rendered in the selected state.
-  ///
-  /// Use this when the current user has already reacted with `emoji`; the
-  /// reaction is the same smaller default [`Button`] as
-  /// [`ChatMessage::reaction`] but paints its selected style.
-  pub fn reaction_selected(mut self, emoji: FluentEmoji, count: u32) -> Self {
-    self.reactions.push((emoji, count, true));
-    self
-  }
-
-  /// Appends several emoji reactions to the tail of the message. See
-  /// [`ChatMessage::reaction`].
-  pub fn reactions(mut self, reactions: impl IntoIterator<Item = (FluentEmoji, u32)>) -> Self {
-    self.reactions.extend(
-      reactions
-        .into_iter()
-        .map(|(emoji, count)| (emoji, count, false)),
-    );
-    self
-  }
-
-  /// Sets the callback fired when a reaction button is clicked.
-  ///
-  /// The handler receives the reaction's emoji and its current count. This is
-  /// only a trigger: the message does not adjust the count or any reaction
-  /// state, so the caller decides how to add, remove or toggle its own count
-  /// and updates the data it passes back in.
-  pub fn on_reaction_click(
-    mut self, handler: impl Fn(FluentEmoji, u32, &mut Window, &mut App) + 'static,
-  ) -> Self {
-    self.on_reaction_click = Some(Rc::new(handler));
-    self
-  }
-
   /// Sets the callback fired when a registered message action emits a generic
   /// [`ChatMessageActionEvent`].
   ///
-  /// Concrete actions are registered globally with
-  /// [`register_chat_message_plugin`] / [`register_chat_message_action`].
+  /// Concrete actions are configured on this message/group/store with
+  /// [`ChatMessage::register_plugin`] or the built-in
+  /// [`ChatMessage::register_default`].
   pub fn on_action(
     mut self, handler: impl Fn(ChatMessageActionEvent, &mut Window, &mut App) + 'static,
   ) -> Self {
     self.on_action = Some(Rc::new(handler));
     self
+  }
+
+  /// Returns a cloned copy of the plugin extension value under `key`.
+  pub fn extension<T: Clone + 'static>(&self, key: &str) -> Option<T> {
+    self.extensions.get::<T>(key)
+  }
+
+  /// Stores a plugin extension value on the message.
+  pub fn set_extension<T: Clone + 'static>(
+    mut self, key: impl Into<SharedString>, value: T,
+  ) -> Self {
+    self.extensions.insert(key, value);
+    self
+  }
+
+  /// Appends a plugin to this message.
+  pub fn register_plugin(mut self, plugin: ChatMessagePlugin) -> Self {
+    plugin::push_plugin(&mut self.plugins, plugin);
+    self
+  }
+
+  /// Appends several plugins to this message.
+  pub fn register_plugins(mut self, plugins: impl IntoIterator<Item = ChatMessagePlugin>) -> Self {
+    for plugin in plugins {
+      plugin::push_plugin(&mut self.plugins, plugin);
+    }
+    self
+  }
+
+  /// Registers the built-in plugins (default layout and emoji reactions).
+  pub fn register_default(self) -> Self {
+    self.register_plugins(plugin::default_plugins())
   }
 
   /// Supplies the row index and data used by plugin composition context.
@@ -351,253 +319,212 @@ impl RenderOnce for ChatMessage {
       labels,
       timestamp,
       markdown,
-      reactions,
-      on_reaction_click,
       on_action,
       index,
       data,
       streaming,
       children,
+      extensions,
+      plugins,
     } = self;
-
-    let spacing = cx.theme().spacing;
-    let muted_foreground = cx.theme().muted_foreground;
-    let avatar_size = size.component_height();
 
     let id_prefix = id
       .clone()
       .unwrap_or_else(|| SharedString::from("chat-message"));
-
-    // The streaming state belongs to the message, not the markdown document:
-    // the message (and its store) owns the streaming flag and a stable row id
-    // to key the motion playback on. Markdown only receives the resulting
-    // color and paints the caret after the last glyph of its last text run.
-    let cursor_color = streaming.then(|| {
-      let key: TransitionId = match &id {
-        Some(id) => (id.clone(), "streaming-caret").into(),
-        None => "chat-streaming-caret".into(),
-      };
-      let frames = Keyframes::try_new([
-        Keyframe::new(0.0, 1.0_f32).ease(Easing::EaseInOut),
-        Keyframe::new(0.5, 0.2_f32).ease(Easing::EaseInOut),
-        Keyframe::new(1.0, 1.0_f32),
-      ])
-      .expect("streaming caret keyframes have valid offsets");
-      let timing = Timing::new(Duration::from_millis(1200)).iterations(IterationCount::Infinite);
-      let caret_opacity = animate_keyframes(key, &frames, timing, window, cx).value;
-      cx.theme().foreground.opacity(caret_opacity)
-    });
-
-    let message_hover_state = window.use_keyed_state(
-      ElementId::Name(SharedString::from(format!("{id_prefix}-hovered"))),
-      cx,
-      |_, _| false,
-    );
-    let pinned_actions = window.use_keyed_state(
-      ElementId::Name(SharedString::from(format!("{id_prefix}-actions-pinned"))),
-      cx,
-      |_, _| HashSet::<SharedString>::new(),
-    );
-    let message_hovered = *message_hover_state.read(cx);
-
-    // Compose the message from the globally registered plugins. The framework
-    // only provides context, slots and generic dispatch; concrete actions and
-    // their handlers live in plugins.
+    let extensions = data
+      .as_ref()
+      .map(|data| data.extensions_snapshot())
+      .unwrap_or(extensions);
     let context = ChatMessageContext {
-      id: id_prefix.clone(),
+      id: id_prefix,
       index,
       size,
       data,
+      extensions,
     };
-    let plugins: Vec<ChatMessagePlugin> = cx
-      .try_global::<ChatMessageRegistry>()
-      .map(|registry| registry.plugins().to_vec())
-      .unwrap_or_default();
-    let mut composer = ChatMessageComposer::new(context, pinned_actions.clone(), on_action);
+
+    // Compose the message from the plugins configured on this instance. The
+    // framework supplies content, generic slots/actions and the dispatch
+    // pipeline; plugins decide the layout and attach any message blocks.
+    let pinned_actions = window.use_keyed_state(
+      ElementId::Name(SharedString::from(format!("{}-actions-pinned", context.id))),
+      cx,
+      |_, _| HashSet::<SharedString>::new(),
+    );
+    let mut composer = ChatMessageComposer::new(context.clone(), pinned_actions, on_action);
     for plugin in &plugins {
       plugin.compose(&mut composer, window, cx);
     }
     let parts = composer.finish();
-
-    let show_actions = message_hovered || !pinned_actions.read(cx).is_empty();
-    let actions = if parts.actions.is_empty() {
-      None
-    } else {
-      Some(
-        WidgetGroup::new(ElementId::Name(SharedString::from(format!(
-          "{id_prefix}-actions"
-        ))))
-        .with_size(size)
-        .children(parts.actions)
-        .into_any_element(),
-      )
+    let layout = ChatMessageLayout {
+      context,
+      style,
+      avatar,
+      author,
+      labels,
+      timestamp,
+      markdown,
+      streaming,
+      children,
+      header_leading: parts.header_leading,
+      header_trailing: parts.header_trailing,
+      body_leading: parts.body_leading,
+      body_trailing: parts.body_trailing,
+      footer_leading: parts.footer_leading,
+      footer_trailing: parts.footer_trailing,
+      column_leading: parts.column_leading,
+      column_trailing: parts.column_trailing,
+      leading: parts.leading,
+      trailing: parts.trailing,
+      actions: parts.actions,
+      action_visibility: parts.action_visibility,
     };
-    let has_leading = author.is_some() || !labels.is_empty() || !parts.header_leading.is_empty();
-    let has_timestamp = timestamp.is_some();
-    let has_header = has_leading || has_timestamp || !parts.header_trailing.is_empty();
-    // Format and animate the header timestamp between its short HH:MM form and
-    // the full ISO form through the motion system: the label fades out toward
-    // the midpoint, swaps text while invisible, fades back in, and its width
-    // eases between the two measured text widths with overflow hidden so the
-    // header divider never jumps. Reduced motion resolves immediately.
-    let timestamp = timestamp.map(|timestamp| {
-      let short = SharedString::from(timestamp.strftime("%H:%M").to_string());
-      let full = SharedString::from(timestamp.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string());
-      let hover_t = transition(
-        (id_prefix.clone(), "timestamp-hover"),
-        if message_hovered { 1.0 } else { 0.0 },
-        Transition::new(duration::CHAT_MESSAGE_TIMESTAMP).easing(Easing::EaseInOut),
-        window,
-        cx,
-      );
-      let short_width = measure_text_width(&short, size, window);
-      let full_width = measure_text_width(&full, size, window);
-      let width = short_width + (full_width - short_width) * hover_t;
-      let opacity = (2.0 * hover_t - 1.0).abs();
-      let text = if hover_t >= 0.5 { full } else { short };
-      div()
-        .flex()
-        .justify_end()
-        .flex_shrink_0()
-        .w(width)
-        .overflow_hidden()
-        .child(
-          Label::new(text)
-            .text_color(muted_foreground)
-            .whitespace_nowrap()
-            .opacity(opacity)
-            .flex_shrink_0(),
-        )
-        .into_any_element()
-    });
 
-    let markdown = markdown.map(|markdown| {
-      let markdown = if let Some(color) = cursor_color {
-        markdown.cursor(MarkdownCursor::new(color))
-      } else {
-        markdown
-      };
-      div().w_full().min_w_0().child(markdown)
-    });
+    let mut element = match parts.layout {
+      Some(build) => build(layout, window, cx),
+      None => render_basic_layout(layout, cx),
+    };
+    for wrapper in parts.wrappers {
+      element = wrapper(element, window, cx);
+    }
+    element
+  }
+}
 
-    let header = h_flex()
-      .w_full()
-      .min_w_0()
-      .gap(spacing.xs)
-      .children(parts.header_leading)
-      .when_some(author, |this, author| {
-        this.child(Label::new(author).font_semibold().flex_shrink_0())
-      })
-      .children(labels.into_iter().map(|label| label.flex_shrink_0()))
-      .when(has_leading && has_timestamp, |this| {
-        this.child(Divider::horizontal().flex_1().min_w_0().h(size.em(0.125)))
-      })
-      .when_some(timestamp, |this, timestamp| this.child(timestamp))
-      .children(parts.header_trailing);
+/// Minimal host layout used when no registered plugin installs a layout.
+///
+/// This keeps the base message content (avatar, author, labels, timestamp,
+/// markdown, children and generic slots) working without the default plugin
+/// set; applications that want full layout behavior register a layout plugin
+/// (for example via `.register_default()`).
+fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
+  let ChatMessageLayout {
+    context,
+    style,
+    avatar,
+    author,
+    labels,
+    timestamp,
+    markdown,
+    children,
+    header_leading,
+    header_trailing,
+    body_leading,
+    body_trailing,
+    footer_leading,
+    footer_trailing,
+    column_leading,
+    column_trailing,
+    leading,
+    trailing,
+    actions,
+    ..
+  } = layout;
+  let size = context.size;
+  let spacing = cx.theme().spacing;
+  let muted_foreground = cx.theme().muted_foreground;
+  let avatar_size = size.component_height();
+  let has_header = author.is_some()
+    || !labels.is_empty()
+    || timestamp.is_some()
+    || !header_leading.is_empty()
+    || !header_trailing.is_empty();
 
-    let gutter = avatar.map(|avatar| {
-      v_flex()
-        .w(avatar_size)
-        .flex_shrink_0()
-        .items_center()
-        .gap(spacing.x2s)
-        .child(avatar.with_size(size))
-    });
+  let header = h_flex()
+    .w_full()
+    .min_w_0()
+    .gap(spacing.xs)
+    .children(header_leading)
+    .when_some(author, |this, author| {
+      this.child(Label::new(author).font_semibold().flex_shrink_0())
+    })
+    .children(labels.into_iter().map(|label| label.flex_shrink_0()))
+    .when_some(timestamp, |this, timestamp| {
+      this.child(
+        Label::new(timestamp.strftime("%H:%M").to_string())
+          .text_color(muted_foreground)
+          .whitespace_nowrap()
+          .flex_shrink_0(),
+      )
+    })
+    .children(header_trailing);
 
-    let reactions = h_flex()
-      .flex_1()
-      .min_w_0()
-      .flex_wrap()
+  let gutter = avatar.map(|avatar| {
+    v_flex()
+      .w(avatar_size)
+      .flex_shrink_0()
       .items_center()
       .gap(spacing.x2s)
-      .children(
-        reactions
-          .into_iter()
-          .enumerate()
-          .map(|(index, (emoji, count, selected))| {
-            reaction_button(
-              &id_prefix,
-              index,
-              emoji,
-              count,
-              selected,
-              size,
-              on_reaction_click.clone(),
-            )
-          }),
-      );
+      .child(avatar.with_size(size))
+  });
 
-    // The footer row is permanent: reactions sit on the left and the hover
-    // plugin actions sit on the right. When neither exists the row keeps its
-    // button-height gap, giving consecutive rows their spacing without a
-    // separate top padding or an overlay that could cover the markdown above.
-    let footer = h_flex()
-      .w_full()
-      .min_w_0()
-      .min_h(size.component_height())
-      .items_center()
-      .gap(spacing.xs)
-      .children(parts.footer_leading)
-      .child(reactions)
-      .when(show_actions, |this| {
-        this.when_some(actions, |this, actions| {
-          this.child(div().flex_shrink_0().child(actions))
-        })
-      })
-      .children(parts.footer_trailing);
+  let actions = if actions.is_empty() {
+    None
+  } else {
+    Some(
+      WidgetGroup::new(ElementId::Name(SharedString::from(format!(
+        "{}-actions",
+        context.id
+      ))))
+      .with_size(size)
+      .children(actions)
+      .into_any_element(),
+    )
+  };
 
-    let body = v_flex()
-      .w_full()
-      .min_w_0()
-      .gap(spacing.x2s)
-      .children(parts.body_leading)
-      .when_some(markdown, |this, markdown| this.child(markdown))
-      .children(parts.body_trailing)
-      .child(footer);
+  let body = v_flex()
+    .w_full()
+    .min_w_0()
+    .gap(spacing.x2s)
+    .children(body_leading)
+    .when_some(markdown, |this, markdown| {
+      this.child(div().w_full().min_w_0().child(markdown))
+    })
+    .children(body_trailing)
+    .children(footer_leading)
+    .when_some(actions, |this, actions| this.child(actions))
+    .children(footer_trailing);
 
-    let column = v_flex()
-      .flex_1()
-      .min_w_0()
-      .gap(spacing.x2s)
-      .children(parts.column_leading)
-      .when(has_header, |this| this.child(header))
-      .child(body)
-      .children(children)
-      .children(parts.column_trailing);
+  let column = v_flex()
+    .flex_1()
+    .min_w_0()
+    .gap(spacing.x2s)
+    .children(column_leading)
+    .when(has_header, |this| this.child(header))
+    .child(body)
+    .children(children)
+    .children(column_trailing);
 
-    let message_hover_for_handler = message_hover_state.clone();
-    let root = h_flex()
-      .id(ElementId::Name(id_prefix.clone()))
-      .on_hover(move |hovered, _, cx| {
-        message_hover_for_handler.update(cx, |state, cx| {
-          if *state != *hovered {
-            *state = *hovered;
-            cx.notify();
-          }
-        });
-      })
-      .items_start()
-      .w_full()
-      .gap(spacing.md)
-      .px(spacing.md)
-      .py(spacing.x2s)
-      .text_size(size.text_size())
-      .text_color(cx.theme().foreground)
-      .refine_style(&style)
-      .when_some(gutter, |this, gutter| this.child(gutter))
-      .child(column);
+  let root = h_flex()
+    .items_start()
+    .w_full()
+    .gap(spacing.md)
+    .px(spacing.md)
+    .py(spacing.x2s)
+    .text_size(size.text_size())
+    .text_color(cx.theme().foreground)
+    .refine_style(&style)
+    .when_some(gutter, |this, gutter| this.child(gutter))
+    .child(column);
 
+  if leading.is_empty() && trailing.is_empty() {
     root.into_any_element()
+  } else {
+    v_flex()
+      .w_full()
+      .children(leading)
+      .child(root)
+      .children(trailing)
+      .into_any_element()
   }
 }
 
 /// One message's data for a [`ChatMessageGroup`].
 ///
-/// The group renders each message into a [`ChatMessage`] row: the header from
-/// [`ChatMessageData::author`], [`ChatMessageData::avatar`],
+/// The group renders each message into a [`ChatMessage`] row with the header
+/// from [`ChatMessageData::author`], [`ChatMessageData::avatar`],
 /// [`ChatMessageData::label`]s and [`ChatMessageData::timestamp`], the body
-/// from the markdown source, and the tail from the reactions (a bundled
-/// [`FluentEmoji`] plus a count, rendered as smaller rounded [`Button`]s).
+/// from the markdown source, and plugin extensions stored on the data.
 ///
 /// The data is cheap to clone (the markdown parse result is shared behind an
 /// `Rc`), so a view can keep a `Vec<ChatMessageData>` and pass a clone to the
@@ -611,10 +538,10 @@ pub struct ChatMessageData {
   avatar: Option<Avatar>,
   timestamp: Option<ZonedDateTime>,
   labels: Vec<SharedString>,
-  reactions: Vec<(FluentEmoji, u32, bool)>,
   streaming: bool,
   body: SharedString,
   parsed: Rc<ParsedMarkdown>,
+  extensions: ChatMessageExtensions,
 }
 
 impl ChatMessageData {
@@ -630,10 +557,10 @@ impl ChatMessageData {
       avatar: None,
       timestamp: None,
       labels: Vec::new(),
-      reactions: Vec::new(),
       streaming: false,
       body: source.clone(),
       parsed: Rc::new(ParsedMarkdown::parse(&source)),
+      extensions: ChatMessageExtensions::default(),
     }
   }
 
@@ -704,146 +631,35 @@ impl ChatMessageData {
     self
   }
 
-  /// Appends an emoji reaction to the tail of the message.
-  ///
-  /// `emoji` is one of the bundled [`FluentEmoji`] identifiers, not a UTF-8
-  /// emoji character; it is rendered as its colour SVG icon plus `count` in a
-  /// smaller rounded [`Button`] below the body. A `count` of `0` renders the
-  /// icon without digits.
-  pub fn reaction(mut self, emoji: FluentEmoji, count: u32) -> Self {
-    self.reactions.push((emoji, count, false));
-    self
-  }
-
-  /// Appends an emoji reaction rendered in the selected state (the current
-  /// user has reacted with it). See [`ChatMessageData::reaction`].
-  pub fn reaction_selected(mut self, emoji: FluentEmoji, count: u32) -> Self {
-    self.reactions.push((emoji, count, true));
-    self
-  }
-
-  /// Appends several emoji reactions to the tail of the message. See
-  /// [`ChatMessageData::reaction`].
-  pub fn reactions(mut self, reactions: impl IntoIterator<Item = (FluentEmoji, u32)>) -> Self {
-    self.reactions.extend(
-      reactions
-        .into_iter()
-        .map(|(emoji, count)| (emoji, count, false)),
-    );
-    self
-  }
-
   /// Returns the author name of this message.
   pub fn author(&self) -> &SharedString {
     &self.author
   }
 
-  /// Returns the current reactions as `(emoji, count, selected)` entries.
-  pub fn reactions_list(&self) -> &[(FluentEmoji, u32, bool)] {
-    &self.reactions
+  /// Returns a cloned copy of the plugin extension value under `key`.
+  pub fn extension<T: Clone + 'static>(&self, key: &str) -> Option<T> {
+    self.extensions.get::<T>(key)
   }
 
-  /// Returns the current count for `emoji`, or `0` when it is not present.
-  pub fn reaction_count(&self, emoji: FluentEmoji) -> u32 {
-    self
-      .reactions
-      .iter()
-      .find(|(candidate, ..)| *candidate == emoji)
-      .map(|(_, count, _)| *count)
-      .unwrap_or(0)
+  /// Stores a plugin extension value on the message data.
+  pub fn set_extension<T: Clone + 'static>(&mut self, key: impl Into<SharedString>, value: T) {
+    self.extensions.insert(key, value);
   }
 
-  /// Whether the current user's reaction for `emoji` is selected.
-  pub fn is_reaction_selected(&self, emoji: FluentEmoji) -> bool {
-    self
-      .reactions
-      .iter()
-      .find(|(candidate, ..)| *candidate == emoji)
-      .is_some_and(|(_, _, selected)| *selected)
+  /// Clone of the message extension values for plugin context.
+  pub(crate) fn extensions_snapshot(&self) -> ChatMessageExtensions {
+    self.extensions.clone()
   }
-
-  /// Sets the count for `emoji`, letting the caller own the counting policy.
-  ///
-  /// An existing reaction is updated in place (keeping its selected state), an
-  /// absent emoji is appended unselected when `count` is greater than zero,
-  /// and a count of `0` removes it.
-  pub fn set_reaction_count(&mut self, emoji: FluentEmoji, count: u32) {
-    if count == 0 {
-      self.reactions.retain(|(candidate, ..)| *candidate != emoji);
-      return;
-    }
-    if let Some((_, current, _)) = self
-      .reactions
-      .iter_mut()
-      .find(|(candidate, ..)| *candidate == emoji)
-    {
-      *current = count;
-    } else {
-      self.reactions.push((emoji, count, false));
-    }
-  }
-
-  /// Sets whether the current user's reaction for `emoji` is selected.
-  ///
-  /// Only updates an existing reaction; adding/removing reactions stays with
-  /// [`ChatMessageData::set_reaction_count`].
-  pub fn set_reaction_selected(&mut self, emoji: FluentEmoji, selected: bool) {
-    if let Some((_, _, current)) = self
-      .reactions
-      .iter_mut()
-      .find(|(candidate, ..)| *candidate == emoji)
-    {
-      *current = selected;
-    }
-  }
-}
-
-/// Measures the natural single-line width of a header label string at the
-/// message's text tier, using the same font/size the header renders with.
-fn measure_text_width(text: &str, size: Size, window: &Window) -> gpui::Pixels {
-  let rem_size = window.rem_size();
-  let font = default_font();
-  let mut style = window.text_style();
-  style.font_family = font.family;
-  style.font_features = font.features;
-  style.font_fallbacks = font.fallbacks;
-  style.font_weight = font.weight;
-  style.font_style = font.style;
-  style.font_size = size.text_size().to_pixels(rem_size).into();
-  let font_size = style.font_size.to_pixels(rem_size);
-  let runs = [style.to_run(text.len())];
-  window
-    .text_system()
-    .layout_line(text, font_size, &runs, None)
-    .width
-}
-
-/// Builds a default reaction button from the bundled Fluent Emoji SVG icon
-/// and the count digits (omitted for `0`), inheriting the chat message's size
-/// tier. The button is selected when the current user owns the reaction.
-fn reaction_button(
-  id_prefix: &SharedString, index: usize, emoji: FluentEmoji, count: u32, selected: bool,
-  size: Size, on_click: Option<ReactionClickHandler>,
-) -> Button {
-  let mut button = Button::new(ElementId::Name(SharedString::from(format!(
-    "{id_prefix}-reaction-{}-{index}",
-    emoji.identifier()
-  ))))
-  .with_size(size)
-  .selected(selected)
-  .icon(Icon::new(emoji).colorized(false));
-  if count > 0 {
-    button = button.label(count.to_string());
-  }
-  if let Some(handler) = on_click {
-    button = button.on_click(move |_, window, cx| handler(emoji, count, window, cx));
-  }
-  button
 }
 
 #[derive(IntoElement)]
 /// A chat log: renders [`ChatMessageData`] rows, each with its own header
 /// (avatar, author, labels and timestamp).
+///
+/// Plugins are configured per group with [`ChatMessageGroup::register_plugin`]
+/// / [`ChatMessageGroup::register_plugins`], or with
+/// [`ChatMessageGroup::register_default`] for the built-in layout and emoji
+/// reaction plugins. An empty plugin set uses the basic host layout.
 ///
 /// The `id` passed to [`ChatMessageGroup::new`] namespaces the per-row element
 /// ids and keyed hover state, so two groups in one window need distinct ids.
@@ -852,8 +668,8 @@ pub struct ChatMessageGroup {
   style: StyleRefinement,
   size: Size,
   messages: Vec<ChatMessageData>,
-  on_reaction_click: Option<GroupReactionClickHandler>,
   on_action: Option<GroupActionHandler>,
+  plugins: Vec<ChatMessagePlugin>,
 }
 
 impl ChatMessageGroup {
@@ -864,8 +680,8 @@ impl ChatMessageGroup {
       style: StyleRefinement::default(),
       size: Size::Medium,
       messages: Vec::new(),
-      on_reaction_click: None,
       on_action: None,
+      plugins: Vec::new(),
     }
   }
 
@@ -881,16 +697,23 @@ impl ChatMessageGroup {
     self
   }
 
-  /// Sets the callback fired when a reaction button in any row is clicked.
-  ///
-  /// The handler receives the row index within the group, the emoji and its
-  /// current count. The group does not mutate counts; the caller owns that
-  /// logic and feeds the updated [`ChatMessageData`] back in.
-  pub fn on_reaction_click(
-    mut self, handler: impl Fn(usize, FluentEmoji, u32, &mut Window, &mut App) + 'static,
-  ) -> Self {
-    self.on_reaction_click = Some(Rc::new(handler));
+  /// Appends a plugin to this group.
+  pub fn register_plugin(mut self, plugin: ChatMessagePlugin) -> Self {
+    plugin::push_plugin(&mut self.plugins, plugin);
     self
+  }
+
+  /// Appends several plugins to this group.
+  pub fn register_plugins(mut self, plugins: impl IntoIterator<Item = ChatMessagePlugin>) -> Self {
+    for plugin in plugins {
+      plugin::push_plugin(&mut self.plugins, plugin);
+    }
+    self
+  }
+
+  /// Registers the built-in plugins (default layout and emoji reactions).
+  pub fn register_default(self) -> Self {
+    self.register_plugins(plugin::default_plugins())
   }
 
   /// Sets the callback fired when a registered action in any row emits a
@@ -922,8 +745,8 @@ impl RenderOnce for ChatMessageGroup {
       style,
       size,
       messages,
-      on_reaction_click,
       on_action,
+      plugins,
     } = self;
 
     let mut rows: Vec<AnyElement> = Vec::with_capacity(messages.len());
@@ -937,12 +760,8 @@ impl RenderOnce for ChatMessageGroup {
         .id(row_id)
         .with_message_context(Some(index), Some(row_context))
         .markdown(body)
-        .streaming(message.streaming);
-      if let Some(handler) = on_reaction_click.clone() {
-        row = row.on_reaction_click(move |emoji, count, window, cx| {
-          handler(index, emoji, count, window, cx);
-        });
-      }
+        .streaming(message.streaming)
+        .register_plugins(plugins.clone());
       if let Some(handler) = on_action.clone() {
         row = row.on_action(move |event, window, cx| {
           handler(index, event, window, cx);
@@ -951,13 +770,6 @@ impl RenderOnce for ChatMessageGroup {
 
       if let Some(timestamp) = message.timestamp.clone() {
         row = row.timestamp(timestamp);
-      }
-      for (emoji, count, selected) in message.reactions {
-        row = if selected {
-          row.reaction_selected(emoji, count)
-        } else {
-          row.reaction(emoji, count)
-        };
       }
       let avatar = message
         .avatar
@@ -981,25 +793,11 @@ impl RenderOnce for ChatMessageGroup {
 
 /// Events emitted by a [`ChatMessageStore`] for message interactions.
 ///
-/// The store only reports the interaction; it never adjusts reaction counts or
-/// selection itself. Subscribers own that logic and update message data
-/// through [`ChatMessageStore::update_message`].
-///
-/// Registered plugins report their own actions as generic
-/// [`ChatMessageEvent::Action`] values; the framework does not know concrete
-/// action keys or payload meanings.
+/// The store only reports generic plugin action events and leaves all
+/// interpretation and state changes to subscribers; the framework does not
+/// know concrete action keys or payload meanings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatMessageEvent {
-  /// A reaction button in the message at `message` (its index in the store)
-  /// was clicked.
-  ReactionClicked {
-    /// Index of the message in the store.
-    message: usize,
-    /// The reaction emoji.
-    emoji: FluentEmoji,
-    /// The reaction's current count.
-    count: u32,
-  },
   /// A registered message action emitted a generic action event.
   Action {
     /// Index of the message in the store.
@@ -1018,7 +816,10 @@ impl EventEmitter<ChatMessageEvent> for ChatMessageStore {}
 /// `ChatMessageStore` owns the messages and implements [`Render`], so it can
 /// be created as an entity and dropped into the element tree directly. Methods
 /// notify the entity after mutating, so a streamed chunk repaints only the
-/// chat log.
+/// chat log. Its plugin set is empty by default (basic host layout); call
+/// [`ChatMessageStore::register_default`] to include the built-in layout and
+/// emoji reaction plugins, or add custom plugins with
+/// [`ChatMessageStore::register_plugin`].
 ///
 /// # Example
 /// ```no_run
@@ -1059,6 +860,7 @@ pub struct ChatMessageStore {
   style: StyleRefinement,
   size: Size,
   messages: Vec<ChatMessageData>,
+  plugins: Vec<ChatMessagePlugin>,
   /// Index of the message currently being streamed, if any.
   streaming: Option<usize>,
 }
@@ -1071,8 +873,28 @@ impl ChatMessageStore {
       style: StyleRefinement::default(),
       size: Size::Medium,
       messages: Vec::new(),
+      plugins: Vec::new(),
       streaming: None,
     }
+  }
+
+  /// Appends a plugin to this store's message rows.
+  pub fn register_plugin(mut self, plugin: ChatMessagePlugin) -> Self {
+    plugin::push_plugin(&mut self.plugins, plugin);
+    self
+  }
+
+  /// Appends several plugins to this store's message rows.
+  pub fn register_plugins(mut self, plugins: impl IntoIterator<Item = ChatMessagePlugin>) -> Self {
+    for plugin in plugins {
+      plugin::push_plugin(&mut self.plugins, plugin);
+    }
+    self
+  }
+
+  /// Registers the built-in plugins (default layout and emoji reactions).
+  pub fn register_default(self) -> Self {
+    self.register_plugins(plugin::default_plugins())
   }
 
   /// Returns all messages in order.
@@ -1140,8 +962,9 @@ impl ChatMessageStore {
   /// Applies `update` to the message at `index` and re-renders.
   ///
   /// Returns `None` when `index` is out of range. This is the generic
-  /// mutation hook for caller-owned reaction counting: the store does not
-  /// decide how counts change, it only stores the result and repaints.
+  /// mutation hook for caller-owned plugin data (for example reaction counts):
+  /// the store does not decide how plugin state changes, it only stores the
+  /// result and repaints.
   pub fn update_message<R>(
     &mut self, index: usize, update: impl FnOnce(&mut ChatMessageData) -> R, cx: &mut Context<Self>,
   ) -> Option<R> {
@@ -1180,21 +1003,11 @@ impl_styled!(ChatMessageStore);
 
 impl Render for ChatMessageStore {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let store = cx.entity().downgrade();
-    let store_for_click = store.clone();
-    let store_for_action = store;
+    let store_for_action = cx.entity().downgrade();
     ChatMessageGroup::new(self.id.clone())
       .with_size(self.size)
       .refine_style(&self.style)
-      .on_reaction_click(move |message, emoji, count, _window, cx| {
-        let _ = store_for_click.update(cx, |_, cx| {
-          cx.emit(ChatMessageEvent::ReactionClicked {
-            message,
-            emoji,
-            count,
-          });
-        });
-      })
+      .register_plugins(self.plugins.clone())
       .on_action(move |message, event, _window, cx| {
         let _ = store_for_action.update(cx, |_, cx| {
           cx.emit(ChatMessageEvent::Action {

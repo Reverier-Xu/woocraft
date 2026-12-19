@@ -102,6 +102,29 @@
         `ChatMessageActionVisibility` instead of a picker-specific state;
       - the chat example consumes generic action events using the exported
         built-in action keys;
+      - follow-up architecture cleanup: the plugin system now injects the
+        complete message layout (`ChatMessageComposer::set_layout`), arbitrary
+        header/body/footer/column/leading/trailing blocks and render wrappers
+        (`wrap`); plugin-owned state lives in the generic
+        `ChatMessageExtensions` map. Plugins are configured per instance
+        (`ChatMessage` / `ChatMessageGroup` / `ChatMessageStore` builder methods
+        `.register_plugin`, `.register_plugins`, `.register_default`) instead
+        of a global registry, so different groups can use different plugin
+        capabilities. An empty set falls back to a basic built-in host layout;
+        `.register_default()` adds the built-in `layout` plugin and the single
+        complete `emoji_reactions` plugin (reaction data helpers, reaction
+        buttons, emoji picker action, reply action). Core `ChatMessage` /
+        `ChatMessageData` / `ChatMessageGroup` / `ChatMessageStore` and
+        `ChatMessageEvent` no longer mention reactions or plugin-specific
+        events; without the emoji plugin a group has no reaction UI/actions
+        while its message body keeps working. Final API refinement: the plugin
+        set is configured directly on `ChatMessage` / `ChatMessageGroup` /
+        `ChatMessageStore` (`.register_plugin`, `.register_plugins`,
+        `.register_default`) rather than through a registry
+        struct; empty set
+        renders the core basic host layout, `.register_default()` adds the
+        built-in layout and complete emoji plugin, and custom plugins can be
+        appended or used exclusively (with `set_layout`/slots/`wrap`);
     - header timestamp now takes a `jiff::ZonedDateTime` object
       (`ChatMessage::timestamp` / `ChatMessageData::timestamp`) and formats
       both the compact `HH:MM` display and the full ISO hover form

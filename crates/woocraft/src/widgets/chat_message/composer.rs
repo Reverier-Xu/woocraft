@@ -2,13 +2,15 @@
 
 use std::collections::HashSet;
 
-use gpui::{AnyElement, App, Entity, IntoElement, SharedString, Window};
+use gpui::{AnyElement, App, Entity, IntoElement, SharedString, StyleRefinement, Window};
+use jiff::ZonedDateTime;
 
 use super::plugin::{
   ActionDispatch, ChatMessageActionBuildContext, ChatMessageActionCallback,
-  ChatMessageActionHandler, ChatMessageActionVisibility, ChatMessageContext,
+  ChatMessageActionHandler, ChatMessageActionTrigger, ChatMessageActionVisibility,
+  ChatMessageContext, ChatMessageWrapper,
 };
-use crate::{Button, WidgetGroupChild, WidgetGroupChildStyle};
+use crate::{Avatar, Button, Label, Markdown, WidgetGroupChild, WidgetGroupChildStyle};
 
 /// A message's extensible composite being assembled by registered plugins.
 pub struct ChatMessageComposer {
@@ -23,7 +25,11 @@ pub struct ChatMessageComposer {
   footer_trailing: Vec<AnyElement>,
   column_leading: Vec<AnyElement>,
   column_trailing: Vec<AnyElement>,
+  leading: Vec<AnyElement>,
+  trailing: Vec<AnyElement>,
   actions: Vec<WidgetGroupChild>,
+  wrappers: Vec<ChatMessageWrapper>,
+  layout: Option<ChatMessageLayoutBuilder>,
 }
 
 /// The slots collected from all plugins for one message.
@@ -36,8 +42,62 @@ pub(crate) struct ChatMessageComposed {
   pub(crate) footer_trailing: Vec<AnyElement>,
   pub(crate) column_leading: Vec<AnyElement>,
   pub(crate) column_trailing: Vec<AnyElement>,
+  pub(crate) leading: Vec<AnyElement>,
+  pub(crate) trailing: Vec<AnyElement>,
   pub(crate) actions: Vec<WidgetGroupChild>,
+  pub(crate) wrappers: Vec<ChatMessageWrapper>,
+  pub(crate) layout: Option<ChatMessageLayoutBuilder>,
+  pub(crate) action_visibility: Entity<HashSet<SharedString>>,
 }
+
+/// Everything a layout plugin receives to build a complete message element.
+pub struct ChatMessageLayout {
+  /// Message context (ids, size, data, extensions).
+  pub context: ChatMessageContext,
+  /// Style refinements passed to `ChatMessage`.
+  pub style: StyleRefinement,
+  /// Optional avatar.
+  pub avatar: Option<Avatar>,
+  /// Optional author name.
+  pub author: Option<SharedString>,
+  /// Header labels.
+  pub labels: Vec<Label>,
+  /// Optional zoned timestamp.
+  pub timestamp: Option<ZonedDateTime>,
+  /// Optional markdown body.
+  pub markdown: Option<Markdown>,
+  /// Whether the body is streaming.
+  pub streaming: bool,
+  /// Children added through `ParentElement::child`.
+  pub children: Vec<AnyElement>,
+  /// Elements contributed before/after the header.
+  pub header_leading: Vec<AnyElement>,
+  /// Elements contributed after the header.
+  pub header_trailing: Vec<AnyElement>,
+  /// Elements contributed before the body.
+  pub body_leading: Vec<AnyElement>,
+  /// Elements contributed after the body.
+  pub body_trailing: Vec<AnyElement>,
+  /// Elements contributed before the footer.
+  pub footer_leading: Vec<AnyElement>,
+  /// Elements contributed after the footer.
+  pub footer_trailing: Vec<AnyElement>,
+  /// Elements contributed before the column content.
+  pub column_leading: Vec<AnyElement>,
+  /// Elements contributed after the column content.
+  pub column_trailing: Vec<AnyElement>,
+  /// Full-width elements contributed before the message row.
+  pub leading: Vec<AnyElement>,
+  /// Full-width elements contributed after the message row.
+  pub trailing: Vec<AnyElement>,
+  /// Hover action group children.
+  pub actions: Vec<WidgetGroupChild>,
+  /// Shared set of actions currently pinning the action bar visible.
+  pub action_visibility: Entity<HashSet<SharedString>>,
+}
+
+type ChatMessageLayoutBuilder =
+  Box<dyn FnOnce(ChatMessageLayout, &mut Window, &mut App) -> AnyElement>;
 
 impl ChatMessageComposer {
   pub(crate) fn new(
@@ -56,7 +116,11 @@ impl ChatMessageComposer {
       footer_trailing: Vec::new(),
       column_leading: Vec::new(),
       column_trailing: Vec::new(),
+      leading: Vec::new(),
+      trailing: Vec::new(),
       actions: Vec::new(),
+      wrappers: Vec::new(),
+      layout: None,
     }
   }
 
@@ -93,7 +157,7 @@ impl ChatMessageComposer {
     self.body_trailing.push(element.into_any_element());
   }
 
-  /// Adds an element before the reactions in the footer row.
+  /// Adds an element at the start of the footer row.
   pub fn footer_leading(&mut self, element: impl IntoElement) {
     self.footer_leading.push(element.into_any_element());
   }
@@ -113,7 +177,30 @@ impl ChatMessageComposer {
     self.column_trailing.push(element.into_any_element());
   }
 
-  /// Registers a direct button action in the hover action group.
+  /// Adds a full-width element before the message row.
+  pub fn leading(&mut self, element: impl IntoElement) {
+    self.leading.push(element.into_any_element());
+  }
+
+  /// Adds a full-width element after the message row.
+  pub fn trailing(&mut self, element: impl IntoElement) {
+    self.trailing.push(element.into_any_element());
+  }
+
+  /// Adds a render hook around the final message element.
+  pub fn wrap(
+    &mut self, wrapper: impl Fn(AnyElement, &mut Window, &mut App) -> AnyElement + 'static,
+  ) {
+    self.wrappers.push(std::rc::Rc::new(wrapper));
+  }
+
+  /// Adds an action button to the hover action group.
+  ///
+  /// This is a convenience helper for plugins that want an action in the
+  /// default layout's hover bar; plugins can also contribute arbitrary
+  /// elements through the slot methods, [`leading`](Self::leading),
+  /// [`trailing`](Self::trailing), [`wrap`](Self::wrap), or a full custom
+  /// layout via [`set_layout`](Self::set_layout).
   ///
   /// The framework wires `handler` to the button click. The action group
   /// applies [`WidgetGroupChildStyle`] to direct button children, so the
@@ -140,7 +227,7 @@ impl ChatMessageComposer {
   /// Registers a composite action in the hover action group.
   ///
   /// Use this when the visible control is nested inside another element (for
-  /// example an emoji picker wrapping its trigger button). `build` receives
+  /// example a popover trigger button). `build` receives
   /// the action build context and the group-computed style it can apply to
   /// its nested button with [`WidgetGroupChildStyle::apply_button`].
   pub fn action_element(
@@ -170,6 +257,33 @@ impl ChatMessageComposer {
       })));
   }
 
+  /// Adds a generic action trigger that plugins can call from arbitrary
+  /// elements they render in the layout.
+  pub fn action_trigger(
+    &self, key: impl Into<SharedString>,
+    handler: impl Fn(super::ChatMessageActionContext, &mut Window, &mut App) + 'static,
+  ) -> ChatMessageActionTrigger {
+    ChatMessageActionTrigger {
+      dispatch: ActionDispatch::new(
+        key.into(),
+        self.context.clone(),
+        std::rc::Rc::new(handler),
+        self.emitter.clone(),
+      ),
+    }
+  }
+
+  /// Installs the plugin that builds the complete message layout.
+  ///
+  /// The last plugin to call this in composition order supplies the layout;
+  /// when none does, the host renders a minimal styled wrapper around the
+  /// message children.
+  pub fn set_layout(
+    &mut self, build: impl FnOnce(ChatMessageLayout, &mut Window, &mut App) -> AnyElement + 'static,
+  ) {
+    self.layout = Some(Box::new(build));
+  }
+
   /// Registers an action using an already-created handler object.
   pub fn action_button_handler(
     &mut self, key: impl Into<SharedString>, button: Button, handler: ChatMessageActionHandler,
@@ -189,7 +303,12 @@ impl ChatMessageComposer {
       footer_trailing: self.footer_trailing,
       column_leading: self.column_leading,
       column_trailing: self.column_trailing,
+      leading: self.leading,
+      trailing: self.trailing,
       actions: self.actions,
+      wrappers: self.wrappers,
+      layout: self.layout,
+      action_visibility: self.pinned_actions,
     }
   }
 }

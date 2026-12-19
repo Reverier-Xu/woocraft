@@ -118,8 +118,6 @@ pub use widget_group::*;
 pub use window_border::*;
 
 pub fn init(cx: &mut gpui::App) {
-  #[cfg(feature = "markdown")]
-  chat_message::init(cx);
   date_picker::init(cx);
   editor::init(cx);
   list::init(cx);

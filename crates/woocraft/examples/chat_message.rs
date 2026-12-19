@@ -10,9 +10,9 @@ use gpui::{
 use jiff::ZonedDateTime;
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
-  CHAT_MESSAGE_ACTION_REPLY, ChatMessageData, ChatMessageEvent, ChatMessageStore, FluentEmoji,
-  Input, InputEvent, InputState, Scroll, Selectable, Theme, ThemeMode, TitleBar, WindowBorder,
-  h_flex, init, v_flex,
+  CHAT_MESSAGE_ACTION_EMOJI_REACTION, CHAT_MESSAGE_ACTION_REPLY, ChatMessageData, ChatMessageEvent,
+  ChatMessageStore, FluentEmoji, Input, InputEvent, InputState, Scroll, Selectable, Theme,
+  ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
 };
 
 mod support;
@@ -200,7 +200,7 @@ struct ChatWindow {
 
 impl ChatWindow {
   fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
-    let store = cx.new(|_| ChatMessageStore::new("chat-log"));
+    let store = cx.new(|_| ChatMessageStore::new("chat-log").register_default());
     store.update(cx, |store, cx| {
       store.push(
         ChatMessageData::new("Ada Lovelace", REPLY)
@@ -256,43 +256,47 @@ impl ChatWindow {
         cx.subscribe_in(
           &store,
           window,
-          move |this: &mut Self, _, event: &ChatMessageEvent, window, cx| match event {
-            ChatMessageEvent::ReactionClicked {
-              message,
-              emoji,
-              count,
-            } => {
-              let message = *message;
-              let emoji = *emoji;
-              let count = *count;
-              let key = (message, emoji);
-              let reacted = this.my_reactions.remove(&key);
-              if !reacted {
-                this.my_reactions.insert(key);
-              }
-              let next = if reacted {
-                count.saturating_sub(1)
-              } else {
-                count.saturating_add(1)
-              };
-              event_store.update(cx, |store, cx| {
-                store.update_message(
-                  message,
-                  |data| {
-                    data.set_reaction_count(emoji, next);
-                    if next > 0 {
-                      data.set_reaction_selected(emoji, !reacted);
-                    }
-                  },
-                  cx,
-                );
-              });
-            }
-            ChatMessageEvent::Action {
+          move |this: &mut Self, _, event: &ChatMessageEvent, window, cx| {
+            let ChatMessageEvent::Action {
               message,
               action,
               payload,
-            } => match action.as_ref() {
+            } = event;
+            match action.as_ref() {
+              CHAT_MESSAGE_ACTION_EMOJI_REACTION => {
+                let message = *message;
+                let Some(emoji) = payload.as_deref().and_then(FluentEmoji::from_identifier) else {
+                  return;
+                };
+                let count = event_store
+                  .read(cx)
+                  .messages()
+                  .get(message)
+                  .map(|data| data.reaction_count(emoji))
+                  .unwrap_or(0);
+                let key = (message, emoji);
+                let reacted = this.my_reactions.remove(&key);
+                if !reacted {
+                  this.my_reactions.insert(key);
+                }
+                let next = if reacted {
+                  count.saturating_sub(1)
+                } else {
+                  count.saturating_add(1)
+                };
+                event_store.update(cx, |store, cx| {
+                  store.update_message(
+                    message,
+                    |data| {
+                      data.set_reaction_count(emoji, next);
+                      if next > 0 {
+                        data.set_reaction_selected(emoji, !reacted);
+                      }
+                    },
+                    cx,
+                  );
+                });
+              }
               CHAT_MESSAGE_ACTION_EMOJI_PICKER => {
                 let message = *message;
                 let Some(emoji) = payload.as_deref().and_then(FluentEmoji::from_identifier) else {
@@ -331,7 +335,7 @@ impl ChatWindow {
                 }
               }
               _ => {}
-            },
+            }
           },
         ),
       ];

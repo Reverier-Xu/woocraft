@@ -1,51 +1,66 @@
-//! Registry and types for extending chat messages.
+//! Plugin registry and types for extending chat messages.
 //!
-//! Plugins are registered once in [`ChatMessageRegistry`] and run for every
-//! rendered message. A plugin composes into the message through
-//! [`ChatMessageComposer`] and can contribute:
+//! Plugins are registered directly on a [`super::ChatMessage`],
+//! [`super::ChatMessageGroup`] or [`super::ChatMessageStore`] when it is
+//! constructed (`.register_plugin(...)`, `.register_plugins(...)`,
+//! `.register_default()`). Different groups can therefore use completely
+//! different plugin sets: leave the list empty for basic message functionality,
+//! call `.register_default()` for the built-in layout and emoji reaction
+//! plugins, append custom plugins, or register only custom plugins.
 //!
-//! - buttons with click handlers ([`ChatMessageComposer::action_button`]);
-//! - composite actions whose visible control is nested inside another element,
-//!   such as a popover trigger ([`ChatMessageComposer::action_element`]);
-//! - arbitrary elements in the header, body, footer and column slots
-//!   ([`ChatMessageComposer::header_leading`], …).
+//! A plugin receives a [`ChatMessageComposer`] and can:
 //!
-//! The chat message itself knows no concrete plugin: it only composes the
-//! registered plugins and dispatches their generic action events.
+//! - install a complete message layout with [`ChatMessageComposer::set_layout`]
+//!   (the built-in default layout is one such plugin);
+//! - attach arbitrary components/blocks in header, body, footer, column,
+//!   leading or trailing slots;
+//! - wrap the final rendered element with [`ChatMessageComposer::wrap`] to
+//!   modify rendering behavior (overlays, badges, outer containers, …);
+//! - add hover action buttons with handlers
+//!   ([`ChatMessageComposer::action_button`]) or composite actions
+//!   ([`ChatMessageComposer::action_element`]).
+//!
+//! Plugins store their own state as opaque values through
+//! [`ChatMessageExtensions`]; the framework never names plugin-specific types
+//! or events.
 //!
 //! # Example
 //! ```no_run
 //! use gpui::{App, SharedString, Window};
 //! use woocraft::{
-//!   Button, ChatMessageActionContext, Icon, IconName, register_chat_message_action,
+//!   Button, ChatMessageActionContext, ChatMessagePlugin, Icon, IconName,
 //! };
 //!
-//! fn register_copy_action(cx: &mut App) {
-//!   register_chat_message_action(
-//!     cx,
-//!     "example.copy",
-//!     |message| {
-//!       Button::new(SharedString::from(format!("{}-copy", message.id)))
-//!         .icon(Icon::new(IconName::Checkmark))
-//!     },
-//!     |context: ChatMessageActionContext, window: &mut Window, cx| {
-//!       // Perform side effects here, or forward the activation as a generic
-//!       // action event with `context.emit(window, cx)`.
-//!       context.emit(window, cx);
-//!     },
-//!   );
+//! fn copy_plugin() -> ChatMessagePlugin {
+//!   ChatMessagePlugin::new("example.copy", |composer, _window, _cx| {
+//!       let message_id = composer.context().id.clone();
+//!       composer.action_button(
+//!         "example.copy",
+//!         Button::new(SharedString::from(format!("{message_id}-copy")))
+//!           .icon(Icon::new(IconName::Checkmark)),
+//!         |context: ChatMessageActionContext, window, cx| {
+//!           context.emit(window, cx);
+//!         },
+//!       );
+//!   })
 //! }
 //! ```
+use std::{
+  any::Any,
+  collections::{HashMap, HashSet},
+  rc::Rc,
+};
 
-use std::{collections::HashSet, rc::Rc};
-
-use gpui::{App, Entity, Global, SharedString, Window};
+use gpui::{AnyElement, App, Entity, SharedString, Window};
 
 use super::{ChatMessageComposer, ChatMessageData};
 use crate::{Button, Size};
 
 /// Callback that receives a generic action event emitted by a message host.
 pub type ChatMessageActionCallback = Rc<dyn Fn(ChatMessageActionEvent, &mut Window, &mut App)>;
+
+/// Render hook that can wrap or post-process the composed message element.
+pub type ChatMessageWrapper = Rc<dyn Fn(AnyElement, &mut Window, &mut App) -> AnyElement>;
 
 /// Handler registered with an action (or called directly by a composite one).
 pub type ChatMessageActionHandler = Rc<dyn Fn(ChatMessageActionContext, &mut Window, &mut App)>;
@@ -73,6 +88,46 @@ impl ChatMessageActionEvent {
   }
 }
 
+/// Opaque per-message extension values owned by plugins.
+///
+/// The host stores values by key without interpreting them, so plugins can
+/// carry their own state on standalone messages and [`super::ChatMessageData`]
+/// without the chat message framework depending on plugin types.
+#[derive(Clone, Default)]
+pub struct ChatMessageExtensions {
+  values: HashMap<SharedString, Rc<dyn Any>>,
+}
+
+impl ChatMessageExtensions {
+  /// Stores or replaces the extension value under `key`.
+  pub fn insert<T: Clone + 'static>(&mut self, key: impl Into<SharedString>, value: T) {
+    self.values.insert(key.into(), Rc::new(value));
+  }
+
+  /// Returns a cloned copy of the extension value under `key`.
+  pub fn get<T: Clone + 'static>(&self, key: &str) -> Option<T> {
+    self
+      .values
+      .get(key)
+      .and_then(|value| value.downcast_ref::<T>())
+      .cloned()
+  }
+
+  /// Whether an extension value is stored under `key`.
+  pub fn contains(&self, key: &str) -> bool {
+    self.values.contains_key(key)
+  }
+
+  /// Removes and returns the extension value under `key`.
+  pub fn remove<T: Clone + 'static>(&mut self, key: &str) -> Option<T> {
+    self
+      .values
+      .remove(key)
+      .and_then(|value| value.downcast::<T>().ok())
+      .map(|value| (*value).clone())
+  }
+}
+
 /// Context describing the message a plugin is composing or an action fired
 /// for.
 #[derive(Clone)]
@@ -86,6 +141,15 @@ pub struct ChatMessageContext {
   pub size: Size,
   /// The row's data, when rendered through a group or store.
   pub data: Option<ChatMessageData>,
+  /// Plugin-owned extension values for this row.
+  pub extensions: ChatMessageExtensions,
+}
+
+impl ChatMessageContext {
+  /// Returns a cloned copy of the extension value stored under `key`.
+  pub fn extension<T: Clone + 'static>(&self, key: &str) -> Option<T> {
+    self.extensions.get::<T>(key)
+  }
 }
 
 /// Context passed to a registered action handler when the action fires.
@@ -208,6 +272,23 @@ impl ActionDispatch {
   }
 }
 
+/// A cloneable trigger for a registered message action.
+///
+/// Plugins can build arbitrary interactive elements (not only the hover action
+/// group) and call [`ChatMessageActionTrigger::trigger`] with an optional
+/// payload when the user activates them.
+#[derive(Clone)]
+pub struct ChatMessageActionTrigger {
+  pub(crate) dispatch: ActionDispatch,
+}
+
+impl ChatMessageActionTrigger {
+  /// Invokes the action's handler with an optional payload.
+  pub fn trigger(&self, payload: Option<SharedString>, window: &mut Window, cx: &mut App) {
+    self.dispatch.dispatch(payload, window, cx);
+  }
+}
+
 type PluginCompose = Rc<dyn Fn(&mut ChatMessageComposer, &mut Window, &mut App)>;
 
 /// A plugin that composes message actions and other composite pieces.
@@ -243,6 +324,29 @@ impl ChatMessagePlugin {
     &self.key
   }
 
+  /// Builds a plugin that registers a button action and its click handler.
+  ///
+  /// `button` builds the button for each row from the message context (use
+  /// `message.id` to derive a unique element id); `handler` runs when it is
+  /// clicked.
+  pub fn action(
+    key: impl Into<SharedString>, button: impl Fn(&ChatMessageContext) -> Button + 'static,
+    handler: impl Fn(ChatMessageActionContext, &mut Window, &mut App) + 'static,
+  ) -> Self {
+    let key: SharedString = key.into();
+    let button = Rc::new(button);
+    let handler: ChatMessageActionHandler = Rc::new(handler);
+    let plugin_key = key.clone();
+    Self::new(plugin_key, move |composer, _window, _cx| {
+      let key = key.clone();
+      let button = button(composer.context());
+      let handler = handler.clone();
+      composer.action_button(key, button, move |context, window, cx| {
+        handler(context, window, cx);
+      });
+    })
+  }
+
   pub(crate) fn compose(
     &self, composer: &mut ChatMessageComposer, window: &mut Window, cx: &mut App,
   ) {
@@ -250,70 +354,17 @@ impl ChatMessagePlugin {
   }
 }
 
-/// Global registry of chat message plugins.
-#[derive(Default, Clone)]
-pub struct ChatMessageRegistry {
-  plugins: Vec<ChatMessagePlugin>,
+/// Inserts a plugin into a message plugin list, replacing the same key and
+/// keeping composition order sorted.
+pub(crate) fn push_plugin(plugins: &mut Vec<ChatMessagePlugin>, plugin: ChatMessagePlugin) {
+  if let Some(existing) = plugins.iter_mut().find(|p| p.key == plugin.key) {
+    *existing = plugin;
+  } else {
+    plugins.push(plugin);
+  }
+  plugins.sort_by_key(|plugin| plugin.order);
 }
 
-impl Global for ChatMessageRegistry {}
-
-impl ChatMessageRegistry {
-  /// Initializes the global registry if it does not exist yet.
-  pub fn init(cx: &mut App) {
-    if cx.try_global::<Self>().is_none() {
-      cx.set_global(Self::default());
-    }
-  }
-
-  /// Returns the registered plugins in composition order.
-  pub fn plugins(&self) -> &[ChatMessagePlugin] {
-    &self.plugins
-  }
-
-  /// Registers a plugin, replacing an existing plugin with the same key.
-  pub fn register(&mut self, plugin: ChatMessagePlugin) {
-    if let Some(existing) = self.plugins.iter_mut().find(|p| p.key == plugin.key) {
-      *existing = plugin;
-    } else {
-      self.plugins.push(plugin);
-    }
-    self.plugins.sort_by_key(|plugin| plugin.order);
-  }
-}
-
-/// Registers or replaces a chat message plugin in the global registry.
-pub fn register_chat_message_plugin(cx: &mut App, plugin: ChatMessagePlugin) {
-  ChatMessageRegistry::init(cx);
-  cx.global_mut::<ChatMessageRegistry>().register(plugin);
-}
-
-/// Registers a button action and its click handler in the global registry.
-///
-/// `button` builds the button for each row from the message context (use
-/// `message.id` to derive a unique element id); `handler` runs when it is
-/// clicked. The framework adds the click wiring and lets the message's action
-/// group apply its size, corners, borders and variant to the button. Call
-/// [`ChatMessageActionContext::emit`] to forward the activation as a generic
-/// [`ChatMessageActionEvent`].
-pub fn register_chat_message_action(
-  cx: &mut App, key: impl Into<SharedString>,
-  button: impl Fn(&ChatMessageContext) -> Button + 'static,
-  handler: impl Fn(ChatMessageActionContext, &mut Window, &mut App) + 'static,
-) {
-  let key: SharedString = key.into();
-  let button = Rc::new(button);
-  let handler: ChatMessageActionHandler = Rc::new(handler);
-  let plugin_key = key.clone();
-  register_chat_message_plugin(
-    cx,
-    ChatMessagePlugin::new(plugin_key, move |composer, _window, _cx| {
-      let key = key.clone();
-      let button = button(composer.context());
-      let handler = handler.clone();
-      composer.action_button(key, button, move |context, window, cx| {
-        handler(context, window, cx);
-      });
-    }),
-  );
+pub(crate) fn default_plugins() -> Vec<ChatMessagePlugin> {
+  super::plugins::builtin_plugins()
 }
