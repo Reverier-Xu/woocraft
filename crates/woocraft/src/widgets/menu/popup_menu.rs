@@ -1025,7 +1025,7 @@ impl PopupMenu {
 
     match item {
       PopupMenuItem::Separator => Divider::horizontal()
-        .my(cx.theme().spacing.x2s)
+        .my(self.size.container_gap())
         .into_any_element(),
       PopupMenuItem::Label(label) => {
         let label = label.clone();

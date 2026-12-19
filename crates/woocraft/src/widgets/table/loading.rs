@@ -2,7 +2,7 @@ use gpui::{
   IntoElement, ParentElement as _, RenderOnce, Styled, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::{ActiveTheme, Size, TableThemeExt, h_flex, v_flex};
+use crate::{ActiveTheme, Size, StyleSized as _, TableThemeExt, h_flex, v_flex};
 
 #[derive(IntoElement)]
 pub(super) struct Loading {
@@ -51,7 +51,6 @@ impl RenderOnce for LoadingRow {
   fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
     let paddings = self.size.container_padding();
     let height = self.size.table_row_height() * 0.5;
-    let spacing = cx.theme().spacing;
     let radius = self.size.component_radius();
     let placeholder_color = if self.header {
       cx.theme().state.active
@@ -61,7 +60,7 @@ impl RenderOnce for LoadingRow {
     let placeholder = |w| div().h(height).w(w).rounded(radius).bg(placeholder_color);
 
     h_flex()
-      .gap(spacing.sm)
+      .component_gap(self.size)
       .h(self.size.table_row_height())
       .overflow_hidden()
       .pt(paddings.top)
@@ -74,7 +73,7 @@ impl RenderOnce for LoadingRow {
       .when(self.header, |this| this.bg(cx.theme().table_head()))
       .child(
         h_flex()
-          .gap(spacing.sm)
+          .component_gap(self.size)
           .flex_1()
           .child(placeholder(rems(6.)))
           .child(placeholder(rems(12.)))

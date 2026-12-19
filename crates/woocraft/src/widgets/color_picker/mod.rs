@@ -49,7 +49,8 @@ use woocraft_colors::{Cam16, Hct, Tone, ViewingConditions};
 
 use crate::{
   ActiveTheme, Button, ButtonVariant, ButtonVariants, Disableable, ElementExt, Input, InputEvent,
-  InputState, Popover, Sizable, Size, StyledExt, contrasting_neutral, h_flex, t, v_flex,
+  InputState, Popover, Sizable, Size, StyleSized, StyledExt, contrasting_neutral, h_flex, t,
+  v_flex,
 };
 
 /// Upper bound of the chroma slider.

@@ -78,9 +78,9 @@ pub struct ChatMessageLayout {
   pub body_leading: Vec<AnyElement>,
   /// Elements contributed after the body.
   pub body_trailing: Vec<AnyElement>,
-  /// Elements contributed before the footer.
+  /// Elements contributed at the start (left) of the footer row.
   pub footer_leading: Vec<AnyElement>,
-  /// Elements contributed after the footer.
+  /// Elements contributed after the hover action group in the footer row.
   pub footer_trailing: Vec<AnyElement>,
   /// Elements contributed before the column content.
   pub column_leading: Vec<AnyElement>,
@@ -157,12 +157,16 @@ impl ChatMessageComposer {
     self.body_trailing.push(element.into_any_element());
   }
 
-  /// Adds an element at the start of the footer row.
+  /// Adds an element at the start (left) of the footer row.
+  ///
+  /// The footer layout keeps the hover action group right-aligned regardless
+  /// of whether any leading content is present, so plugins only supply slot
+  /// content and never position the action bar.
   pub fn footer_leading(&mut self, element: impl IntoElement) {
     self.footer_leading.push(element.into_any_element());
   }
 
-  /// Adds an element after the footer actions row.
+  /// Adds an element after the footer actions row (right-aligned).
   pub fn footer_trailing(&mut self, element: impl IntoElement) {
     self.footer_trailing.push(element.into_any_element());
   }

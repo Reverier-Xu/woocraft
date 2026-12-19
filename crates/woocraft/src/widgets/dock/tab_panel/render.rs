@@ -266,7 +266,7 @@ impl TabPanel {
           .items_center()
           .min_w_0()
           .overflow_hidden()
-          .gap(cx.theme().spacing.x2s)
+          .container_gap(Size::Medium)
           .container_size(Size::Medium)
           .when_some(bottom_dock_button, |this, btn| this.child(btn))
           .child(
@@ -306,7 +306,7 @@ impl TabPanel {
         .min_w_0()
         .overflow_hidden()
         .items_center()
-        .gap(cx.theme().spacing.x2s)
+        .container_gap(Size::Medium)
         .container_size(Size::Medium)
         .when_some(bottom_dock_button, |this, btn| this.child(btn))
         .child(

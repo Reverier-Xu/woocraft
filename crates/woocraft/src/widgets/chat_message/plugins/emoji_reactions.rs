@@ -9,7 +9,7 @@ use gpui::{Anchor, App, ElementId, IntoElement, ParentElement, SharedString, Sty
 
 use super::super::{ChatMessageActionContext, ChatMessageActionTrigger, ChatMessagePlugin};
 use crate::{
-  ActiveTheme, Button, EmojiPicker, FluentEmoji, Icon, IconName, Selectable, Sizable, h_flex,
+  Button, EmojiPicker, FluentEmoji, Icon, IconName, Selectable, Sizable, h_flex,
 };
 
 /// Key of the built-in emoji reactions plugin.
@@ -197,9 +197,9 @@ fn reaction_button(
 pub(crate) fn plugin() -> ChatMessagePlugin {
   ChatMessagePlugin::new(
     CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS,
-    |composer, _window, cx| {
+    |composer, _window, _cx| {
       let context = composer.context().clone();
-      let gap = cx.theme().spacing.x2s;
+      let gap = context.size.container_gap();
       let reaction_trigger = composer.action_trigger(
         CHAT_MESSAGE_ACTION_EMOJI_REACTION,
         |context: ChatMessageActionContext, window: &mut Window, cx: &mut App| {

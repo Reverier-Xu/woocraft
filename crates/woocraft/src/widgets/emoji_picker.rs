@@ -36,9 +36,9 @@ use gpui::{
 };
 
 use crate::{
-  ActiveTheme, Button, ButtonVariants as _, Divider, EmojiCategory, FluentEmoji, Icon, IconName,
-  Input, InputEvent, InputState, Popover, Scrollbar, Selectable, Sizable, Size, StyledExt as _,
-  Tooltip, VirtualListScrollHandle, h_flex, t, v_flex, v_virtual_list,
+  Button, ButtonVariants as _, Divider, EmojiCategory, FluentEmoji, Icon, IconName, Input,
+  InputEvent, InputState, Popover, Scrollbar, Selectable, Sizable, Size, StyledExt as _, Tooltip,
+  VirtualListScrollHandle, h_flex, t, v_flex, v_virtual_list,
 };
 
 /// Number of emoji cells per grid row. Nine columns match the nine category
@@ -440,10 +440,9 @@ impl Render for EmojiPickerBody {
       self.rebuild_row_sizes();
     }
 
-    let spacing = cx.theme().spacing;
     let size = self.size;
     let columns = self.columns.max(4);
-    let gap = spacing.x2s;
+    let gap = size.container_gap();
     let searching = !self.query.is_empty();
     let cell = size.component_height();
 
@@ -547,7 +546,7 @@ impl Render for EmojiPickerBody {
         v_flex()
           .w_full()
           .aspect_square()
-          .mt(spacing.xs)
+          .mt(size.component_gap())
           .child(tabs)
           .child(Divider::horizontal().my(gap))
           .child(grid_area),

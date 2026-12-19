@@ -453,10 +453,9 @@ struct WindowControls {
 }
 
 impl RenderOnce for WindowControls {
-  fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+  fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
     let is_linux = cfg!(target_os = "linux");
     let is_windows = cfg!(target_os = "windows");
-    let spacing = cx.theme().spacing;
 
     if cfg!(target_os = "macos") {
       return div().id("window-controls");
@@ -553,7 +552,7 @@ impl RenderOnce for WindowControls {
       .id("window-controls")
       .items_center()
       .flex_shrink_0()
-      .gap(spacing.x2s)
+      .container_gap(TITLE_BAR_SIZE)
       .child(minimize_button)
       .child(maximize_button)
       .child(close_button)
@@ -812,7 +811,7 @@ impl RenderOnce for TitleBar {
             )
             .h_full()
             .justify_start()
-            .gap(spacing.xs)
+            .component_gap(TITLE_BAR_SIZE)
             .flex_shrink_0()
             .flex_1()
             .child(title_display)
@@ -838,7 +837,7 @@ impl RenderOnce for TitleBar {
           h_flex()
             .id("title-bar-actions")
             .items_center()
-            .gap(spacing.x2s)
+            .container_gap(TITLE_BAR_SIZE)
             .flex_shrink_0()
             .when(language_button_enabled, |this| {
               let current_locale = locale().to_string();

@@ -112,8 +112,8 @@ pub use plugins::{
 };
 
 use crate::{
-  ActiveTheme, Avatar, Label, Markdown, ParsedMarkdown, Sizable, Size, StyledExt as _, WidgetGroup,
-  h_flex, v_flex,
+  ActiveTheme, Avatar, Label, Markdown, ParsedMarkdown, Sizable, Size, StyleSized as _,
+  StyledExt as _, WidgetGroup, h_flex, v_flex,
 };
 
 type GroupActionHandler = Rc<dyn Fn(usize, ChatMessageActionEvent, &mut Window, &mut App)>;
@@ -421,7 +421,6 @@ fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
     ..
   } = layout;
   let size = context.size;
-  let spacing = cx.theme().spacing;
   let muted_foreground = cx.theme().muted_foreground;
   let avatar_size = size.component_height();
   let has_header = author.is_some()
@@ -433,7 +432,7 @@ fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
   let header = h_flex()
     .w_full()
     .min_w_0()
-    .gap(spacing.xs)
+    .component_gap(size)
     .children(header_leading)
     .when_some(author, |this, author| {
       this.child(Label::new(author).font_semibold().flex_shrink_0())
@@ -454,7 +453,6 @@ fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
       .w(avatar_size)
       .flex_shrink_0()
       .items_center()
-      .gap(spacing.x2s)
       .child(avatar.with_size(size))
   });
 
@@ -475,20 +473,22 @@ fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
   let body = v_flex()
     .w_full()
     .min_w_0()
-    .gap(spacing.x2s)
+    .container_gap(size)
     .children(body_leading)
     .when_some(markdown, |this, markdown| {
       this.child(div().w_full().min_w_0().child(markdown))
     })
     .children(body_trailing)
     .children(footer_leading)
-    .when_some(actions, |this, actions| this.child(actions))
+    .when_some(actions, |this, actions| {
+      this.child(h_flex().w_full().justify_end().child(actions))
+    })
     .children(footer_trailing);
 
   let column = v_flex()
     .flex_1()
     .min_w_0()
-    .gap(spacing.x2s)
+    .container_gap(size)
     .children(column_leading)
     .when(has_header, |this| this.child(header))
     .child(body)
@@ -498,9 +498,9 @@ fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
   let root = h_flex()
     .items_start()
     .w_full()
-    .gap(spacing.md)
-    .px(spacing.md)
-    .py(spacing.x2s)
+    .gap(size.em(1.0))
+    .px(size.em(1.0))
+    .container_py(size)
     .text_size(size.text_size())
     .text_color(cx.theme().foreground)
     .refine_style(&style)

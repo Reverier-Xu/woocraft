@@ -269,12 +269,12 @@ impl RenderOnce for Field {
                 })
                 .text_color(cx.theme().foreground)
                 .font_medium()
-                .gap(cx.theme().spacing.x2s)
+                .gap(inner_gap)
                 .items_center()
                 .when_some(self.label, |this, builder| {
                   this.child(
                     h_flex()
-                      .gap(cx.theme().spacing.x2s)
+                      .gap(inner_gap)
                       .child(div().overflow_x_hidden().child(builder.render(window, cx)))
                       .when(self.required, |this| {
                         this.child(div().text_color(cx.theme().danger).child("*"))

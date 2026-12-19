@@ -441,7 +441,6 @@ impl DatePicker {
 
 impl RenderOnce for DatePicker {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let spacing = cx.theme().spacing;
     self.state.update(cx, |state, cx| {
       // Write back only on change to avoid a redundant state update every
       // frame. An explicit element override wins; otherwise keep the state's
@@ -496,7 +495,7 @@ impl RenderOnce for DatePicker {
           // button is rendered at `self.size`, so the reservation must use the
           // same tier's `component_height` (not the smaller one).
           .when(show_clean, |this| {
-            this.pr(self.size.component_height() + spacing.x2s)
+            this.pr(self.size.component_height() + self.size.container_gap())
           })
           .child(
             div()
@@ -569,13 +568,13 @@ impl RenderOnce for DatePicker {
         .trigger(trigger)
         .content(move |_, _window, cx| {
           h_flex()
-            .gap(cx.theme().spacing.sm)
+            .gap(size.em(0.75))
             .items_start()
             .when_some(presets.clone(), |this, presets| {
               this.child(
                 v_flex()
-                  .my(cx.theme().spacing.x2s)
-                  .gap(cx.theme().spacing.xs)
+                  .my(size.container_gap())
+                  .gap(size.component_gap())
                   .justify_end()
                   .children(presets.into_iter().enumerate().map(|(ix, preset)| {
                     Button::new(("preset", ix))

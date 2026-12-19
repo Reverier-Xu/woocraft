@@ -14,8 +14,8 @@ use gpui::{
 use super::super::{ChatMessageLayout, ChatMessagePlugin};
 use crate::{
   ActiveTheme, Divider, Easing, IterationCount, Keyframe, Keyframes, Label, MarkdownCursor,
-  Sizable, Size, StyledExt as _, Timing, Transition, TransitionId, WidgetGroup, animate_keyframes,
-  default_font, duration, h_flex, transition, v_flex,
+  Sizable, Size, StyleSized as _, StyledExt as _, Timing, Transition, TransitionId, WidgetGroup,
+  animate_keyframes, default_font, duration, h_flex, transition, v_flex,
 };
 
 /// Key of the built-in default layout plugin.
@@ -58,7 +58,6 @@ fn build_layout(layout: ChatMessageLayout, window: &mut Window, cx: &mut App) ->
 
   let id_prefix = context.id;
   let size = context.size;
-  let spacing = cx.theme().spacing;
   let muted_foreground = cx.theme().muted_foreground;
   let avatar_size = size.component_height();
 
@@ -137,7 +136,7 @@ fn build_layout(layout: ChatMessageLayout, window: &mut Window, cx: &mut App) ->
   let header = h_flex()
     .w_full()
     .min_w_0()
-    .gap(spacing.xs)
+    .component_gap(size)
     .children(header_leading)
     .when_some(author, |this, author| {
       this.child(Label::new(author).font_semibold().flex_shrink_0())
@@ -154,7 +153,6 @@ fn build_layout(layout: ChatMessageLayout, window: &mut Window, cx: &mut App) ->
       .w(avatar_size)
       .flex_shrink_0()
       .items_center()
-      .gap(spacing.x2s)
       .child(avatar.with_size(size))
   });
 
@@ -172,24 +170,29 @@ fn build_layout(layout: ChatMessageLayout, window: &mut Window, cx: &mut App) ->
     )
   };
 
+  let footer_right = h_flex()
+    .flex_shrink_0()
+    .items_center()
+    .container_gap(size)
+    .when(show_actions, |this| {
+      this.when_some(actions, |this, actions| this.child(actions))
+    })
+    .children(footer_trailing);
+
   let footer = h_flex()
     .w_full()
     .min_w_0()
     .min_h(size.component_height())
     .items_center()
-    .gap(spacing.xs)
+    .container_gap(size)
     .children(footer_leading)
-    .when(show_actions, |this| {
-      this.when_some(actions, |this, actions| {
-        this.child(div().flex_shrink_0().child(actions))
-      })
-    })
-    .children(footer_trailing);
+    .child(div().flex_1())
+    .child(footer_right);
 
   let body = v_flex()
     .w_full()
     .min_w_0()
-    .gap(spacing.x2s)
+    .container_gap(size)
     .children(body_leading)
     .when_some(markdown, |this, markdown| this.child(markdown))
     .children(body_trailing)
@@ -198,7 +201,7 @@ fn build_layout(layout: ChatMessageLayout, window: &mut Window, cx: &mut App) ->
   let column = v_flex()
     .flex_1()
     .min_w_0()
-    .gap(spacing.x2s)
+    .container_gap(size)
     .children(column_leading)
     .when(has_header, |this| this.child(header))
     .child(body)
@@ -218,9 +221,9 @@ fn build_layout(layout: ChatMessageLayout, window: &mut Window, cx: &mut App) ->
     })
     .items_start()
     .w_full()
-    .gap(spacing.md)
-    .px(spacing.md)
-    .py(spacing.x2s)
+    .gap(size.em(1.0))
+    .px(size.em(1.0))
+    .container_py(size)
     .text_size(size.text_size())
     .text_color(cx.theme().foreground)
     .refine_style(&style)

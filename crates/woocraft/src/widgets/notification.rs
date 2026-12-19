@@ -705,7 +705,6 @@ impl NotificationCard {
 impl RenderOnce for NotificationCard {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let icon_color = self.data.type_.color(cx.theme());
-    let spacing = cx.theme().spacing;
     let icon = self.data.icon.unwrap_or_else(|| self.data.type_.icon());
     let progress_ratio = self.state.read(cx).progress_ratio(self.id);
 
@@ -806,7 +805,7 @@ impl RenderOnce for NotificationCard {
         this.child(
           div()
             .w_full()
-            .h(spacing.x3s)
+            .h(self.size.track_thickness())
             .rounded(px(1.))
             .bg(crate::track_color(cx.theme()))
             .child(
