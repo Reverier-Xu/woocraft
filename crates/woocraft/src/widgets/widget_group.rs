@@ -117,13 +117,19 @@ impl WidgetGroupChildStyle {
       .when_some(self.variant, |this, variant| this.with_variant(variant))
       .when_some(self.size, |this, size| this.with_size(size))
       .when(self.outline, |this| this.outline(true));
-    if self.hide_leading {
+    // A middle child faces a neighbour on both sides, so the two strips are
+    // independent, not exclusive: `else if` would leave the trailing border
+    // in place and stack it on top of the group's divider.
+    let button = if self.hide_leading {
       if horizontal {
         button.border_l_0()
       } else {
         button.border_t_0()
       }
-    } else if self.hide_trailing {
+    } else {
+      button
+    };
+    if self.hide_trailing {
       if horizontal {
         button.border_r(px(0.))
       } else {
