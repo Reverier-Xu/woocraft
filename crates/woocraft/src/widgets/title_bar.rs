@@ -79,7 +79,8 @@ impl Global for TitleBarGlobals {}
 fn normalized_locale_list<I, L>(locales: I) -> Vec<String>
 where
   I: IntoIterator<Item = L>,
-  L: AsRef<str>, {
+  L: AsRef<str>,
+{
   let mut normalized = Vec::new();
   for locale in locales {
     let locale = normalize_locale(locale.as_ref());
@@ -238,7 +239,8 @@ impl TitleBar {
   pub fn languages<I, L>(mut self, languages: I) -> Self
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>, {
+    L: AsRef<str>,
+  {
     self.languages = Some(normalized_locale_list(languages));
     self
   }
@@ -334,7 +336,8 @@ impl TitleBar {
   pub fn set_languages_override<I, L>(languages: I, cx: &mut App)
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>, {
+    L: AsRef<str>,
+  {
     cx.default_global::<TitleBarGlobals>().languages_override =
       Some(normalized_locale_list(languages));
   }
@@ -457,6 +460,8 @@ impl RenderOnce for WindowControls {
     let is_linux = cfg!(target_os = "linux");
     let is_windows = cfg!(target_os = "windows");
 
+    // macOS has native traffic lights; the caller does not draw this widget
+    // there (see the `#title-bar-actions` row in `TitleBar::render`).
     if cfg!(target_os = "macos") {
       return div().id("window-controls");
     }
@@ -923,7 +928,14 @@ impl RenderOnce for TitleBar {
                   }),
               )
             })
-            .child(WindowControls { on_close_window }),
+            // macOS draws its own traffic lights outside the client area, so
+            // there is nothing to place here. Pushing an empty placeholder
+            // would still count as a child and add one `container_gap` to the
+            // right of the last toolbar button, on top of the container
+            // padding `#title-bar` already applies.
+            .when(!is_macos, |this| {
+              this.child(WindowControls { on_close_window })
+            }),
         ),
     )
   }
