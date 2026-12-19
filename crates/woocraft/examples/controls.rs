@@ -1166,13 +1166,62 @@ impl ControlsWindow {
             .child(Avatar::new().name("Charlie").medium())
             .child(Avatar::new().name("Eve").large()),
         )
+        .child(div().text_sm().child("Avatar · image"))
+        .child(
+          h_flex()
+            .items_center()
+            .gap_4()
+            .child(
+              Avatar::new()
+                .name("Ada Lovelace")
+                .src("external/ada.jpg")
+                .small(),
+            )
+            .child(
+              Avatar::new()
+                .name("Grace Hopper")
+                .src("external/grace.jpg")
+                .medium(),
+            )
+            .child(
+              Avatar::new()
+                .name("Katherine Johnson")
+                .src("external/katherine.jpg")
+                .large(),
+            )
+            // A path the example's asset source does not serve: the image
+            // fails to load and the tile falls back to the initials.
+            .child(
+              Avatar::new()
+                .name("Missing Photo")
+                .src("external/missing.jpg")
+                .medium(),
+            ),
+        )
         .child(div().text_sm().child("AvatarGroup"))
+        .child(
+          h_flex().items_center().gap_4().child(
+            AvatarGroup::new()
+              .id("avatar-group-photos")
+              .child(Avatar::new().name("Ada Lovelace").src("external/ada.jpg"))
+              .child(Avatar::new().name("Grace Hopper").src("external/grace.jpg"))
+              .child(
+                Avatar::new()
+                  .name("Katherine Johnson")
+                  .src("external/katherine.jpg"),
+              )
+              .child(Avatar::new())
+              .child(Avatar::new().name("David"))
+              .medium(),
+          ),
+        )
         .child(
           h_flex()
             .items_center()
             .gap_4()
             .child(
               AvatarGroup::new()
+                .id("avatar-group-small")
                 .child(Avatar::new().name("Alice"))
                 .child(Avatar::new().name("Bob"))
                 .child(Avatar::new())
@@ -1181,6 +1230,7 @@ impl ControlsWindow {
             )
             .child(
               AvatarGroup::new()
+                .id("avatar-group-medium")
                 .child(Avatar::new().name("Alice"))
                 .child(Avatar::new().name("Bob"))
                 .child(Avatar::new())
@@ -1189,6 +1239,7 @@ impl ControlsWindow {
             )
             .child(
               AvatarGroup::new()
+                .id("avatar-group-large")
                 .child(Avatar::new().name("Alice"))
                 .child(Avatar::new().name("Bob"))
                 .child(Avatar::new())
@@ -1199,6 +1250,7 @@ impl ControlsWindow {
         .child(
           h_flex().items_center().gap_4().child(
             AvatarGroup::new()
+              .id("avatar-group-ellipsis")
               .child(Avatar::new().name("Alice"))
               .child(Avatar::new().name("Bob"))
               .child(Avatar::new().name("Charlie"))
@@ -1653,8 +1705,12 @@ fn setup_inspector_renderer(cx: &mut App) {
 }
 
 fn main() {
+  let assets = woocraft::CombinedSource::new()
+    .with(woocraft::Assets)
+    .with(support::ExampleAssets);
+
   gpui_platform::application()
-    .with_assets(woocraft::Assets)
+    .with_assets(assets)
     .run(|cx: &mut App| {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);

@@ -21,3 +21,51 @@ pub fn window_options(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::WindowOptions
     ..TitleBar::window_options()
   }
 }
+
+/// Serves the example-owned images under `examples/assets/`.
+///
+/// The crate's own [`AssetSource`](gpui::AssetSource) only embeds
+/// `crates/woocraft/src/assets`, so an example that wants a real picture — an
+/// avatar photo, a markdown image — brings its own source and combines it with
+/// [`woocraft::Assets`]. `external/` is the prefix those files live under, the
+/// same one `icon_external` and `markdown` use.
+#[allow(dead_code)] // only the examples that show a picture use it
+pub struct ExampleAssets;
+
+#[allow(dead_code)]
+impl gpui::AssetSource for ExampleAssets {
+  fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+    // Public-domain portraits: Ada Lovelace (Wikimedia Commons), Grace Hopper
+    // and Katherine Johnson (US Navy / NASA). Square crops, 128 px, so the
+    // repository carries a few kilobytes each.
+    const AVATARS: &[(&str, &[u8])] = &[
+      (
+        "external/ada.jpg",
+        include_bytes!("../assets/external/ada.jpg"),
+      ),
+      (
+        "external/grace.jpg",
+        include_bytes!("../assets/external/grace.jpg"),
+      ),
+      (
+        "external/katherine.jpg",
+        include_bytes!("../assets/external/katherine.jpg"),
+      ),
+    ];
+
+    Ok(
+      AVATARS
+        .iter()
+        .find(|(asset, _)| *asset == path)
+        .map(|(_, bytes)| std::borrow::Cow::Borrowed(*bytes)),
+    )
+  }
+
+  fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+    Ok(vec![
+      gpui::SharedString::from("external/ada.jpg"),
+      gpui::SharedString::from("external/grace.jpg"),
+      gpui::SharedString::from("external/katherine.jpg"),
+    ])
+  }
+}

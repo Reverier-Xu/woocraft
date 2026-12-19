@@ -4,12 +4,12 @@ use std::{
 };
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Subscription, Window, div, px,
+  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, SharedString,
+  Size as GpuiSize, Styled, Subscription, Window, div, px,
 };
 use jiff::ZonedDateTime;
 use woocraft::{
-  ActiveTheme, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
+  ActiveTheme, Avatar, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
   CHAT_MESSAGE_ACTION_EMOJI_REACTION, CHAT_MESSAGE_ACTION_REPLY, ChatMessageData, ChatMessageEvent,
   ChatMessageStore, FluentEmoji, Input, InputEvent, InputState, Scroll, Selectable, Theme,
   ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
@@ -44,7 +44,7 @@ const CHECKLIST: &str = r##"Checklist for the release:
 | Markdown body | Done |
 | Chat message | Done |
 
-- [x] Avatar with initials
+- [x] Avatar with initials or a real picture
 - [x] Reactions at the tail of the message
 - [x] A header on every message
 
@@ -56,6 +56,31 @@ avatar, author and timestamp.";
 const LATER: &str = "A message sent later shows its own header as well.";
 
 const FOLLOW_UP: &str = "A message from another author, also with its own header.";
+
+/// The portrait an author shows in this example, when one is supplied.
+///
+/// The photos are example-owned assets (see `support::ExampleAssets`); the
+/// rest of the cast falls back to the initials avatar, which is what exercises
+/// both paths in the same list.
+fn avatar_for(author: &str) -> Option<Avatar> {
+  let src = match author {
+    "Ada Lovelace" => "external/ada.jpg",
+    "Grace Hopper" => "external/grace.jpg",
+    "Katherine Johnson" => "external/katherine.jpg",
+    _ => return None,
+  };
+
+  Some(Avatar::new().name(author.to_string()).src(src))
+}
+
+/// Message data for `author`, with their portrait when the example has one.
+fn message(author: &str, body: impl Into<SharedString>) -> ChatMessageData {
+  let data = ChatMessageData::new(author, body);
+  match avatar_for(author) {
+    Some(avatar) => data.avatar(avatar),
+    None => data,
+  }
+}
 
 const IDENTITIES: &[&str] = &[
   "Ada Lovelace",
@@ -203,7 +228,7 @@ impl ChatWindow {
     let store = cx.new(|_| ChatMessageStore::new("chat-log").register_default());
     store.update(cx, |store, cx| {
       store.push(
-        ChatMessageData::new("Ada Lovelace", REPLY)
+        message("Ada Lovelace", REPLY)
           .timestamp(zoned("2026-12-19T12:04:00+08:00[Asia/Shanghai]"))
           .label("maintainer")
           .reaction(FluentEmoji::ThumbsUp, 3)
@@ -211,7 +236,7 @@ impl ChatWindow {
         cx,
       );
       store.push(
-        ChatMessageData::new("Grace Hopper", CHECKLIST)
+        message("Grace Hopper", CHECKLIST)
           .timestamp(zoned("2026-12-19T12:09:00+08:00[Asia/Shanghai]"))
           .label("reviewer")
           .reaction(FluentEmoji::CheckMarkButton, 2),
@@ -219,20 +244,19 @@ impl ChatWindow {
       );
       // Grace again, with her own header.
       store.push(
-        ChatMessageData::new("Grace Hopper", CONTINUATION)
+        message("Grace Hopper", CONTINUATION)
           .timestamp(zoned("2026-12-19T12:11:00+08:00[Asia/Shanghai]"))
           .reaction(FluentEmoji::FoldedHands, 1),
         cx,
       );
       // Grace again, later, also with its own header.
       store.push(
-        ChatMessageData::new("Grace Hopper", LATER)
-          .timestamp(zoned("2026-12-19T12:30:00+08:00[Asia/Shanghai]")),
+        message("Grace Hopper", LATER).timestamp(zoned("2026-12-19T12:30:00+08:00[Asia/Shanghai]")),
         cx,
       );
       // Another author, also with a header.
       store.push(
-        ChatMessageData::new("Katherine Johnson", FOLLOW_UP)
+        message("Katherine Johnson", FOLLOW_UP)
           .timestamp(zoned("2026-12-19T12:40:00+08:00[Asia/Shanghai]")),
         cx,
       );
@@ -397,14 +421,14 @@ impl ChatWindow {
       if rng.below(2) == 0 {
         // Instant: push the whole message at once.
         let _ = store.update_in(cx, |store, _, cx| {
-          store.push(ChatMessageData::new(author, body).timestamp(timestamp), cx);
+          store.push(message(&author, body).timestamp(timestamp), cx);
         });
         return;
       }
 
       // Streaming: insert the row, then append chunks at a varying rate.
-      let message = ChatMessageData::new(author, "").timestamp(timestamp);
-      let Ok(id) = store.update_in(cx, |store, _, cx| store.start_stream(message, cx)) else {
+      let row = message(&author, "").timestamp(timestamp);
+      let Ok(id) = store.update_in(cx, |store, _, cx| store.start_stream(row, cx)) else {
         return;
       };
 
@@ -503,8 +527,12 @@ impl Render for ChatWindow {
 }
 
 fn main() {
+  let assets = woocraft::CombinedSource::new()
+    .with(woocraft::Assets)
+    .with(support::ExampleAssets);
+
   gpui_platform::application()
-    .with_assets(woocraft::Assets)
+    .with_assets(assets)
     .run(|cx: &mut App| {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
