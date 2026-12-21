@@ -14,6 +14,13 @@
 //! - [`element`] is the component itself: block rendering plus the [`Markdown`]
 //!   element and its builder.
 
+use crate::Size;
+
+/// Markdown body text sits at the default 1em (Medium) tier, so document-level
+/// containers (code blocks, quotes, tables, image placeholders) derive their
+/// size geometry from it.
+pub(super) const DOCUMENT_SIZE: Size = Size::Medium;
+
 mod cursor;
 mod element;
 mod palette;

@@ -148,10 +148,11 @@ use gpui::{
 };
 
 use super::{
+  DOCUMENT_SIZE,
   element::inline_code_pad_x,
   parser::{MarkdownBlockQuoteKind, MarkdownInline},
 };
-use crate::{HighlightTheme, Size, Theme, ThemeSpacing, default_font, step, toward_surface};
+use crate::{HighlightTheme, Theme, ThemeSpacing, default_font, step, toward_surface};
 
 pub(super) struct MarkdownPalette {
   pub(super) foreground: Hsla,
@@ -172,7 +173,11 @@ pub(super) struct MarkdownPalette {
   pub(super) danger: Hsla,
   pub(super) syntax: Arc<HighlightTheme>,
   pub(super) mono_family: SharedString,
+  /// Container radius for code blocks, quotes, tables and image surfaces.
   pub(super) radius: Rems,
+  /// Component radius for inline code boxes, which are inline components
+  /// rather than container surfaces.
+  pub(super) inline_code_radius: Rems,
   /// Border color of inputs and code surfaces, matching [`crate::Editor`].
   pub(super) input_border: Hsla,
   /// Row stripe of alternating table rows, matching
@@ -242,6 +247,7 @@ impl MarkdownPalette {
       syntax: HighlightTheme::from_theme(theme),
       mono_family: default_font().family,
       radius: theme.radius_container,
+      inline_code_radius: theme.radius,
       input_border: theme.input,
       table_stripe: theme.table_stripe,
       table_head_foreground: theme.sunken_foreground,
@@ -251,7 +257,7 @@ impl MarkdownPalette {
       list_marker: toward_surface(theme.background, theme.primary, step::TOWARD),
       list_marker_hovered: theme.primary,
       spacing: theme.spacing,
-      code_line_height: Size::Medium.text_line_height(),
+      code_line_height: DOCUMENT_SIZE.text_line_height(),
     }
   }
 

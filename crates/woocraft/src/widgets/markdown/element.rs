@@ -66,6 +66,7 @@ use gpui::{
 use ropey::Rope;
 
 use super::{
+  DOCUMENT_SIZE,
   cursor::{MarkdownCursor, TextEndCursor},
   palette::{CodeBoxes, InlineRender, MarkdownPalette},
   parser::{
@@ -79,8 +80,8 @@ use super::{
 };
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable as _, Divider, HighlightTheme,
-  MenuExt as _, PopupMenu, PopupMenuItem, Scroll, Sizable as _, Size, StyledExt as _,
-  SyntaxHighlighter, h_flex, t, v_flex,
+  Icon, IconLabel, IconName, MenuExt as _, PopupMenu, PopupMenuItem, Scroll, Sizable as _, Size,
+  StyleSized as _, StyledExt as _, SyntaxHighlighter, Tooltip, h_flex, t, v_flex,
 };
 
 /// Callback type used by [`Markdown::on_link_click`].
@@ -221,7 +222,7 @@ pub(super) fn render_inlines(
     ranges: built.code_ranges.clone(),
     fill: ctx.palette.inline_code_background,
     border: ctx.palette.border,
-    radius: ctx.palette.radius,
+    radius: ctx.palette.inline_code_radius,
     line_height: body_line_height(window),
   });
 
@@ -405,8 +406,7 @@ fn render_block(
       v_flex()
         .w_full()
         .mb(ctx.palette.spacing.sm)
-        .px(ctx.palette.spacing.sm)
-        .py(ctx.palette.spacing.sm)
+        .component_padding(DOCUMENT_SIZE)
         .rounded(ctx.palette.radius)
         .border_l_3()
         .border_color(accent)
@@ -476,10 +476,10 @@ pub(super) fn render_code_block(
   block: &MarkdownCodeBlock, ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
   trailing: bool,
 ) -> AnyElement {
-  // Each code block consumes two ids: the horizontally scrollable body and
-  // the copy button, which are siblings.
+  // Each code block consumes four ids: the horizontally scrollable body, the
+  // copy button, the selectable code text, and the header's language label.
   let id = *ids;
-  *ids += 2;
+  *ids += 4;
 
   let language = block.language.as_deref().unwrap_or("");
   let runs = highlighted_runs(language, &block.code, &ctx.palette.syntax);
@@ -506,16 +506,28 @@ pub(super) fn render_code_block(
 
   let copy_button = ctx.copy_code_button.then(|| {
     let code = block.code.clone();
+    let copy_label = t!("markdown.copy_code");
     Button::new(ElementId::NamedInteger(
       ctx.id_prefix.clone(),
       id as u64 + 1,
     ))
-    .label(t!("markdown.copy_code"))
-    .small()
+    .icon(Icon::new(IconName::Copy))
+    .with_size(DOCUMENT_SIZE)
     .flat()
+    .tooltip(move |window, cx| Tooltip::new(copy_label.clone()).build(window, cx))
     .on_click(move |_, _, cx| {
       cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
     })
+  });
+
+  let language_label = (!language.is_empty()).then(|| {
+    IconLabel::new(ElementId::NamedInteger(
+      ctx.id_prefix.clone(),
+      id as u64 + 3,
+    ))
+    .icon(Icon::new(IconName::Code))
+    .label(language.to_string())
+    .with_size(DOCUMENT_SIZE)
   });
 
   let show_header = !language.is_empty() || copy_button.is_some();
@@ -538,18 +550,13 @@ pub(super) fn render_code_block(
           .w_full()
           .items_center()
           .justify_between()
-          .px(ctx.palette.spacing.sm)
-          .py(ctx.palette.spacing.x2s)
+          .container_size(DOCUMENT_SIZE)
+          .container_gap(DOCUMENT_SIZE)
+          .bg(ctx.palette.table_header_background)
+          .text_color(ctx.palette.table_head_foreground)
           .border_b_1()
           .border_color(ctx.palette.input_border)
-          .when(!language.is_empty(), |row| {
-            row.child(
-              div()
-                .text_xs()
-                .text_color(ctx.palette.muted_foreground)
-                .child(language.to_string()),
-            )
-          })
+          .when_some(language_label, |row, label| row.child(label))
           .when_some(copy_button, |row, button| row.child(button)),
       )
     })
@@ -562,8 +569,7 @@ pub(super) fn render_code_block(
             .flex_none()
             .whitespace_nowrap()
             .min_w_full()
-            .px(ctx.palette.spacing.sm)
-            .py(ctx.palette.spacing.xs)
+            .component_padding(DOCUMENT_SIZE)
             .child(
               // Code is selectable through the same path as prose.
               selectable_text(
@@ -812,8 +818,6 @@ pub(super) fn inline_code_pad_x(rem_size: Pixels) -> Pixels {
   pad.max(px(0.))
 }
 
-/// Horizontal padding of one table cell, matching `Size::container_px`.
-pub(super) const TABLE_CELL_PX: f32 = 0.75;
 /// Narrowest a measured column may become, so a one-character column still
 /// reads as a column.
 pub(super) const TABLE_MIN_COLUMN_WIDTH: f32 = 4.0;
@@ -883,7 +887,7 @@ fn render_image_placeholder(url: &str, title: &str, ctx: &RenderContext<'_>) -> 
     .w_full()
     .mb(ctx.block_margin())
     .gap(ctx.palette.spacing.x2s)
-    .p(ctx.palette.spacing.sm)
+    .component_padding(DOCUMENT_SIZE)
     .rounded(ctx.palette.radius)
     .border_1()
     .border_dashed()

@@ -308,9 +308,9 @@ fn reply_plugin(jump: ReplyJump) -> ChatMessagePlugin {
           jump_trigger.trigger(Some(target_id.clone()), window, cx);
         })
         // Same box as a markdown blockquote (left accent, recessed surface,
-        // radius, insets), with the accent color taken from the primary.
-        .px(theme.spacing.sm)
-        .py(theme.spacing.sm)
+        // container radius and component padding), with the accent color taken
+        // from the primary.
+        .component_padding(Size::Medium)
         .rounded(theme.radius_container)
         .border_l_3()
         .border_color(theme.primary)

@@ -13,13 +13,12 @@ use gpui::{
 };
 
 use super::{
-  element::{
-    RenderContext, TABLE_CELL_PX, TABLE_MAX_COLUMN_WIDTH, TABLE_MIN_COLUMN_WIDTH, render_inlines,
-  },
+  DOCUMENT_SIZE,
+  element::{RenderContext, TABLE_MAX_COLUMN_WIDTH, TABLE_MIN_COLUMN_WIDTH, render_inlines},
   palette::{InlineRender, MarkdownPalette},
   parser::{MarkdownAlignment, MarkdownTable, MarkdownTableRow},
 };
-use crate::{ActiveTheme as _, Scroll, StyledExt as _, h_flex, v_flex};
+use crate::{ActiveTheme as _, Scroll, StyleSized as _, StyledExt as _, h_flex, v_flex};
 
 pub(super) fn measure_table_columns(
   table: &MarkdownTable, alignments: &[MarkdownAlignment], window: &Window, cx: &App,
@@ -27,7 +26,7 @@ pub(super) fn measure_table_columns(
   let rem_size = window.rem_size();
   let text_style = window.text_style();
   let font_size = text_style.font_size.to_pixels(rem_size);
-  let padding = rems(TABLE_CELL_PX * 2.).to_pixels(rem_size);
+  let padding = rems(DOCUMENT_SIZE.component_px().0 * 2.).to_pixels(rem_size);
   let min_width = rems(TABLE_MIN_COLUMN_WIDTH).to_pixels(rem_size);
   let max_width = rems(TABLE_MAX_COLUMN_WIDTH).to_pixels(rem_size);
   let palette = MarkdownPalette::new(cx.theme());
@@ -226,8 +225,7 @@ fn render_table_row(
         .flex_shrink_0()
         .flex_grow(grow)
         .min_w(width)
-        .px(rems(TABLE_CELL_PX))
-        .py_2()
+        .component_padding(DOCUMENT_SIZE)
         .flex()
         .when(matches!(alignment, MarkdownAlignment::Center), |this| {
           this.justify_center()
