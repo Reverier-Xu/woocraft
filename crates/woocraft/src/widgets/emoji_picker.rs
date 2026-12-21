@@ -108,8 +108,7 @@ impl EmojiPicker {
   /// popover is open, following [`Popover::trigger`].
   pub fn trigger<T>(mut self, trigger: T) -> Self
   where
-    T: Selectable + IntoElement + 'static,
-  {
+    T: Selectable + IntoElement + 'static, {
     self.trigger = Some(Box::new(move |is_open, _, _| {
       let selected = trigger.is_selected();
       trigger.selected(selected || is_open).into_any_element()

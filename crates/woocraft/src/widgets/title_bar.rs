@@ -79,8 +79,7 @@ impl Global for TitleBarGlobals {}
 fn normalized_locale_list<I, L>(locales: I) -> Vec<String>
 where
   I: IntoIterator<Item = L>,
-  L: AsRef<str>,
-{
+  L: AsRef<str>, {
   let mut normalized = Vec::new();
   for locale in locales {
     let locale = normalize_locale(locale.as_ref());
@@ -239,8 +238,7 @@ impl TitleBar {
   pub fn languages<I, L>(mut self, languages: I) -> Self
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>,
-  {
+    L: AsRef<str>, {
     self.languages = Some(normalized_locale_list(languages));
     self
   }
@@ -336,8 +334,7 @@ impl TitleBar {
   pub fn set_languages_override<I, L>(languages: I, cx: &mut App)
   where
     I: IntoIterator<Item = L>,
-    L: AsRef<str>,
-  {
+    L: AsRef<str>, {
     cx.default_global::<TitleBarGlobals>().languages_override =
       Some(normalized_locale_list(languages));
   }

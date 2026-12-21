@@ -146,8 +146,7 @@ pub fn v_virtual_list<R, V>(
 ) -> VirtualList
 where
   R: IntoElement,
-  V: Render,
-{
+  V: Render, {
   virtual_list(view, id, Axis::Vertical, item_sizes, f)
 }
 
@@ -165,8 +164,7 @@ pub fn h_virtual_list<R, V>(
 ) -> VirtualList
 where
   R: IntoElement,
-  V: Render,
-{
+  V: Render, {
   virtual_list(view, id, Axis::Horizontal, item_sizes, f)
 }
 
@@ -176,8 +174,7 @@ pub(crate) fn virtual_list<R, V>(
 ) -> VirtualList
 where
   R: IntoElement,
-  V: Render,
-{
+  V: Render, {
   virtual_list_impl(
     view,
     id,
@@ -202,8 +199,7 @@ pub fn virtual_list_with_handle<R, V>(
 ) -> VirtualList
 where
   R: IntoElement,
-  V: Render,
-{
+  V: Render, {
   virtual_list_impl(view, id, axis, item_sizes, f, scroll_handle.clone(), false)
 }
 
@@ -214,8 +210,7 @@ fn virtual_list_impl<R, V>(
 ) -> VirtualList
 where
   R: IntoElement,
-  V: Render,
-{
+  V: Render, {
   let id: ElementId = id.into();
   let render_range = move |visible_range, window: &mut Window, cx: &mut App| {
     view.update(cx, |this, cx| {

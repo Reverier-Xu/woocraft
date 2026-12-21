@@ -269,13 +269,13 @@ impl RenderOnce for Avatar {
     /// a wash composites onto whatever is behind it, and here that is another
     /// avatar rather than the page. An opaque tile also gives the glyph a
     /// surface to be solved against: `foreground_for` keeps the accent's hue at
-    /// the body-text ratio on the tile, where the accent's own fill tone reached
-    /// only about 3:1 on it.
+    /// the body-text ratio on the tile, where the accent's own fill tone
+    /// reached only about 3:1 on it.
     fn tile_colors(accent: Hsla, cx: &App) -> (Hsla, Hsla) {
       let theme = cx.theme();
       let page = hct_of_hsla(theme.background).tone();
-      // A ratio, not a tone delta, so the tile steps the same amount off a light
-      // page and a dark one.
+      // A ratio, not a tone delta, so the tile steps the same amount off a
+      // light page and a dark one.
       let tone = Contrast::contrasting_tone(page, Contrast::TRACK).unwrap_or(page);
       let accent = hct_of_hsla(accent);
       let hue = accent.hue();

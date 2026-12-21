@@ -25,7 +25,6 @@ pub enum StrokeStyle {
 
 pub fn origin_point<T>(x: T, y: T, origin: Point<T>) -> Point<T>
 where
-  T: Default + Clone + Debug + PartialEq + Add<Output = T>,
-{
+  T: Default + Clone + Debug + PartialEq + Add<Output = T>, {
   point(x, y) + origin
 }

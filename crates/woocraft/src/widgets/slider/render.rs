@@ -334,8 +334,7 @@ impl Slider {
   pub fn preview<E, F>(mut self, builder: F) -> Self
   where
     E: IntoElement,
-    F: Fn(SliderPreview, &mut Window, &mut App) -> E + 'static,
-  {
+    F: Fn(SliderPreview, &mut Window, &mut App) -> E + 'static, {
     self.preview = Some(Box::new(move |preview, window, cx| {
       builder(preview, window, cx).into_any_element()
     }));
