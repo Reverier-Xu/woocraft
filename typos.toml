@@ -1,0 +1,11 @@
+[files]
+# Mirrors .gitignore so explicit path checks (`typos --force-exclude` etc.)
+# skip generated artifacts too. Locale tables and bundled assets are data, not
+# prose: non-English translations and emoji slugs would trip the English
+# dictionary.
+extend-exclude = [
+  "target",
+  "crates/woocraft/locales",
+  "crates/woocraft/src/assets",
+  "crates/woocraft/examples/assets",
+]

@@ -1,0 +1,12 @@
+[files]
+include = [
+  "Cargo.toml",
+  "crates/**/*.toml",
+  "tombi.toml",
+  "rustfmt.toml",
+]
+
+[format.rules]
+key-value-equals-sign-alignment = true
+line-ending                     = "lf"
+trailing-comment-alignment      = true

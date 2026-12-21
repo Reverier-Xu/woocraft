@@ -47,8 +47,26 @@ jobs:
           toolchain: nightly
           components: rustfmt, clippy
 
+      - name: install tombi
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tombi
+
+      - name: install typos
+        uses: taiki-e/install-action@v2
+        with:
+          tool: typos
+
       - name: cache cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: check toml formatting and lint
+        run: |
+          tombi format --offline --check .
+          tombi lint --offline .
+
+      - name: check spelling
+        run: typos --force-exclude .
 
       - name: check formatting
         run: cargo +nightly fmt --all --check

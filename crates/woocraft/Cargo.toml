@@ -1,32 +1,206 @@
 [package]
-build       = "build.rs"
-description = "GPUI components lib for Woocraft design system."
 name        = "woocraft"
+description = "GPUI components lib for Woocraft design system."
+build       = "build.rs"
 
-authors      = { workspace = true }
+version      = { workspace = true }
 edition      = { workspace = true }
+rust-version = { workspace = true }
+readme       = { workspace = true }
 homepage     = { workspace = true }
+repository   = { workspace = true }
 license      = { workspace = true }
 publish      = { workspace = true }
-readme       = { workspace = true }
-repository   = { workspace = true }
-rust-version = { workspace = true }
-version      = { workspace = true }
+
+[features]
+default               = ["markdown", "resources", "terminal", "tree-sitter-languages"]
+# Task list markers reuse `Checkbox`, which draws its check glyph from the
+# embedded icon set, so the markdown component needs `resources` to render a
+# checked task.
+markdown              = ["dep:pulldown-cmark", "resources"]
+media                 = [
+  "dep:glutin",
+  "dep:libmpv2",
+  "dep:libmpv2-sys",
+  "dep:raw-window-handle",
+]
+resources             = ["dep:rust-embed", "dep:zstd"]
+terminal              = ["dep:woocraft-terminal"]
+tray                  = [
+  "dep:crossbeam-channel",
+  "dep:objc2",
+  "dep:objc2-foundation",
+  "image/ico",
+  "image/png",
+]
+tree-sitter-languages = [
+  "dep:tree-sitter-agda",
+  "dep:tree-sitter-astro-next",
+  "dep:tree-sitter-bash",
+  "dep:tree-sitter-c",
+  "dep:tree-sitter-c-sharp",
+  "dep:tree-sitter-cmake",
+  "dep:tree-sitter-cpp",
+  "dep:tree-sitter-css",
+  "dep:tree-sitter-diff",
+  "dep:tree-sitter-elixir",
+  "dep:tree-sitter-embedded-template",
+  "dep:tree-sitter-go",
+  "dep:tree-sitter-graphql",
+  "dep:tree-sitter-haskell",
+  "dep:tree-sitter-html",
+  "dep:tree-sitter-java",
+  "dep:tree-sitter-javascript",
+  "dep:tree-sitter-jsdoc",
+  "dep:tree-sitter-json",
+  "dep:tree-sitter-julia",
+  "dep:tree-sitter-kotlin-sg",
+  "dep:tree-sitter-lua",
+  "dep:tree-sitter-make",
+  "dep:tree-sitter-md",
+  "dep:tree-sitter-ocaml",
+  "dep:tree-sitter-php",
+  "dep:tree-sitter-proto",
+  "dep:tree-sitter-python",
+  "dep:tree-sitter-ql",
+  "dep:tree-sitter-ql-dbscheme",
+  "dep:tree-sitter-razor",
+  "dep:tree-sitter-regex",
+  "dep:tree-sitter-ruby",
+  "dep:tree-sitter-rust",
+  "dep:tree-sitter-scala",
+  "dep:tree-sitter-sequel",
+  "dep:tree-sitter-svelte-next",
+  "dep:tree-sitter-swift",
+  "dep:tree-sitter-toml-ng",
+  "dep:tree-sitter-typescript",
+  "dep:tree-sitter-verilog",
+  "dep:tree-sitter-yaml",
+  "dep:tree-sitter-zig",
+]
 
 [lib]
 doctest = false
+
+[[example]]
+name              = "button"
+required-features = ["resources"]
+
+[[example]]
+name              = "chart_bar_candlestick"
+required-features = ["resources"]
+
+[[example]]
+name              = "chart_line_area"
+required-features = ["resources"]
+
+[[example]]
+name              = "chart_pie"
+required-features = ["resources"]
+
+[[example]]
+name              = "chat_message"
+required-features = ["markdown", "resources"]
+
+[[example]]
+name              = "code_editor"
+required-features = ["resources"]
+
+[[example]]
+name              = "color_picker"
+required-features = ["resources"]
+
+[[example]]
+name              = "controls"
+required-features = ["resources"]
+
+[[example]]
+name              = "dialog"
+required-features = ["resources"]
+
+[[example]]
+name              = "dock"
+required-features = ["resources"]
+
+[[example]]
+name              = "editor"
+required-features = ["resources"]
+
+[[example]]
+name              = "form"
+required-features = ["resources"]
+
+[[example]]
+name              = "icon_external"
+required-features = ["resources"]
+
+[[example]]
+name              = "loading"
+required-features = ["resources"]
+
+[[example]]
+name              = "markdown"
+required-features = ["markdown", "resources"]
+
+[[example]]
+name              = "menu"
+required-features = ["resources"]
+
+[[example]]
+name              = "motion"
+required-features = ["resources"]
+
+[[example]]
+name              = "pagination"
+required-features = ["resources"]
+
+[[example]]
+name              = "palette"
+required-features = ["resources"]
+
+[[example]]
+name              = "player"
+required-features = ["media", "resources"]
+
+[[example]]
+name              = "resizable"
+required-features = ["resources"]
+
+[[example]]
+name              = "slider"
+required-features = ["resources"]
+
+[[example]]
+name              = "table"
+required-features = ["resources"]
+
+[[example]]
+name              = "terminal_dock"
+required-features = ["resources", "terminal"]
+
+[[example]]
+name              = "terminal_headless"
+required-features = ["terminal"]
+
+[[example]]
+name              = "terminal"
+required-features = ["resources", "terminal"]
+
+[[example]]
+name              = "tree"
+required-features = ["resources"]
 
 [dependencies]
 aho-corasick                  = { workspace = true }
 anyhow                        = { workspace = true }
 async-channel                 = { workspace = true }
-jiff                          = { workspace = true }
 crossbeam-channel             = { workspace = true, optional = true }
 enum-iterator                 = { workspace = true }
 gpui                          = { workspace = true }
 gpui-macros                   = { workspace = true }
 gpui_sum_tree                 = { workspace = true }
 image                         = { workspace = true }
+jiff                          = { workspace = true }
 libmpv2                       = { workspace = true, optional = true }
 libmpv2-sys                   = { workspace = true, optional = true }
 lsp-types                     = { workspace = true }
@@ -91,27 +265,30 @@ woocraft-colors   = { workspace = true }
 woocraft-terminal = { workspace = true, optional = true }
 
 # For assets embedding, optional and workspace to avoid unnecessary dependency for users who don't need it.
-rust-embed    = { workspace = true, optional = true }
-rust-i18n     = { workspace = true }
-zstd          = { workspace = true, optional = true }
+rust-embed = { workspace = true, optional = true }
+rust-i18n  = { workspace = true }
+zstd       = { workspace = true, optional = true }
 
 [dev-dependencies]
-rfd  = { workspace = true, features = ["xdg-portal"] }
-toml = { workspace = true }
-tracing-subscriber = { workspace = true, features = [
-  "env-filter",
-  "fmt",
-] }
+rfd                = { workspace = true, features = ["xdg-portal"] }
+toml               = { workspace = true }
+tracing-subscriber = {
+  workspace = true,
+  features  = [
+    "env-filter",
+    "fmt",
+  ]
+}
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# `gpui_platform` is re-exported from `woocraft`; the Wayland/X11 windowing
-# backends are Linux-only, so request those features here rather than on every
-# target.
-gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 # OpenGL context for the `media` feature's GPU video transport. Linux only;
 # other platforms report the composition transport as unsupported and stay on
 # the software path.
-glutin = { workspace = true, optional = true, features = ["egl", "wayland"] }
+glutin            = { workspace = true, features = ["egl", "wayland"], optional = true }
+# `gpui_platform` is re-exported from `woocraft`; the Wayland/X11 windowing
+# backends are Linux-only, so request those features here rather than on every
+# target.
+gpui_platform     = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 raw-window-handle = { workspace = true, optional = true }
 
 # Stream combinators for the portal's change signal (already in the tree via
@@ -120,213 +297,47 @@ futures = { workspace = true }
 # The tray service and the reduced-motion preference read from the XDG portal,
 # both asynchronous. `proxy` is for the calls we make (`StatusNotifierWatcher`,
 # the portal Settings interface) and `service` serves the tray's own objects.
-zbus = { workspace = true, features = ["proxy", "service"] }
+zbus    = { workspace = true, features = ["proxy", "service"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { workspace = true, features = ["font-kit"] }
-objc2 = { workspace = true, optional = true }
+gpui_platform    = { workspace = true, features = ["font-kit"] }
+objc2            = { workspace = true, optional = true }
 # Not optional: the reduced-motion preference reads
 # `NSWorkspace.accessibilityDisplayShouldReduceMotion` during `woocraft::init`,
 # which must work without the `tray` feature. gpui's own macOS backend already
 # compiles this crate with the same features, so keeping it unconditional costs
 # nothing.
-objc2-app-kit = { workspace = true, features = [
-  "NSApplication",
-  "NSImage",
-  "NSMenu",
-  "NSMenuItem",
-  "NSStatusBar",
-  "NSStatusItem",
-  "NSWorkspace",
-] }
-objc2-foundation = { workspace = true, optional = true, features = [
-  "NSData",
-  "NSString",
-] }
+objc2-app-kit    = {
+  workspace = true,
+  features  = [
+    "NSApplication",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSStatusBar",
+    "NSStatusItem",
+    "NSWorkspace",
+  ]
+}
+objc2-foundation = {
+  workspace = true,
+  features  = [
+    "NSData",
+    "NSString",
+  ],
+  optional  = true
+}
 
 [target.'cfg(target_os = "windows")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit"] }
-windows = { workspace = true, features = [
-  "Win32_Foundation",
-  "Win32_UI_Shell",
-  "Win32_UI_WindowsAndMessaging",
-  "Win32_Graphics_Gdi",
-  "Win32_System_Threading",
-  "Win32_System_LibraryLoader",
-] }
-
-
-[[example]]
-name              = "button"
-required-features = ["resources"]
-
-[[example]]
-name              = "chart_bar_candlestick"
-required-features = ["resources"]
-
-[[example]]
-name              = "chart_line_area"
-required-features = ["resources"]
-
-[[example]]
-name              = "chart_pie"
-required-features = ["resources"]
-
-[[example]]
-name              = "chat_message"
-required-features = ["resources", "markdown"]
-
-[[example]]
-name              = "code_editor"
-required-features = ["resources"]
-
-[[example]]
-name              = "color_picker"
-required-features = ["resources"]
-
-[[example]]
-name              = "controls"
-required-features = ["resources"]
-
-[[example]]
-name              = "dialog"
-required-features = ["resources"]
-
-[[example]]
-name              = "dock"
-required-features = ["resources"]
-
-[[example]]
-name              = "editor"
-required-features = ["resources"]
-
-[[example]]
-name              = "form"
-required-features = ["resources"]
-
-[[example]]
-name              = "icon_external"
-required-features = ["resources"]
-
-[[example]]
-name              = "loading"
-required-features = ["resources"]
-
-[[example]]
-name              = "markdown"
-required-features = ["resources", "markdown"]
-
-[[example]]
-name              = "menu"
-required-features = ["resources"]
-
-[[example]]
-name              = "motion"
-required-features = ["resources"]
-
-[[example]]
-name              = "pagination"
-required-features = ["resources"]
-
-[[example]]
-name              = "palette"
-required-features = ["resources"]
-
-[[example]]
-name              = "player"
-required-features = ["resources", "media"]
-
-[[example]]
-name              = "resizable"
-required-features = ["resources"]
-
-[[example]]
-name              = "slider"
-required-features = ["resources"]
-
-[[example]]
-name              = "table"
-required-features = ["resources"]
-
-[[example]]
-name              = "terminal_dock"
-required-features = ["resources", "terminal"]
-
-[[example]]
-name              = "terminal_headless"
-required-features = ["terminal"]
-
-[[example]]
-name              = "terminal"
-required-features = ["resources", "terminal"]
-
-[[example]]
-name              = "tree"
-required-features = ["resources"]
-
-[features]
-default = ["resources", "tree-sitter-languages", "terminal", "markdown"]
-# Task list markers reuse `Checkbox`, which draws its check glyph from the
-# embedded icon set, so the markdown component needs `resources` to render a
-# checked task.
-markdown = ["dep:pulldown-cmark", "resources"]
-media = [
-  "dep:libmpv2",
-  "dep:libmpv2-sys",
-  "dep:glutin",
-  "dep:raw-window-handle",
-]
-resources = ["dep:rust-embed", "dep:zstd"]
-terminal = ["dep:woocraft-terminal"]
-tray = [
-  "dep:crossbeam-channel",
-  "image/png",
-  "image/ico",
-  "dep:objc2",
-  "dep:objc2-foundation",
-]
-tree-sitter-languages = [
-  "dep:tree-sitter-agda",
-  "dep:tree-sitter-astro-next",
-  "dep:tree-sitter-bash",
-  "dep:tree-sitter-c",
-  "dep:tree-sitter-c-sharp",
-  "dep:tree-sitter-cmake",
-  "dep:tree-sitter-cpp",
-  "dep:tree-sitter-css",
-  "dep:tree-sitter-diff",
-  "dep:tree-sitter-elixir",
-  "dep:tree-sitter-embedded-template",
-  "dep:tree-sitter-go",
-  "dep:tree-sitter-graphql",
-  "dep:tree-sitter-haskell",
-  "dep:tree-sitter-html",
-  "dep:tree-sitter-java",
-  "dep:tree-sitter-javascript",
-  "dep:tree-sitter-jsdoc",
-  "dep:tree-sitter-json",
-  "dep:tree-sitter-julia",
-  "dep:tree-sitter-kotlin-sg",
-  "dep:tree-sitter-lua",
-  "dep:tree-sitter-make",
-  "dep:tree-sitter-md",
-  "dep:tree-sitter-ocaml",
-  "dep:tree-sitter-php",
-  "dep:tree-sitter-proto",
-  "dep:tree-sitter-python",
-  "dep:tree-sitter-ql",
-  "dep:tree-sitter-ql-dbscheme",
-  "dep:tree-sitter-razor",
-  "dep:tree-sitter-regex",
-  "dep:tree-sitter-ruby",
-  "dep:tree-sitter-rust",
-  "dep:tree-sitter-scala",
-  "dep:tree-sitter-sequel",
-  "dep:tree-sitter-svelte-next",
-  "dep:tree-sitter-swift",
-  "dep:tree-sitter-toml-ng",
-  "dep:tree-sitter-typescript",
-  "dep:tree-sitter-verilog",
-  "dep:tree-sitter-yaml",
-  "dep:tree-sitter-zig",
-]
+windows       = {
+  workspace = true,
+  features  = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+  ]
+}
