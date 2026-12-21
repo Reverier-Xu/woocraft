@@ -46,6 +46,13 @@
       carries a highlight generation, plays a motion keyframe flash on the row
       background — `theme.primary` at 20% alpha, two flashes over 900 ms —
       keyed by the generation so a repeated jump replays it.
+  - Unified the chat message row padding: both the default layout plugin and
+    the basic host layout used `px(size.em(1.0))` horizontally with
+    `container_py(size)` vertically; both now use `container_padding(size)` so
+    a row has the same `Size`-token inset on all four sides.
+  - The example's message scroll area now pads its inner container (`px_6`)
+    so the message list matches the horizontal inset of the header and
+    composer bars now that rows no longer carry a 1em horizontal inset.
   - The application owns the reply/jump state and behavior: `reply_to`,
     `scroll_handle` (passed to `Scroll::scroll_handle`), `jump_anchors` and
     `highlight_seq`. Clicking reply snapshots the target, focuses the input

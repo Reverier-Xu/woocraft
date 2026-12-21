@@ -784,7 +784,7 @@ impl Render for ChatWindow {
             .scroll_handle(&self.scroll_handle)
             .flex_1()
             .min_h_0()
-            .child(v_flex().w_full().py_4().child(self.store.clone())),
+            .child(v_flex().w_full().px_6().py_4().child(self.store.clone())),
         )
         .children(reply_bar)
         .child(
