@@ -35,7 +35,8 @@
       (`ChatMessageContext::extension::<ReplyTarget>`), snapshotted by the
       application as `{ id, author, source }`;
     - the quote rendered in the generic `body_leading` slot as a plain-text
-      preview: an arrow-back icon (primary), the quoted author's smaller
+      preview: the reply icon (`IconName::ArrowReply`, the same icon as the
+      reply action button, in primary), the quoted author's smaller
       avatar (`Size::smaller`), the author label and the original's first line
       truncated to one line with an ellipsis; the container mirrors the
       markdown blockquote box (`spacing.sm` insets, `radius_container`,

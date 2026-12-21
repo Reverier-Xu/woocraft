@@ -279,7 +279,7 @@ struct ReplyJump {
 ///   (`ChatMessageContext::extension`), written by the application through
 ///   `ChatMessageData::set_extension`;
 /// - the quote is rendered in the generic `body_leading` slot as a plain-text
-///   preview of the original: an arrow-back icon, a smaller avatar, the quoted
+///   preview of the original: the reply icon, a smaller avatar, the quoted
 ///   author and the original's first line truncated with an ellipsis, inside a
 ///   container styled like a markdown blockquote (recessed surface, left
 ///   accent, radius, insets) whose accent is the primary color;
@@ -317,7 +317,7 @@ fn reply_plugin(jump: ReplyJump) -> ChatMessagePlugin {
         .bg(theme.muted)
         .gap(theme.spacing.xs)
         .child(
-          Icon::new(IconName::ArrowLeft)
+          Icon::new(IconName::ArrowReply)
             .text_color(theme.primary)
             .flex_shrink_0(),
         )
