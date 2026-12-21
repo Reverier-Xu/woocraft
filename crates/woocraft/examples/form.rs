@@ -1,14 +1,11 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Window, div, px, rems,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, rems,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable, Field, Input, InputState, Label,
   NumberInput, Scroll, Selectable, Sizable as _, StyledExt, Switch, Theme, ThemeMode, TitleBar,
   WindowBorder, h_flex, h_form, v_flex, v_form,
 };
-
-mod support;
 
 struct FormWindow {
   name_state: Entity<InputState>,
@@ -282,10 +279,9 @@ fn main() {
       woocraft::init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1080.), px(760.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), FormWindow::view)
+          .open_window(TitleBar::window_options(), FormWindow::view)
           .await
           .expect("open form demo window failed");
 

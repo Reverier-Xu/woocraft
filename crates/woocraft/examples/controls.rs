@@ -1,7 +1,6 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, Menu, ParentElement, Render,
-  ScrollStrategy, SharedString, Size as GpuiSize, Styled, Subscription, Task, Window, div,
-  prelude::FluentBuilder as _, px,
+  App, AppContext, Context, Entity, IntoElement, Menu, ParentElement, Render, ScrollStrategy,
+  SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::{ToSpan, ZonedDateTime, civil::Date};
 use woocraft::{
@@ -1734,10 +1733,9 @@ fn main() {
         },
       ]);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(680.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), ControlsWindow::view)
+          .open_window(TitleBar::window_options(), ControlsWindow::view)
           .await
           .expect("open controls demo window failed");
 

@@ -1,9 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-  IntoElement, KeyBinding, Menu, MenuItem, ParentElement, Render, SharedString, Size as GpuiSize,
-  Styled, Subscription, Window, actions, div, px,
+  App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+  KeyBinding, Menu, MenuItem, ParentElement, Render, SharedString, Styled, Subscription, Window,
+  actions, div, px,
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, CodeEditor, DockArea, EditorEvent, EditorState, IconName, Panel,
@@ -12,8 +12,6 @@ use woocraft::{
 };
 #[cfg(debug_assertions)]
 use woocraft::{Scroll, StyledExt};
-
-mod support;
 
 // ----- Actions -------------------------------------------------------------
 
@@ -881,10 +879,9 @@ fn main() {
       // Menu names are i18n keys, which AppMenuBar translates.
       cx.set_menus(app_menus(true));
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1400.), px(900.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), CodeEditorApp::view)
+          .open_window(TitleBar::window_options(), CodeEditorApp::view)
           .await
           .expect("open code editor window failed");
 

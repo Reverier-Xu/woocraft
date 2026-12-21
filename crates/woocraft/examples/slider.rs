@@ -6,16 +6,14 @@
 //! ```
 
 use gpui::{
-  AnyElement, App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _,
-  Render, Styled as _, Window, div,
+  AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+  Styled as _, Window, div,
 };
 use woocraft::{
   ActiveTheme as _, Label, Sizable as _, Size, Slider, SliderEvent, SliderOrigin, SliderPreview,
   SliderPreviewTrigger, SliderState, StyleSized, Theme, ThemeMode, TitleBar, WindowBorder, init,
   v_flex,
 };
-
-mod support;
 
 struct SliderDemo {
   volume: Entity<SliderState>,
@@ -230,10 +228,9 @@ fn main() {
       cx.activate(true);
       Theme::set_mode(ThemeMode::Dark, cx);
 
-      let bounds = Bounds::centered(None, gpui::Size::new(gpui::px(720.0), gpui::px(520.0)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), |_window, cx| {
+          .open_window(TitleBar::window_options(), |_window, cx| {
             cx.new(SliderDemo::new)
           })
           .await

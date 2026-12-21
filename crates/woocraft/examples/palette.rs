@@ -5,17 +5,14 @@
 //! eyeball palette tweaks before committing them to `ThemeTokens::default`.
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, Hsla, IntoElement, ParentElement, Render,
-  Size as GpuiSize, Styled, Window, black, canvas, div, fill, point, prelude::FluentBuilder as _,
-  px, relative, size, white,
+  App, AppContext, Bounds, Context, Entity, Hsla, IntoElement, ParentElement, Render, Styled,
+  Window, black, canvas, div, fill, point, prelude::FluentBuilder as _, px, relative, size, white,
 };
 use woocraft::{
   ActiveTheme, Button, Scroll, Selectable, Sizable, StyledExt, SyntaxTokenHues, Theme, ThemeMode,
   TitleBar, WindowBorder, h_flex, v_flex,
 };
 use woocraft_colors::{Hct, HctSolver, Tone};
-
-mod support;
 
 struct PaletteWindow;
 
@@ -661,10 +658,9 @@ fn main() {
       woocraft::init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1100.), px(760.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), PaletteWindow::view)
+          .open_window(TitleBar::window_options(), PaletteWindow::view)
           .await
           .expect("open palette window failed");
 

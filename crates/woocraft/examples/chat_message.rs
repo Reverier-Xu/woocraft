@@ -6,9 +6,9 @@ use std::{
 };
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement,
-  Render, ScrollAnchor, ScrollHandle, SharedString, Size as GpuiSize,
-  StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
+  App, AppContext, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render,
+  ScrollAnchor, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+  Window, div,
 };
 use jiff::ZonedDateTime;
 use woocraft::{
@@ -823,10 +823,9 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(900.), px(760.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), |window, cx| {
+          .open_window(TitleBar::window_options(), |window, cx| {
             ChatWindow::view(window, cx)
           })
           .await

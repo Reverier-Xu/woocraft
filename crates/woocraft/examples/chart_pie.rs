@@ -1,6 +1,6 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Window, WindowBounds, WindowOptions, div, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+  WindowOptions, div, px,
 };
 use woocraft::{
   ActiveTheme, PieChart, Selectable, StyledExt, Theme, ThemeMode, h_flex, init, v_flex,
@@ -159,16 +159,11 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1080.), px(800.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              ..Default::default()
-            },
-            |_window, cx| ChartWindow::view(cx),
-          )
+          .open_window(WindowOptions::default(), |_window, cx| {
+            ChartWindow::view(cx)
+          })
           .await
           .expect("open pie chart demo window failed");
 

@@ -1,13 +1,10 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Window, div, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Label, Pagination, Selectable, Sizable as _, StyledExt,
   Theme, ThemeMode, TitleBar, WindowBorder, h_flex, v_flex,
 };
-
-mod support;
 
 #[derive(Default)]
 struct PaginationWindow {
@@ -126,10 +123,9 @@ fn main() {
       woocraft::init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(680.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), PaginationWindow::view)
+          .open_window(TitleBar::window_options(), PaginationWindow::view)
           .await
           .expect("open pagination demo window failed");
 

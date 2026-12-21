@@ -1,6 +1,6 @@
 use gpui::{
-  AnyElement, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render,
-  Size as GpuiSize, Styled, Window, WindowBounds, WindowOptions, div, px,
+  AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
+  Window, WindowOptions, div, px,
 };
 use woocraft::{
   ActiveTheme, Selectable, StyledExt, Theme, ThemeMode, h_flex, h_resizable, init, resizable_panel,
@@ -113,16 +113,11 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1080.), px(760.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              ..Default::default()
-            },
-            |_window, cx| ResizableWindow::view(cx),
-          )
+          .open_window(WindowOptions::default(), |_window, cx| {
+            ResizableWindow::view(cx)
+          })
           .await
           .expect("open resizable demo window failed");
 

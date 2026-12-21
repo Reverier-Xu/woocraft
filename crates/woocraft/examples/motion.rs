@@ -19,8 +19,8 @@
 use std::time::Duration;
 
 use gpui::{
-  AnyElement, App, AppContext as _, Bounds, Context, IntoElement, ParentElement, Render, Styled,
-  Task, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, relative,
+  AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, Render, Styled, Task,
+  Window, WindowOptions, div, prelude::FluentBuilder as _, px, relative,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Easing, IterationCount, Keyframe, Keyframes,
@@ -654,12 +654,10 @@ fn main() {
       cx.activate(true);
       Theme::set_mode(ThemeMode::Dark, cx);
 
-      let bounds = Bounds::centered(None, gpui::Size::new(px(860.0), px(620.0)), cx);
       cx.spawn(async move |cx| {
         let window = cx
           .open_window(
             WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
               titlebar: Some(TitleBar::title_bar_options()),
               ..Default::default()
             },

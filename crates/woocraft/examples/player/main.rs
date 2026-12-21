@@ -83,7 +83,7 @@
 use std::time::Duration;
 
 use gpui::{
-  AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FontWeight,
+  AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight,
   InteractiveElement as _, IntoElement, ParentElement as _, Render,
   StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
   prelude::FluentBuilder as _, px, relative, rems,
@@ -96,9 +96,6 @@ use woocraft::{
   StyleSized, Switch, Theme, ThemeMode, TitleBar, Tooltip, Track, TrackKind, Transition,
   TransportControl, VideoTransport, WindowBorder, h_flex, init, v_flex,
 };
-
-#[path = "../support/mod.rs"]
-mod support;
 
 mod app;
 mod helpers;
@@ -388,10 +385,9 @@ fn main() {
       // bottom edge reads as broken layout rather than as scrollable content.
       Theme::set_scrollbar_show(ScrollbarShow::Always, cx);
 
-      let bounds = Bounds::centered(None, gpui::Size::new(px(960.0), px(640.0)), cx);
       let launch = launch.clone();
       cx.spawn(async move |cx| {
-        cx.open_window(support::window_options(bounds), move |_window, cx| {
+        cx.open_window(TitleBar::window_options(), move |_window, cx| {
           let launch = launch.clone();
           cx.new(|cx| PlayerApp::new(launch, cx))
         })

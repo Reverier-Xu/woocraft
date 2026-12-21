@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Subscription, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
+  Window, WindowOptions, div, prelude::FluentBuilder as _, px,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Column, ColumnFixed, ColumnSort, Input, InputState,
@@ -602,16 +602,9 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1200.), px(860.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              ..Default::default()
-            },
-            TableWindow::view,
-          )
+          .open_window(WindowOptions::default(), TableWindow::view)
           .await
           .expect("open table demo window failed");
 

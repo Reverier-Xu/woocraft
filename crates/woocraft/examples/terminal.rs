@@ -14,17 +14,15 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui::{
-  App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-  InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
-  Size as GpuiSize, Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
+  App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+  IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _, Window, actions,
+  div, prelude::FluentBuilder as _,
 };
 use woocraft::{
   ActiveTheme, Assets, LineContext, LinkProvider, LinkSpan, StyledExt as _, TerminalView,
-  TerminalViewEvent, TerminalViewOptions, h_flex, init, v_flex,
+  TerminalViewEvent, TerminalViewOptions, TitleBar, h_flex, init, v_flex,
 };
 use woocraft_terminal::{ChildStatus, SpawnOptions, TerminalBounds, TerminalSession};
-
-mod support;
 
 actions!(terminal_example, [Quit]);
 
@@ -258,10 +256,9 @@ fn main() {
       cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
       cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1000.), px(640.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), TerminalDemo::view)
+          .open_window(TitleBar::window_options(), TerminalDemo::view)
           .await
           .expect("open terminal example window failed");
 

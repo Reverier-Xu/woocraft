@@ -1,15 +1,12 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Window, div, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use woocraft::{
   ActiveTheme, Button, Markdown, ParsedMarkdown, Scroll, Selectable, Theme, ThemeMode, TitleBar,
   WindowBorder, h_flex, init, v_flex,
 };
-
-mod support;
 
 const SAMPLE: &str = r##"# Woocraft Markdown
 
@@ -237,10 +234,9 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(900.), px(760.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), |_window, cx| {
+          .open_window(TitleBar::window_options(), |_window, cx| {
             MarkdownWindow::view(cx)
           })
           .await

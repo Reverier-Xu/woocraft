@@ -1,14 +1,12 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
+  Window, div, prelude::FluentBuilder as _,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, IconName, PopupMenuItem, Selectable, Sizable,
   StyledExt, Theme, ThemeMode, TitleBar, Tree, TreeEvent, TreeItem, TreeState, WindowBorder,
   h_flex, init, v_flex,
 };
-
-mod support;
 
 fn demo_tree(expanded: bool) -> Vec<TreeItem> {
   vec![
@@ -282,10 +280,9 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(980.), px(700.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), TreeWindow::view)
+          .open_window(TitleBar::window_options(), TreeWindow::view)
           .await
           .expect("open tree demo window failed");
 

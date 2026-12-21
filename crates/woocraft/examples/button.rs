@@ -1,13 +1,10 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Window, div, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Disableable, Icon, IconName, Scroll, Selectable,
   Sizable as _, StyledExt, Theme, ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
 };
-
-mod support;
 
 #[derive(Default)]
 struct ButtonWindow {
@@ -159,10 +156,9 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(900.), px(620.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), |_window, cx| {
+          .open_window(TitleBar::window_options(), |_window, cx| {
             ButtonWindow::view(cx)
           })
           .await

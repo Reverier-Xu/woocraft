@@ -23,8 +23,6 @@ use woocraft::{
 };
 use woocraft_terminal::{SpawnOptions, TerminalBounds, TerminalSession};
 
-mod support;
-
 actions!(
   terminal_dock_example,
   [NewTerminal, RunBuildInTerminal, ClearActiveTerminal]
@@ -303,9 +301,8 @@ fn main() {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = gpui::Bounds::centered(None, gpui::Size::new(px(1180.), px(760.)), cx);
       cx.spawn(async move |cx| {
-        cx.open_window(support::window_options(bounds), TerminalDockDemo::view)
+        cx.open_window(TitleBar::window_options(), TerminalDockDemo::view)
           .await
           .expect("open terminal dock example window failed");
       })

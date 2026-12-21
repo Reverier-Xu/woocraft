@@ -1,6 +1,6 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Window, WindowBounds, WindowOptions, div, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+  WindowOptions, div,
 };
 use rust_embed::RustEmbed;
 use woocraft::{
@@ -86,16 +86,11 @@ fn main() {
 
       register_icon("external-star", "external/star.svg");
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(760.), px(420.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              ..Default::default()
-            },
-            |_window, cx| ExternalIconWindow::view(cx),
-          )
+          .open_window(WindowOptions::default(), |_window, cx| {
+            ExternalIconWindow::view(cx)
+          })
           .await
           .expect("open external icon demo window failed");
 

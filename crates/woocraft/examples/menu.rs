@@ -1,6 +1,6 @@
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Size as GpuiSize,
-  Styled, Window, WindowBounds, WindowOptions, div, px,
+  App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+  WindowOptions, div, px,
 };
 use woocraft::{
   ActiveTheme, Button, IconName, MenuExt as _, PopupMenuItem, StyledExt as _, ThemeMode,
@@ -139,16 +139,9 @@ fn main() {
       woocraft::init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(920.), px(640.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              window_bounds: Some(WindowBounds::Windowed(bounds)),
-              ..Default::default()
-            },
-            |_window, cx| MenuWindow::view(cx),
-          )
+          .open_window(WindowOptions::default(), |_window, cx| MenuWindow::view(cx))
           .await
           .expect("open menu demo window failed");
 

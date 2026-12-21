@@ -1,16 +1,13 @@
 use std::sync::Arc;
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-  IntoElement, Menu, MenuItem, ParentElement, Render, SharedString, Size as GpuiSize, Styled,
-  Window, actions, div, px,
+  App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+  Menu, MenuItem, ParentElement, Render, SharedString, Styled, Window, actions, div, px,
 };
 use woocraft::{
   ActiveTheme, AppMenuBar, DockArea, IconName, Panel, PanelEvent, Placement, PopupMenuItem,
   StyledExt as _, TitleBar, WindowBorder, v_flex,
 };
-
-mod support;
 
 actions!(
   dock_example_menu,
@@ -350,10 +347,9 @@ fn main() {
         },
       ]);
 
-      let bounds = Bounds::centered(None, GpuiSize::new(px(1200.), px(820.)), cx);
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(support::window_options(bounds), DockExample::view)
+          .open_window(TitleBar::window_options(), DockExample::view)
           .await
           .expect("open dock example window failed");
 

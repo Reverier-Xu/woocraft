@@ -401,6 +401,10 @@ impl TitleBar {
   /// the border, the rounded corners, the drop shadow and the resize edges.
   /// Without it the window has no frame at all.
   ///
+  /// `window_bounds` is deliberately left unset: the size and the placement of
+  /// the window stay the platform's default unless the caller adds bounds, as
+  /// the example below does.
+  ///
   /// ```no_run
   /// use gpui::{WindowBounds, WindowOptions};
   /// use woocraft::TitleBar;
