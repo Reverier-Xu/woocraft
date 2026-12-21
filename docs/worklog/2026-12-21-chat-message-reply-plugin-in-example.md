@@ -15,61 +15,85 @@
     exported from `plugins/mod.rs` or `chat_message.rs`, and the doc comments
     that listed the reply action were updated. The library has no reply
     concept, key or UI at all.
+  - Added a generated unique id to every `ChatMessageData`:
+    `ChatMessageData::id()` returns an opaque process-wide monotonic string
+    (`chat-message-<n>`), assigned in `ChatMessageData::new` and kept across
+    clones. `ChatMessageGroup` now namespaces the row element id (and the
+    row's markdown id prefix) with the message id instead of the row index, so
+    row element ids survive insertion and reordering, and plugins can read the
+    row id from `ChatMessageContext::data`.
   - The example now hand-writes an independent reply plugin using only the
     public plugin API:
-    - its own plugin key (`example.chat.plugin.reply`), action key
-      (`example.chat.action.reply`) and extension key
-      (`example.chat.ext.reply-target`);
-    - a reply button through `ChatMessageComposer::action_button`, emitting
-      the example's own action key via `ChatMessageActionContext::emit`;
+    - its own plugin key (`example.chat.plugin.reply`), action keys
+      (`example.chat.action.reply`, `example.chat.action.jump-to-message`) and
+      extension keys (`example.chat.ext.reply-target`,
+      `example.chat.ext.highlight`);
+    - a reply button through `ChatMessageComposer::action_button`; clicking
+      the quote emits the jump action with the quoted message's id through a
+      `ChatMessageComposer::action_trigger`;
     - the quoted message read from the generic extension map
-      (`ChatMessageContext::extension::<ReplyTarget>`);
-    - the quote rendered in the generic `body_leading` slot as a second,
-      read-only `Markdown` document with its own `id_prefix`,
-      `selectable(false)` and `copy_code_button(false)`, clamped through the
-      container (`max_h` + `overflow_hidden`).
-  - The application owns the reply state: `ChatWindow.reply_to:
-    Option<ReplyTarget>`; the reply action snapshots the target's author and
-    markdown source, focuses the input and shows a composer reply bar with a
-    Cancel button; `submit` attaches the target to the outgoing
-    `ChatMessageData` with `set_extension` before pushing it to the store.
-    The store is created with `.register_default().register_plugin(reply_plugin())`.
+      (`ChatMessageContext::extension::<ReplyTarget>`), snapshotted by the
+      application as `{ id, author, source }`;
+    - the quote rendered in the generic `body_leading` slot as a markdown
+      blockquote (`> **author**: <first line>…`), so it inherits the markdown
+      renderer's quote style (accent border, background, padding, radius)
+      instead of a hand-styled box; the quote document is read-only and keeps
+      only the original's first line plus an ellipsis;
+    - a `ChatMessageComposer::wrap` wrapper that attaches a gpui
+      `ScrollAnchor` (keyed by message id) to every row and, when the row
+      carries a highlight generation, plays a motion keyframe flash on the row
+      background — `theme.primary` at 20% alpha, two flashes over 900 ms —
+      keyed by the generation so a repeated jump replays it.
+  - The application owns the reply/jump state and behavior: `reply_to`,
+    `scroll_handle` (passed to `Scroll::scroll_handle`), `jump_anchors` and
+    `highlight_seq`. Clicking reply snapshots the target, focuses the input
+    and shows a composer reply bar (first line + ellipsis, with Cancel);
+    `submit` attaches the target with `set_extension`; the jump action bumps
+    the generation on the target row via `update_message` +
+    `set_extension` and scrolls to it through its `ScrollAnchor`.
 - **Findings from the exercise:**
-  - The plugin system is sufficient for a real reply feature: per-instance
-    plugins, `action_button` + generic action events, per-row extension state
-    and the `body_leading` slot cover the whole flow without any library
-    change.
+  - The plugin system is sufficient for a reply feature plus jump-to-original:
+    per-instance plugins, `action_button`, `action_trigger`, generic action
+    events, per-row extension state, the `body_leading` slot, `wrap` and the
+    motion helpers cover the whole flow without library changes.
+  - Reusing the markdown quote style via a blockquote source works and stays
+    consistent with every other quote, but the first line is raw markdown: a
+    leading `#`, `-` or fence marker in the original is rendered as such
+    inside the quote.
   - A plugin only sees its own row's context (`ChatMessageContext::data` and
-    extensions); it cannot read other rows. The application therefore has to
+    extensions); it cannot read other rows, so the application still has to
     snapshot the quoted message into the reply row's extension at send time,
     and a "live" quote that follows later edits to the original is not
-    expressible with the current API.
-  - The action event identifies the row by `usize` store index and
-    `ChatMessageData` has no stable id, so the application must look the
-    message up in `store.messages()`; this is fragile if the store ever gains
-    removal or reordering.
-  - A non-layout plugin cannot change how the host's own body `Markdown`
-    renders (e.g. make a reply row's body read-only or re-style quoted
-    blocks): slots only add elements and `wrap` only sees the finished
-    `AnyElement`; that would require replacing the layout via `set_layout`.
-    What works cleanly is the plugin configuring markdown it creates itself
-    (the quote's `selectable` / `copy_code_button` / `id_prefix`), which is
-    arguably the right boundary for a reply quote.
-  - There is no markdown clamp/max-lines API. Truncating the quoted source
-    breaks fences, tables and lists mid-block, so the example clamps the
-    container instead, which can clip mid-line or mid-block.
-  - Local toolchain drift: the installed nightly `rustfmt` rewraps comments in
-    ~40 unrelated files at this commit; those formatter-only changes are
-    committed separately as `:art: cargo fmt`.
+    expressible.
+  - Jump-to-row needed app-level scroll plumbing: `ScrollHandle::scroll_to_item`
+    only addresses direct children of the scroller, which the store's
+    `v_flex` wrapper prevents, so the example uses `ScrollAnchor` on the row
+    wrapper and shares the anchors between the plugin and the application.
+    A library-level "scroll to message id" helper would remove that glue.
+  - A non-layout plugin still cannot change how the host's own body `Markdown`
+    renders (slots only add elements, `wrap` only sees the finished
+    `AnyElement`); it can only configure markdown it creates itself, as the
+    quote does.
+  - `ChatMessageEvent::Action` still identifies the row by store index; the
+    example resolves the reply row from that index and looks messages up by id
+    for the jump payload. Carrying the message id in the event as well would
+    make the event index-independent.
 - **Verification:**
+  - `cargo +nightly fmt` — ran
   - `cargo check -p woocraft --example chat_message` — ok
+  - `cargo build` — ok
   - `cargo clippy --workspace --all-targets -- -D warnings` — ok
   - `cargo test --workspace` — ok (5 test suites, 0 failed)
   - GUI not run in this environment; the example still needs a visual pass
-    with `cargo run -p woocraft --example chat_message`.
+    with `cargo run -p woocraft --example chat_message` (reply quote styling,
+    jump scroll position, and the two-pulse highlight).
 - **Remaining / follow-ups:**
-  - Consider a stable id on `ChatMessageData` (and carrying it in
-    `ChatMessageEvent::Action`) if reply/edit/thread features are expected.
-  - Consider a markdown clamp/lines option or a way for a plugin to reach the
-    row's body `Markdown` if plugins should be able to alter body markdown
-    rendering without taking over the layout.
+  - Consider carrying the message id in `ChatMessageEvent::Action` and a
+    library-level scroll-to-message helper if reply/edit/thread features are
+    expected.
+  - Consider a way for a plugin to reach the row's body `Markdown` if plugins
+    should be able to alter body markdown rendering without taking over the
+    layout.
+  - Local toolchain drift: the installed nightly `rustfmt` rewraps comments in
+    unrelated files; those formatter-only changes are committed separately as
+    `:art: cargo fmt`.

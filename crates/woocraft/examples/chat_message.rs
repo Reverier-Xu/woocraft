@@ -1,19 +1,22 @@
 use std::{
-  collections::HashSet,
+  cell::RefCell,
+  collections::{HashMap, HashSet},
+  rc::Rc,
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use gpui::{
-  App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-  Size as GpuiSize, Styled, Subscription, Window, div, px,
+  App, AppContext, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement,
+  Render, ScrollAnchor, ScrollHandle, SharedString, Size as GpuiSize,
+  StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
 };
 use jiff::ZonedDateTime;
 use woocraft::{
   ActiveTheme, Avatar, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
   CHAT_MESSAGE_ACTION_EMOJI_REACTION, ChatMessageData, ChatMessageEvent, ChatMessagePlugin,
-  ChatMessageStore, FluentEmoji, Icon, IconName, Input, InputEvent, InputState, Label, Markdown,
-  Scroll, Selectable, Size, StyleSized as _, StyledExt as _, Theme, ThemeMode, TitleBar,
-  WindowBorder, h_flex, init, v_flex,
+  ChatMessageStore, Easing, FluentEmoji, Icon, IconName, Input, InputEvent, InputState, Keyframe,
+  Keyframes, Label, Markdown, Scroll, Selectable, Size, StyleSized as _, StyledExt as _, Theme,
+  ThemeMode, Timing, TitleBar, WindowBorder, animate_keyframes, h_flex, init, v_flex,
 };
 
 mod support;
@@ -220,8 +223,16 @@ const REPLY_PLUGIN: &str = "example.chat.plugin.reply";
 /// as an application would define it.
 const REPLY_ACTION: &str = "example.chat.action.reply";
 
+/// Action key emitted when a reply quote is clicked; its payload is the quoted
+/// message's id.
+const JUMP_ACTION: &str = "example.chat.action.jump-to-message";
+
 /// Extension key under which the reply plugin reads the quoted message.
 const REPLY_TARGET_EXTENSION: &str = "example.chat.ext.reply-target";
+
+/// Extension key carrying the highlight generation of a jump-to-message; the
+/// reply plugin flashes the row's background whenever the value changes.
+const HIGHLIGHT_EXTENSION: &str = "example.chat.ext.highlight";
 
 /// The message the local user is replying to, snapshotted when the reply
 /// action fires.
@@ -230,22 +241,32 @@ const REPLY_TARGET_EXTENSION: &str = "example.chat.ext.reply-target";
 /// extension and [`reply_plugin`] reads it back while composing the row.
 #[derive(Clone)]
 struct ReplyTarget {
+  /// Generated unique id of the quoted message, used to jump back to it.
+  id: SharedString,
   author: SharedString,
   source: SharedString,
 }
 
 impl ReplyTarget {
-  /// Single-line plain preview for the composer bar; the message row renders
-  /// the full original through [`Markdown`].
+  /// First line of the quoted markdown source plus an ellipsis; both the
+  /// composer bar and the reply quote keep only this much of the original.
   fn preview(&self) -> String {
-    const LIMIT: usize = 80;
-    let flat = self.source.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= LIMIT {
-      return flat;
-    }
-    let head: String = flat.chars().take(LIMIT).collect();
-    format!("{head}…")
+    let line = self
+      .source
+      .lines()
+      .map(str::trim)
+      .find(|line| !line.is_empty())
+      .unwrap_or_default();
+    format!("{line}…")
   }
+}
+
+/// Handles the reply plugin needs to jump to a quoted message: the message
+/// list's scroll handle and one scroll anchor per message id.
+#[derive(Clone)]
+struct ReplyJump {
+  scroll_handle: ScrollHandle,
+  anchors: Rc<RefCell<HashMap<SharedString, ScrollAnchor>>>,
 }
 
 /// Example-owned reply plugin, written with the public plugin API only.
@@ -257,43 +278,38 @@ impl ReplyTarget {
 /// - the quoted original comes from the generic `ChatMessageExtensions` map
 ///   (`ChatMessageContext::extension`), written by the application through
 ///   `ChatMessageData::set_extension`;
-/// - the quote is rendered in the generic `body_leading` slot as a second,
-///   read-only [`Markdown`] document with its own id namespace — a
-///   plugin-authored change to markdown rendering behavior rather than a
-///   rewrite of the reply's markdown source.
-fn reply_plugin() -> ChatMessagePlugin {
-  ChatMessagePlugin::new(REPLY_PLUGIN, |composer, _window, cx| {
+/// - the quote is rendered in the generic `body_leading` slot as a markdown
+///   blockquote, so it inherits the renderer's quote style (border, background,
+///   padding, radius) instead of hand-styling a box, and keeps only the
+///   original's first line plus an ellipsis;
+/// - clicking the quote emits the jump action with the quoted message id;
+/// - a `composer.wrap` wrapper attaches a `ScrollAnchor` to every row and plays
+///   the motion background flash — primary at 20% alpha, twice — for the row
+///   carrying a highlight generation.
+fn reply_plugin(jump: ReplyJump) -> ChatMessagePlugin {
+  ChatMessagePlugin::new(REPLY_PLUGIN, move |composer, _window, _cx| {
     let context = composer.context().clone();
 
     if let Some(target) = context.extension::<ReplyTarget>(REPLY_TARGET_EXTENSION) {
-      let quote = v_flex()
+      let jump_trigger =
+        composer.action_trigger(JUMP_ACTION, |context, window, cx| context.emit(window, cx));
+      let target_id = target.id.clone();
+      let quote = div()
+        .id(SharedString::from(format!("{}-reply-quote", context.id)))
         .w_full()
         .min_w_0()
-        .container_gap(context.size)
-        .pl(context.size.em(0.75))
-        .border_l_2()
-        .border_color(cx.theme().border)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+          jump_trigger.trigger(Some(target_id.clone()), window, cx);
+        })
         .child(
-          Label::new(format!("Replying to {}", target.author))
-            .font_semibold()
-            .text_color(cx.theme().muted_foreground),
-        )
-        // Clamp the quote so a long original does not push the reply body off
-        // screen. Clipping is the only "compact markdown" the renderer is
-        // given here: truncating the source would break fences, tables and
-        // lists mid-block.
-        .child(
-          div()
-            .w_full()
-            .min_w_0()
-            .max_h(context.size.em(5.0))
-            .overflow_hidden()
-            .child(
-              Markdown::new(target.source)
-                .id_prefix(SharedString::from(format!("{}-reply-quote", context.id)))
-                .selectable(false)
-                .copy_code_button(false),
-            ),
+          // Quoting through markdown source keeps the quote identical to every
+          // other blockquote the renderer draws; the document is read-only and
+          // keeps only the original's first line.
+          Markdown::new(format!("> **{}**: {}", target.author, target.preview()))
+            .id_prefix(SharedString::from(format!("{}-reply-quote-md", context.id)))
+            .selectable(false)
+            .copy_code_button(false),
         );
       composer.body_leading(quote);
     }
@@ -304,7 +320,60 @@ fn reply_plugin() -> ChatMessagePlugin {
         .icon(Icon::new(IconName::ArrowReply)),
       |context, window, cx| context.emit(window, cx),
     );
+
+    let row_id = context
+      .data
+      .as_ref()
+      .map(|data| data.id().clone())
+      .unwrap_or_else(|| context.id.clone());
+    let anchor = jump
+      .anchors
+      .borrow_mut()
+      .entry(row_id.clone())
+      .or_insert_with(|| ScrollAnchor::for_handle(jump.scroll_handle.clone()))
+      .clone();
+    let highlight = context.extension::<u64>(HIGHLIGHT_EXTENSION);
+    let size = context.size;
+    let frames = highlight_keyframes();
+    let timing = Timing::new(Duration::from_millis(900));
+    composer.wrap(move |element, window, cx| {
+      let mut wrapper = div()
+        .id(SharedString::from(format!("{row_id}-row-anchor")))
+        .w_full()
+        .anchor_scroll(Some(anchor.clone()));
+      if let Some(generation) = highlight {
+        let wave = animate_keyframes(
+          (
+            row_id.clone(),
+            SharedString::from(format!("highlight-{generation}")),
+          ),
+          &frames,
+          timing.clone(),
+          window,
+          cx,
+        )
+        .value;
+        wrapper = wrapper
+          .container_rounded(size)
+          .bg(cx.theme().primary.opacity(wave * 0.2));
+      }
+      wrapper.child(element).into_any_element()
+    });
   })
+}
+
+/// Keyframes for the jump highlight: the background flashes twice
+/// (off → full → off → full → off) so the eye catches the row it jumped to.
+fn highlight_keyframes() -> Keyframes<f32> {
+  Keyframes::try_new([
+    Keyframe::new(0.0, 0.0).ease(Easing::EaseInOut),
+    Keyframe::new(0.12, 1.0).ease(Easing::EaseInOut),
+    Keyframe::new(0.35, 0.0).ease(Easing::EaseInOut),
+    Keyframe::new(0.58, 1.0).ease(Easing::EaseInOut),
+    Keyframe::new(0.82, 0.0).ease(Easing::EaseInOut),
+    Keyframe::new(1.0, 0.0),
+  ])
+  .expect("highlight keyframes have valid offsets")
 }
 
 struct ChatWindow {
@@ -319,15 +388,30 @@ struct ChatWindow {
   my_reactions: HashSet<(usize, FluentEmoji)>,
   /// Message the local user is replying to; example-owned reply state.
   reply_to: Option<ReplyTarget>,
+  /// Scroll handle of the message list, so a reply quote can jump to the
+  /// original message.
+  scroll_handle: ScrollHandle,
+  /// Per-message scroll anchors, registered by the reply plugin's row wrapper.
+  jump_anchors: Rc<RefCell<HashMap<SharedString, ScrollAnchor>>>,
+  /// Monotonic generation of the jump highlight flash.
+  highlight_seq: u64,
   _subscriptions: Vec<Subscription>,
 }
 
 impl ChatWindow {
   fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
-    let store = cx.new(|_| {
+    let scroll_handle = ScrollHandle::default();
+    let jump_anchors: Rc<RefCell<HashMap<SharedString, ScrollAnchor>>> =
+      Rc::new(RefCell::new(HashMap::new()));
+    let store_scroll_handle = scroll_handle.clone();
+    let store_anchors = jump_anchors.clone();
+    let store = cx.new(move |_| {
       ChatMessageStore::new("chat-log")
         .register_default()
-        .register_plugin(reply_plugin())
+        .register_plugin(reply_plugin(ReplyJump {
+          scroll_handle: store_scroll_handle,
+          anchors: store_anchors,
+        }))
     });
     store.update(cx, |store, cx| {
       store.push(
@@ -456,6 +540,7 @@ impl ChatWindow {
                     .messages()
                     .get(*message)
                     .map(|data| ReplyTarget {
+                      id: data.id().clone(),
                       author: data.author().clone(),
                       source: data.markdown_source().clone(),
                     });
@@ -465,6 +550,31 @@ impl ChatWindow {
                 this.reply_to = Some(target);
                 this.input.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
+              }
+              JUMP_ACTION => {
+                let Some(target_id) = payload.as_ref() else {
+                  return;
+                };
+                let index = event_store
+                  .read(cx)
+                  .messages()
+                  .iter()
+                  .position(|data| data.id() == target_id);
+                let Some(index) = index else {
+                  return;
+                };
+                this.highlight_seq = this.highlight_seq.wrapping_add(1);
+                let generation = this.highlight_seq;
+                event_store.update(cx, |store, cx| {
+                  store.update_message(
+                    index,
+                    |data| data.set_extension(HIGHLIGHT_EXTENSION, generation),
+                    cx,
+                  );
+                });
+                if let Some(anchor) = this.jump_anchors.borrow().get(target_id).cloned() {
+                  anchor.scroll_to(window, cx);
+                }
               }
               _ => {}
             }
@@ -481,6 +591,9 @@ impl ChatWindow {
           .unwrap_or(0),
         my_reactions: HashSet::new(),
         reply_to: None,
+        scroll_handle,
+        jump_anchors,
+        highlight_seq: 0,
         _subscriptions: subscriptions,
       }
     })
@@ -545,7 +658,7 @@ impl ChatWindow {
 
       // Streaming: insert the row, then append chunks at a varying rate.
       let row = message(&author, "").timestamp(timestamp);
-      let Ok(id) = store.update_in(cx, |store, _, cx| store.start_stream(row, cx)) else {
+      let Ok(index) = store.update_in(cx, |store, _, cx| store.start_stream(row, cx)) else {
         return;
       };
 
@@ -560,11 +673,11 @@ impl ChatWindow {
         let rate = Duration::from_millis(20 + rng.next() % 90);
         cx.background_executor().timer(rate).await;
         let _ = store.update_in(cx, |store, _, cx| {
-          store.push_delta(id, chunk, cx);
+          store.push_delta(index, chunk, cx);
         });
       }
       let _ = store.update_in(cx, |store, _, cx| {
-        store.end_stream(id, cx);
+        store.end_stream(index, cx);
       });
     })
     .detach();
@@ -643,6 +756,7 @@ impl Render for ChatWindow {
         )
         .child(
           Scroll::vertical()
+            .scroll_handle(&self.scroll_handle)
             .flex_1()
             .min_h_0()
             .child(v_flex().w_full().py_4().child(self.store.clone())),

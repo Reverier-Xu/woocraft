@@ -56,6 +56,9 @@
 //!   emoji reaction feature, while an empty set gives basic hosting only
 //! - **Extensible action dispatch**: generic action events with opaque keys and
 //!   payloads, with no plugin-specific event variants in the framework
+//! - **Stable message ids**: every [`ChatMessageData`] gets a generated unique
+//!   id, exposed by [`ChatMessageData::id`]; a group namespaces its row element
+//!   ids with it, so they survive insertion and reordering
 //! - **Per-message header**: every row shows its own avatar, author, labels and
 //!   timestamp through the layout plugin
 //! - **Streaming updates**: [`ChatMessageStore`] is a stateful chat log whose
@@ -97,7 +100,11 @@ mod composer;
 mod plugin;
 mod plugins;
 
-use std::{collections::HashSet, rc::Rc};
+use std::{
+  collections::HashSet,
+  rc::Rc,
+  sync::atomic::{AtomicU64, Ordering},
+};
 
 pub use composer::*;
 use gpui::{
@@ -519,6 +526,18 @@ fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
   }
 }
 
+/// Returns a generated unique message id.
+///
+/// The ids are process-wide and monotonic, so two messages created anywhere
+/// never share one; they are opaque strings and should not be parsed.
+fn next_message_id() -> SharedString {
+  static NEXT: AtomicU64 = AtomicU64::new(1);
+  SharedString::from(format!(
+    "chat-message-{}",
+    NEXT.fetch_add(1, Ordering::Relaxed)
+  ))
+}
+
 /// One message's data for a [`ChatMessageGroup`].
 ///
 /// The group renders each message into a [`ChatMessage`] row with the header
@@ -532,8 +551,14 @@ fn render_basic_layout(layout: ChatMessageLayout, cx: &mut App) -> AnyElement {
 /// and re-parsed whenever it changes ([`ChatMessageData::set_markdown`] /
 /// [`ChatMessageData::push_markdown`]), which is what the streaming store
 /// uses.
+///
+/// Every message carries a generated unique [`ChatMessageData::id`], stable for
+/// the lifetime of the data: use it to refer to a message across renders (a
+/// reply target, a scroll anchor, a plugin payload) instead of its index in a
+/// store.
 #[derive(Clone)]
 pub struct ChatMessageData {
+  id: SharedString,
   author: SharedString,
   avatar: Option<Avatar>,
   timestamp: Option<ZonedDateTime>,
@@ -548,11 +573,13 @@ impl ChatMessageData {
   /// Creates message data with an author name and a markdown body source.
   ///
   /// An initials [`Avatar`] is derived from the author name when none is set
-  /// with [`ChatMessageData::avatar`].
+  /// with [`ChatMessageData::avatar`]. The message gets a generated unique id
+  /// (see [`ChatMessageData::id`]).
   pub fn new(author: impl Into<SharedString>, markdown: impl Into<SharedString>) -> Self {
     let author: SharedString = author.into();
     let source: SharedString = markdown.into();
     Self {
+      id: next_message_id(),
       author,
       avatar: None,
       timestamp: None,
@@ -562,6 +589,15 @@ impl ChatMessageData {
       parsed: Rc::new(ParsedMarkdown::parse(&source)),
       extensions: ChatMessageExtensions::default(),
     }
+  }
+
+  /// Returns the message's generated unique id.
+  ///
+  /// The id is assigned when the data is created and kept across clones, so
+  /// two rows never share an id and a message keeps its id when the store
+  /// around it changes.
+  pub fn id(&self) -> &SharedString {
+    &self.id
   }
 
   /// Marks this message as currently streaming (or finished).
@@ -752,7 +788,7 @@ impl RenderOnce for ChatMessageGroup {
     let mut rows: Vec<AnyElement> = Vec::with_capacity(messages.len());
 
     for (index, message) in messages.into_iter().enumerate() {
-      let row_id = SharedString::from(format!("{id}-{index}"));
+      let row_id = SharedString::from(format!("{id}-{}", message.id()));
       let row_context = message.clone();
       let body = Markdown::from_shared(message.parsed.clone()).id_prefix(row_id.clone());
 
