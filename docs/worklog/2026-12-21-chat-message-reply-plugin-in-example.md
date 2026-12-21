@@ -34,11 +34,13 @@
     - the quoted message read from the generic extension map
       (`ChatMessageContext::extension::<ReplyTarget>`), snapshotted by the
       application as `{ id, author, source }`;
-    - the quote rendered in the generic `body_leading` slot as a markdown
-      blockquote (`> **author**: <first line>…`), so it inherits the markdown
-      renderer's quote style (accent border, background, padding, radius)
-      instead of a hand-styled box; the quote document is read-only and keeps
-      only the original's first line plus an ellipsis;
+    - the quote rendered in the generic `body_leading` slot as a plain-text
+      preview: an arrow-back icon (primary), the quoted author's smaller
+      avatar (`Size::smaller`), the author label and the original's first line
+      truncated to one line with an ellipsis; the container mirrors the
+      markdown blockquote box (`spacing.sm` insets, `radius_container`,
+      `muted` surface, left accent) with the accent color taken from the
+      theme's `primary`;
     - a `ChatMessageComposer::wrap` wrapper that attaches a gpui
       `ScrollAnchor` (keyed by message id) to every row and, when the row
       carries a highlight generation, plays a motion keyframe flash on the row
@@ -56,10 +58,13 @@
     per-instance plugins, `action_button`, `action_trigger`, generic action
     events, per-row extension state, the `body_leading` slot, `wrap` and the
     motion helpers cover the whole flow without library changes.
-  - Reusing the markdown quote style via a blockquote source works and stays
-    consistent with every other quote, but the first line is raw markdown: a
-    leading `#`, `-` or fence marker in the original is rendered as such
-    inside the quote.
+  - Matching the markdown quote style without a markdown element means
+    re-building the blockquote box from public theme tokens
+    (`spacing.sm`, `radius_container`, `muted`, `primary`): the palette that
+    draws markdown blockquotes is `pub(super)`, so the example cannot share
+    it and the box would drift if the markdown quote styling changes. The
+    quote content itself is a plain-text first line, so the reply never pays
+    for a markdown parse or link/selection handling.
   - A plugin only sees its own row's context (`ChatMessageContext::data` and
     extensions); it cannot read other rows, so the application still has to
     snapshot the quoted message into the reply row's extension at send time,
@@ -72,8 +77,8 @@
     A library-level "scroll to message id" helper would remove that glue.
   - A non-layout plugin still cannot change how the host's own body `Markdown`
     renders (slots only add elements, `wrap` only sees the finished
-    `AnyElement`); it can only configure markdown it creates itself, as the
-    quote does.
+    `AnyElement`); it can only style or build elements it creates itself, as
+    the quote does.
   - `ChatMessageEvent::Action` still identifies the row by store index; the
     example resolves the reply row from that index and looks messages up by id
     for the jump payload. Carrying the message id in the event as well would

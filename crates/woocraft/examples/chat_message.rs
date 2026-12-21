@@ -15,7 +15,7 @@ use woocraft::{
   ActiveTheme, Avatar, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
   CHAT_MESSAGE_ACTION_EMOJI_REACTION, ChatMessageData, ChatMessageEvent, ChatMessagePlugin,
   ChatMessageStore, Easing, FluentEmoji, Icon, IconName, Input, InputEvent, InputState, Keyframe,
-  Keyframes, Label, Markdown, Scroll, Selectable, Size, StyleSized as _, StyledExt as _, Theme,
+  Keyframes, Label, Scroll, Selectable, Sizable as _, Size, StyleSized as _, StyledExt as _, Theme,
   ThemeMode, Timing, TitleBar, WindowBorder, animate_keyframes, h_flex, init, v_flex,
 };
 
@@ -278,23 +278,28 @@ struct ReplyJump {
 /// - the quoted original comes from the generic `ChatMessageExtensions` map
 ///   (`ChatMessageContext::extension`), written by the application through
 ///   `ChatMessageData::set_extension`;
-/// - the quote is rendered in the generic `body_leading` slot as a markdown
-///   blockquote, so it inherits the renderer's quote style (border, background,
-///   padding, radius) instead of hand-styling a box, and keeps only the
-///   original's first line plus an ellipsis;
+/// - the quote is rendered in the generic `body_leading` slot as a plain-text
+///   preview of the original: an arrow-back icon, a smaller avatar, the quoted
+///   author and the original's first line truncated with an ellipsis, inside a
+///   container styled like a markdown blockquote (recessed surface, left
+///   accent, radius, insets) whose accent is the primary color;
 /// - clicking the quote emits the jump action with the quoted message id;
 /// - a `composer.wrap` wrapper attaches a `ScrollAnchor` to every row and plays
 ///   the motion background flash — primary at 20% alpha, twice — for the row
 ///   carrying a highlight generation.
 fn reply_plugin(jump: ReplyJump) -> ChatMessagePlugin {
-  ChatMessagePlugin::new(REPLY_PLUGIN, move |composer, _window, _cx| {
+  ChatMessagePlugin::new(REPLY_PLUGIN, move |composer, _window, cx| {
     let context = composer.context().clone();
+    let theme = cx.theme();
 
     if let Some(target) = context.extension::<ReplyTarget>(REPLY_TARGET_EXTENSION) {
       let jump_trigger =
         composer.action_trigger(JUMP_ACTION, |context, window, cx| context.emit(window, cx));
       let target_id = target.id.clone();
-      let quote = div()
+      let avatar = avatar_for(&target.author)
+        .unwrap_or_else(|| Avatar::new().name(target.author.clone()))
+        .with_size(context.size.smaller());
+      let quote = h_flex()
         .id(SharedString::from(format!("{}-reply-quote", context.id)))
         .w_full()
         .min_w_0()
@@ -302,14 +307,34 @@ fn reply_plugin(jump: ReplyJump) -> ChatMessagePlugin {
         .on_click(move |_, window, cx| {
           jump_trigger.trigger(Some(target_id.clone()), window, cx);
         })
+        // Same box as a markdown blockquote (left accent, recessed surface,
+        // radius, insets), with the accent color taken from the primary.
+        .px(theme.spacing.sm)
+        .py(theme.spacing.sm)
+        .rounded(theme.radius_container)
+        .border_l_3()
+        .border_color(theme.primary)
+        .bg(theme.muted)
+        .gap(theme.spacing.xs)
         .child(
-          // Quoting through markdown source keeps the quote identical to every
-          // other blockquote the renderer draws; the document is read-only and
-          // keeps only the original's first line.
-          Markdown::new(format!("> **{}**: {}", target.author, target.preview()))
-            .id_prefix(SharedString::from(format!("{}-reply-quote-md", context.id)))
-            .selectable(false)
-            .copy_code_button(false),
+          Icon::new(IconName::ArrowLeft)
+            .text_color(theme.primary)
+            .flex_shrink_0(),
+        )
+        .child(avatar.flex_shrink_0())
+        .child(
+          Label::new(target.author.clone())
+            .font_semibold()
+            .flex_shrink_0(),
+        )
+        // Plain-text preview: the original's first line, clipped to one line.
+        .child(
+          div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(theme.muted_foreground)
+            .child(target.preview()),
         );
       composer.body_leading(quote);
     }
