@@ -1,9 +1,9 @@
 //! Complete built-in emoji reactions plugin.
 //!
-//! Owns all reaction state helpers, reaction display, the add-reaction emoji
-//! picker action and the reply action. None of these types or behaviors appear
-//! in the chat message framework; a group that does not include this plugin
-//! has no reaction UI or actions while the message body/layout keeps working.
+//! Owns all reaction state helpers, reaction display and the add-reaction
+//! emoji picker action. None of these types or behaviors appear in the chat
+//! message framework; a group that does not include this plugin has no
+//! reaction UI or actions while the message body/layout keeps working.
 
 use gpui::{Anchor, App, ElementId, IntoElement, ParentElement, SharedString, Styled, Window};
 
@@ -18,9 +18,6 @@ pub const CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS: &str =
 ///
 /// Its action event payload is the selected emoji identifier.
 pub const CHAT_MESSAGE_ACTION_EMOJI_PICKER: &str = "woocraft.chat-message.action.emoji-picker";
-
-/// Action key of the built-in reply action.
-pub const CHAT_MESSAGE_ACTION_REPLY: &str = "woocraft.chat-message.action.reply";
 
 /// Action key of a reaction button click.
 ///
@@ -258,17 +255,6 @@ pub(crate) fn plugin() -> ChatMessagePlugin {
             })
             .into_any_element()
         },
-        |context: ChatMessageActionContext, window: &mut Window, cx: &mut App| {
-          context.emit(window, cx);
-        },
-      );
-
-      // Reply action.
-      let reply_button = Button::new(SharedString::from(format!("{}-reply", context.id)))
-        .icon(Icon::new(IconName::ArrowReply));
-      composer.action_button(
-        CHAT_MESSAGE_ACTION_REPLY,
-        reply_button,
         |context: ChatMessageActionContext, window: &mut Window, cx: &mut App| {
           context.emit(window, cx);
         },

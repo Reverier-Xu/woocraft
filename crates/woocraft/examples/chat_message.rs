@@ -10,9 +10,10 @@ use gpui::{
 use jiff::ZonedDateTime;
 use woocraft::{
   ActiveTheme, Avatar, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
-  CHAT_MESSAGE_ACTION_EMOJI_REACTION, CHAT_MESSAGE_ACTION_REPLY, ChatMessageData, ChatMessageEvent,
-  ChatMessageStore, FluentEmoji, Input, InputEvent, InputState, Scroll, Selectable, Theme,
-  ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
+  CHAT_MESSAGE_ACTION_EMOJI_REACTION, ChatMessageData, ChatMessageEvent, ChatMessagePlugin,
+  ChatMessageStore, FluentEmoji, Icon, IconName, Input, InputEvent, InputState, Label, Markdown,
+  Scroll, Selectable, Size, StyleSized as _, StyledExt as _, Theme, ThemeMode, TitleBar,
+  WindowBorder, h_flex, init, v_flex,
 };
 
 mod support;
@@ -210,6 +211,102 @@ fn random_reply(rng: &mut Rng) -> (String, String) {
   (author.to_string(), body)
 }
 
+/// Plugin key of the example-owned reply plugin.
+const REPLY_PLUGIN: &str = "example.chat.plugin.reply";
+
+/// Action key of the example-owned reply plugin.
+///
+/// The library ships no reply concept: this key is the example's own, exactly
+/// as an application would define it.
+const REPLY_ACTION: &str = "example.chat.action.reply";
+
+/// Extension key under which the reply plugin reads the quoted message.
+const REPLY_TARGET_EXTENSION: &str = "example.chat.ext.reply-target";
+
+/// The message the local user is replying to, snapshotted when the reply
+/// action fires.
+///
+/// The application stores it on the reply message's [`ChatMessageData`]
+/// extension and [`reply_plugin`] reads it back while composing the row.
+#[derive(Clone)]
+struct ReplyTarget {
+  author: SharedString,
+  source: SharedString,
+}
+
+impl ReplyTarget {
+  /// Single-line plain preview for the composer bar; the message row renders
+  /// the full original through [`Markdown`].
+  fn preview(&self) -> String {
+    const LIMIT: usize = 80;
+    let flat = self.source.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= LIMIT {
+      return flat;
+    }
+    let head: String = flat.chars().take(LIMIT).collect();
+    format!("{head}…")
+  }
+}
+
+/// Example-owned reply plugin, written with the public plugin API only.
+///
+/// This is the exercise the plugin system is validated against:
+///
+/// - the button is a plain `composer.action_button` keyed by the example's own
+///   action, emitting a generic action event the application subscribes to;
+/// - the quoted original comes from the generic `ChatMessageExtensions` map
+///   (`ChatMessageContext::extension`), written by the application through
+///   `ChatMessageData::set_extension`;
+/// - the quote is rendered in the generic `body_leading` slot as a second,
+///   read-only [`Markdown`] document with its own id namespace — a
+///   plugin-authored change to markdown rendering behavior rather than a
+///   rewrite of the reply's markdown source.
+fn reply_plugin() -> ChatMessagePlugin {
+  ChatMessagePlugin::new(REPLY_PLUGIN, |composer, _window, cx| {
+    let context = composer.context().clone();
+
+    if let Some(target) = context.extension::<ReplyTarget>(REPLY_TARGET_EXTENSION) {
+      let quote = v_flex()
+        .w_full()
+        .min_w_0()
+        .container_gap(context.size)
+        .pl(context.size.em(0.75))
+        .border_l_2()
+        .border_color(cx.theme().border)
+        .child(
+          Label::new(format!("Replying to {}", target.author))
+            .font_semibold()
+            .text_color(cx.theme().muted_foreground),
+        )
+        // Clamp the quote so a long original does not push the reply body off
+        // screen. Clipping is the only "compact markdown" the renderer is
+        // given here: truncating the source would break fences, tables and
+        // lists mid-block.
+        .child(
+          div()
+            .w_full()
+            .min_w_0()
+            .max_h(context.size.em(5.0))
+            .overflow_hidden()
+            .child(
+              Markdown::new(target.source)
+                .id_prefix(SharedString::from(format!("{}-reply-quote", context.id)))
+                .selectable(false)
+                .copy_code_button(false),
+            ),
+        );
+      composer.body_leading(quote);
+    }
+
+    composer.action_button(
+      REPLY_ACTION,
+      Button::new(SharedString::from(format!("{}-reply", context.id)))
+        .icon(Icon::new(IconName::ArrowReply)),
+      |context, window, cx| context.emit(window, cx),
+    );
+  })
+}
+
 struct ChatWindow {
   store: Entity<ChatMessageStore>,
   input: Entity<InputState>,
@@ -220,12 +317,18 @@ struct ChatWindow {
   /// This is example-owned state: the chat message only emits trigger events
   /// and leaves the counting policy to the application.
   my_reactions: HashSet<(usize, FluentEmoji)>,
+  /// Message the local user is replying to; example-owned reply state.
+  reply_to: Option<ReplyTarget>,
   _subscriptions: Vec<Subscription>,
 }
 
 impl ChatWindow {
   fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
-    let store = cx.new(|_| ChatMessageStore::new("chat-log").register_default());
+    let store = cx.new(|_| {
+      ChatMessageStore::new("chat-log")
+        .register_default()
+        .register_plugin(reply_plugin())
+    });
     store.update(cx, |store, cx| {
       store.push(
         message("Ada Lovelace", REPLY)
@@ -346,17 +449,22 @@ impl ChatWindow {
                   );
                 });
               }
-              CHAT_MESSAGE_ACTION_REPLY => {
-                let author = event_store
-                  .read(cx)
-                  .messages()
-                  .get(*message)
-                  .map(|data| data.author().clone());
-                if let Some(author) = author {
-                  this.input.update(cx, |input, cx| {
-                    input.set_value(format!("@{author} "), window, cx);
-                  });
-                }
+              REPLY_ACTION => {
+                let target =
+                  event_store
+                    .read(cx)
+                    .messages()
+                    .get(*message)
+                    .map(|data| ReplyTarget {
+                      author: data.author().clone(),
+                      source: data.markdown_source().clone(),
+                    });
+                let Some(target) = target else {
+                  return;
+                };
+                this.reply_to = Some(target);
+                this.input.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
               }
               _ => {}
             }
@@ -372,13 +480,15 @@ impl ChatWindow {
           .map(|elapsed| elapsed.as_nanos() as u64)
           .unwrap_or(0),
         my_reactions: HashSet::new(),
+        reply_to: None,
         _subscriptions: subscriptions,
       }
     })
   }
 
   /// Sends the text currently in the input box as the current user, stamped
-  /// with the current time, then schedules a reply.
+  /// with the current time and attached to the active reply target when there
+  /// is one, then schedules a reply.
   fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let message = self.input.read(cx).value().trim().to_string();
     if message.is_empty() {
@@ -389,8 +499,15 @@ impl ChatWindow {
       .update(cx, |input, cx| input.set_value("", window, cx));
 
     let now = ZonedDateTime::now();
+    let mut data = ChatMessageData::new("You", message).timestamp(now);
+    if let Some(target) = self.reply_to.take() {
+      // The application attaches the replied-to message; the plugin only
+      // reads the extension back when it composes the row.
+      data.set_extension(REPLY_TARGET_EXTENSION, target);
+      cx.notify();
+    }
     self.store.update(cx, |store, cx| {
-      store.push(ChatMessageData::new("You", message).timestamp(now), cx);
+      store.push(data, cx);
     });
 
     self.schedule_reply(window, cx);
@@ -457,6 +574,35 @@ impl ChatWindow {
 impl Render for ChatWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let is_dark = cx.theme().is_dark();
+    let reply_bar = self.reply_to.clone().map(|target| {
+      let cancel = cx.listener(|this: &mut Self, _, _, cx| {
+        this.reply_to = None;
+        cx.notify();
+      });
+      h_flex()
+        .w_full()
+        .container_gap(Size::Medium)
+        .px_6()
+        .py_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(Icon::new(IconName::ArrowReply).text_color(cx.theme().muted_foreground))
+        .child(Label::new(format!("Replying to {}", target.author)).font_semibold())
+        .child(
+          div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(cx.theme().muted_foreground)
+            .child(target.preview()),
+        )
+        .child(
+          Button::new("chat-reply-cancel")
+            .label("Cancel")
+            .on_click(cancel),
+        )
+        .into_any_element()
+    });
 
     WindowBorder::new().child(
       v_flex()
@@ -492,7 +638,7 @@ impl Render for ChatWindow {
             .child(
               div()
                 .text_color(cx.theme().muted_foreground)
-                .child("Type a message; replies arrive instantly or streamed."),
+                .child("Type a message; hover a message to react or reply."),
             ),
         )
         .child(
@@ -501,6 +647,7 @@ impl Render for ChatWindow {
             .min_h_0()
             .child(v_flex().w_full().py_4().child(self.store.clone())),
         )
+        .children(reply_bar)
         .child(
           h_flex()
             .w_full()

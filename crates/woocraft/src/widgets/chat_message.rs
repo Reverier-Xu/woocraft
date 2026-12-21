@@ -15,8 +15,8 @@
 //! groups can have completely different capabilities. Leave the plugin list
 //! empty for the minimal built-in host layout, call `.register_default()` to
 //! include all built-in plugins (default layout plus the complete emoji
-//! reaction feature: reaction buttons, add-reaction picker and reply action),
-//! or append/replace plugins with `.register_plugin(...)` /
+//! reaction feature: reaction buttons and the add-reaction picker), or
+//! append/replace plugins with `.register_plugin(...)` /
 //! `.register_plugins(...)`.
 //!
 //! The built-in emoji reaction plugin
@@ -107,7 +107,7 @@ use gpui::{
 use jiff::ZonedDateTime;
 pub use plugin::*;
 pub use plugins::{
-  CHAT_MESSAGE_ACTION_EMOJI_PICKER, CHAT_MESSAGE_ACTION_EMOJI_REACTION, CHAT_MESSAGE_ACTION_REPLY,
+  CHAT_MESSAGE_ACTION_EMOJI_PICKER, CHAT_MESSAGE_ACTION_EMOJI_REACTION,
   CHAT_MESSAGE_PLUGIN_DEFAULT_LAYOUT, CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS,
 };
 

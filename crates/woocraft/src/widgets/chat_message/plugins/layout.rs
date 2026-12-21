@@ -3,7 +3,7 @@
 //! This plugin owns the standard Discord-style message layout: avatar gutter,
 //! header (author, labels, timestamp), markdown body, footer slots, hover
 //! action group, and the root hover behavior. It deliberately renders no
-//! plugin- specific content; reaction/picker/reply behavior lives in its own
+//! plugin- specific content; reaction/picker behavior lives in its own
 //! plugin and reaches the layout through the generic composer slots.
 
 use gpui::{
