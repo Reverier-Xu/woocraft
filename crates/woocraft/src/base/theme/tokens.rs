@@ -22,6 +22,12 @@ pub mod opacity {
   /// A dragged dock panel's ghost — a full panel moved between docks, dimmed a
   /// little further than [`DRAG_GHOST`] because it overlaps more content.
   pub const DRAG_PANEL: f32 = 0.75;
+  /// How much of the semantic fill (`success` / `danger`) a diff line layers
+  /// over the editor background. The composite is then the surface against
+  /// which the line's text is solved.
+  pub const DIFF_LINE: f32 = 0.12;
+  /// The stronger in-line emphasis wash inside a diff line.
+  pub const DIFF_EMPHASIS: f32 = 0.24;
 }
 
 /// Device-pixel border widths.

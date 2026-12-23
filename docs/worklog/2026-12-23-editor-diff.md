@@ -11,14 +11,12 @@
   - `crates/woocraft/src/widgets/mod.rs`
   - `crates/woocraft/examples/editor.rs`
 - **Decisions / changes:**
-  - Added HCT-derived theme tokens for diff surfaces and text:
-    `diff_added`, `diff_added_foreground`, `diff_added_emphasis`,
-    `diff_removed`, `diff_removed_foreground`, `diff_removed_emphasis`.
-    Line washes share one surface tone (`Contrast::TRACK` against the page)
-    tinted with the success/error hue; the emphasis step keeps that tone and
-    raises chroma only, so inline emphasis changes colour without lowering the
-    text contrast. Foregrounds are solved for `Contrast::BODY_TEXT` against
-    their own surface. Theme contract/opacity tests cover the new tokens.
+  - No dedicated diff colour tokens: diff washes are the semantic `success` /
+    `danger` fills overlaid on the editor background with
+    `opacity::DIFF_LINE` / `opacity::DIFF_EMPHASIS` (`ThemeSpacing` tokens hold
+    only the alpha steps). Foreground and syntax colours are solved against the
+    alpha composite surface, so the overlay and solve stay correct in both
+    modes.
   - Added `EditorSnapshot::line_decoration` (default `None`) with
     `EditorLineDecoration` / `EditorLineDecorationKind` (`Added`, `Removed`,
     `Hunk`). The viewport kernel — not a widget-side renderer — paints the row
@@ -47,10 +45,13 @@
     `InputState::soft_wrap_toggle(false)`.
   - Split view no longer pads blank rows. `diff/split.rs` builds each side's
     own row list plus monotonic old/new row maps and change links; scrolling
-    uses the map for parallax alignment. Only the right pane keeps its
-    vertical scrollbar; the left pane's scrollbar column is replaced by
-    `diff/rail.rs`, a comparison rail that paints per-block bars on both sides
-    with a connector and one-sided arrow, using the theme tokens.
+    uses the map for parallax alignment, guarded against re-entrant observer
+    echoes so the two panes settle at the same mapped position. Only the right
+    pane keeps its vertical scrollbar; the left pane's scrollbar column is
+    replaced by `diff/rail.rs`, a comparison rail that paints each changed
+    block as a ribbon between two cubic Bézier curves filled with a horizontal
+    gradient from `danger` to `success` (alpha-composited, tapering on a
+    one-sided change).
   - Split hunk headers are split into the old range on the left and the new
     range on the right (`HunkHeader::format_old` / `format_new`).
   - Added a `DiffPanel` to `examples/editor.rs` showcasing unified/split

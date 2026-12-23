@@ -87,6 +87,7 @@ pub struct DiffState {
   diff: Arc<Diff>,
   split_plan: Arc<SplitPlan>,
   last_scroll: (usize, usize),
+  syncing_scroll: bool,
   unified_editor: Entity<InputState>,
   old_editor: Entity<InputState>,
   new_editor: Entity<InputState>,
@@ -199,6 +200,7 @@ impl DiffState {
       diff,
       split_plan,
       last_scroll: (0, 0),
+      syncing_scroll: false,
       unified_editor,
       old_editor,
       new_editor,
@@ -231,6 +233,7 @@ impl DiffState {
     }
     self.layout = layout;
     if layout == DiffLayout::Split {
+      self.syncing_scroll = true;
       let old_top = self.old_editor.read(cx).top_row();
       let new_top = self.split_plan.old_to_new(old_top);
       if self.new_editor.read(cx).top_row() != new_top {
@@ -238,7 +241,11 @@ impl DiffState {
           .new_editor
           .update(cx, |state, cx| state.scroll_to_row(new_top, cx));
       }
-      self.last_scroll = (old_top, new_top);
+      self.last_scroll = (
+        self.old_editor.read(cx).top_row(),
+        self.new_editor.read(cx).top_row(),
+      );
+      self.syncing_scroll = false;
     }
     cx.notify();
   }
@@ -291,13 +298,18 @@ impl DiffState {
         let Some((old_row, new_row)) = self.split_plan.hunk_position(index) else {
           return;
         };
+        self.syncing_scroll = true;
         self
           .old_editor
           .update(cx, |state, cx| state.scroll_to_row(old_row, cx));
         self
           .new_editor
           .update(cx, |state, cx| state.scroll_to_row(new_row, cx));
-        self.last_scroll = (old_row, new_row);
+        self.last_scroll = (
+          self.old_editor.read(cx).top_row(),
+          self.new_editor.read(cx).top_row(),
+        );
+        self.syncing_scroll = false;
         cx.notify();
       }
     }
@@ -320,6 +332,7 @@ impl DiffState {
     self.diff = diff.clone();
     self.split_plan = split_plan.clone();
     let language = self.language.clone();
+    self.syncing_scroll = true;
 
     self.unified_editor.update(cx, |state, cx| {
       state.set_syntax_highlighting(language.clone(), window, cx);
@@ -361,11 +374,12 @@ impl DiffState {
       self.old_editor.read(cx).top_row(),
       self.new_editor.read(cx).top_row(),
     );
+    self.syncing_scroll = false;
     cx.notify();
   }
 
   fn sync_split_scroll(&mut self, side: SplitSide, cx: &mut Context<Self>) {
-    if self.layout != DiffLayout::Split {
+    if self.layout != DiffLayout::Split || self.syncing_scroll {
       return;
     }
     let old_top = self.old_editor.read(cx).top_row();
@@ -374,7 +388,11 @@ impl DiffState {
       return;
     }
 
-    let synced = match side {
+    // Guard the counterpart update: observing the target editor can run
+    // synchronously while `update` notifies, and without the guard that
+    // echo would feed a mapped row back and oscillate around the bottom.
+    self.syncing_scroll = true;
+    match side {
       SplitSide::Old if old_top != self.last_scroll.0 => {
         let target = self.split_plan.old_to_new(old_top);
         if new_top != target {
@@ -382,7 +400,6 @@ impl DiffState {
             .new_editor
             .update(cx, |state, cx| state.scroll_to_row(target, cx));
         }
-        (old_top, target)
       }
       SplitSide::New if new_top != self.last_scroll.1 => {
         let target = self.split_plan.new_to_old(new_top);
@@ -391,11 +408,14 @@ impl DiffState {
             .old_editor
             .update(cx, |state, cx| state.scroll_to_row(target, cx));
         }
-        (target, new_top)
       }
-      _ => (old_top, new_top),
-    };
-    self.last_scroll = synced;
+      _ => {}
+    }
+    self.last_scroll = (
+      self.old_editor.read(cx).top_row(),
+      self.new_editor.read(cx).top_row(),
+    );
+    self.syncing_scroll = false;
     cx.notify();
   }
 

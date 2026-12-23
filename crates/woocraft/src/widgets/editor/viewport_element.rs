@@ -18,7 +18,9 @@ use super::{
   text_wrapper::LineLayout,
   viewport,
 };
-use crate::{ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, paint_caret};
+use crate::{
+  ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, foreground_for, paint_caret,
+};
 
 const OVERSCAN_ROWS: usize = 2;
 
@@ -31,6 +33,69 @@ const LINE_NUMBER_TEXT_GAP: Rems = rems(1.);
 
 /// Highlight runs for a single visible row, as returned by a highlighter.
 type RowHighlightStyles = Vec<(Range<usize>, HighlightStyle)>;
+
+/// The resolved diff colours for the active theme.
+///
+/// There are no dedicated diff colour tokens: the line wash is the semantic
+/// `success` / `danger` fill overlaid with alpha on the editor background, and
+/// every text colour is solved for body-text contrast against that composite.
+/// The emphasis wash is the stronger alpha composite; solving against it makes
+/// the same foreground also valid on the lighter line wash.
+#[derive(Clone, Copy)]
+struct DiffPalette {
+  added: Hsla,
+  added_emphasis: Hsla,
+  added_foreground: Hsla,
+  removed: Hsla,
+  removed_emphasis: Hsla,
+  removed_foreground: Hsla,
+  hunk: Hsla,
+  hunk_foreground: Hsla,
+}
+
+impl DiffPalette {
+  fn new(theme: &crate::Theme) -> Self {
+    let base = theme.editor_background;
+    let added = base.blend(theme.success.opacity(crate::opacity::DIFF_LINE));
+    let added_emphasis = base.blend(theme.success.opacity(crate::opacity::DIFF_EMPHASIS));
+    let removed = base.blend(theme.danger.opacity(crate::opacity::DIFF_LINE));
+    let removed_emphasis = base.blend(theme.danger.opacity(crate::opacity::DIFF_EMPHASIS));
+    Self {
+      added,
+      added_emphasis,
+      added_foreground: foreground_for(added_emphasis),
+      removed,
+      removed_emphasis,
+      removed_foreground: foreground_for(removed_emphasis),
+      hunk: theme.muted,
+      hunk_foreground: theme.muted_foreground,
+    }
+  }
+
+  fn background(&self, kind: EditorLineDecorationKind) -> Hsla {
+    match kind {
+      EditorLineDecorationKind::Added => self.added,
+      EditorLineDecorationKind::Removed => self.removed,
+      EditorLineDecorationKind::Hunk => self.hunk,
+    }
+  }
+
+  fn emphasis(&self, kind: EditorLineDecorationKind) -> Hsla {
+    match kind {
+      EditorLineDecorationKind::Added => self.added_emphasis,
+      EditorLineDecorationKind::Removed => self.removed_emphasis,
+      EditorLineDecorationKind::Hunk => self.hunk,
+    }
+  }
+
+  fn foreground(&self, kind: EditorLineDecorationKind) -> Hsla {
+    match kind {
+      EditorLineDecorationKind::Added => self.added_foreground,
+      EditorLineDecorationKind::Removed => self.removed_foreground,
+      EditorLineDecorationKind::Hunk => self.hunk_foreground,
+    }
+  }
+}
 
 pub(super) struct ViewportElement {
   pub(crate) state: Entity<InputState>,
@@ -947,15 +1012,13 @@ impl Element for ViewportElement {
     // Theme revision and the derived highlight theme: the revision invalidates
     // the cached content on any visible theme mutation, and the theme itself is
     // an `Arc` clone from the global revision-keyed cache.
-    let (theme_revision, added_surface, removed_surface) = {
-      let theme = cx.theme();
-      (theme.revision(), theme.diff_added, theme.diff_removed)
-    };
+    let theme_revision = cx.theme().revision();
+    let diff_palette = DiffPalette::new(cx.theme());
     let highlight_theme = HighlightTheme::from_theme(cx.theme());
-    let added_theme =
-      uses_added.then(|| HighlightTheme::from_theme_on_surface(cx.theme(), added_surface));
-    let removed_theme =
-      uses_removed.then(|| HighlightTheme::from_theme_on_surface(cx.theme(), removed_surface));
+    let added_theme = uses_added
+      .then(|| HighlightTheme::from_theme_on_surface(cx.theme(), diff_palette.added_emphasis));
+    let removed_theme = uses_removed
+      .then(|| HighlightTheme::from_theme_on_surface(cx.theme(), diff_palette.removed_emphasis));
     let content_key = ContentCacheKey {
       top_row: state.top_row,
       visible_range_offset: visible_start_offset..visible_end_offset,
@@ -1025,7 +1088,7 @@ impl Element for ViewportElement {
             visible_end: visible_end_offset,
             base_style: &text_style,
             default_color: text_color,
-            theme: cx.theme(),
+            palette: diff_palette,
             ime_marked_range,
             ime_underline: marked_run.underline,
           })
@@ -1133,9 +1196,7 @@ impl Element for ViewportElement {
             cx.theme().editor_active_line_number
           } else {
             match decoration_kind {
-              Some(EditorLineDecorationKind::Added) => cx.theme().diff_added_foreground,
-              Some(EditorLineDecorationKind::Removed) => cx.theme().diff_removed_foreground,
-              Some(EditorLineDecorationKind::Hunk) => cx.theme().muted_foreground,
+              Some(kind) => diff_palette.foreground(kind),
               None => cx.theme().editor_line_number,
             }
           };
@@ -1314,25 +1375,10 @@ impl Element for ViewportElement {
         let active_line = prepaint
           .highlight_active_line
           .then_some(cx.theme().editor_active_line);
-        let (
-          diff_added,
-          diff_removed,
-          diff_added_emphasis,
-          diff_removed_emphasis,
-          muted,
-          success,
-          danger,
-        ) = {
+        let palette = DiffPalette::new(cx.theme());
+        let (success, danger) = {
           let theme = cx.theme();
-          (
-            theme.diff_added,
-            theme.diff_removed,
-            theme.diff_added_emphasis,
-            theme.diff_removed_emphasis,
-            theme.muted,
-            theme.success,
-            theme.danger,
-          )
+          (theme.success, theme.danger)
         };
 
         // Semantic line decorations paint first: the row wash and its gutter
@@ -1348,10 +1394,11 @@ impl Element for ViewportElement {
           {
             let height = line.size(line_height).height;
             if let Some(decoration) = decoration {
-              let (background, accent) = match decoration.kind {
-                EditorLineDecorationKind::Added => (diff_added, Some(success)),
-                EditorLineDecorationKind::Removed => (diff_removed, Some(danger)),
-                EditorLineDecorationKind::Hunk => (muted, None),
+              let background = palette.background(decoration.kind);
+              let accent = match decoration.kind {
+                EditorLineDecorationKind::Added => Some(success),
+                EditorLineDecorationKind::Removed => Some(danger),
+                EditorLineDecorationKind::Hunk => None,
               };
               window.paint_quad(fill(
                 Bounds::new(
@@ -1426,12 +1473,7 @@ impl Element for ViewportElement {
             window.paint_path(path, color.opacity(DOCUMENT_COLOR_ALPHA));
           }
           for (path, kind) in prepaint.line_emphasis_paths.drain(..) {
-            let color = match kind {
-              EditorLineDecorationKind::Added => diff_added_emphasis,
-              EditorLineDecorationKind::Removed => diff_removed_emphasis,
-              EditorLineDecorationKind::Hunk => muted,
-            };
-            window.paint_path(path, color);
+            window.paint_path(path, palette.emphasis(kind));
           }
           if let Some(path) = prepaint.indent_guides_path.take() {
             window.paint_path(path, cx.theme().foreground.opacity(0.2));
@@ -1574,12 +1616,10 @@ fn text_mask(input_bounds: Bounds<Pixels>, line_number_width: Pixels) -> Bounds<
 /// foreground solved against their own wash; hunk headers use the muted text
 /// tone; context rows keep the editor's normal text colour.
 fn decorated_text_color(
-  decoration: Option<&EditorLineDecoration>, theme: &crate::Theme, default: Hsla,
+  decoration: Option<&EditorLineDecoration>, palette: &DiffPalette, default: Hsla,
 ) -> Hsla {
   match decoration.map(|decoration| decoration.kind) {
-    Some(EditorLineDecorationKind::Added) => theme.diff_added_foreground,
-    Some(EditorLineDecorationKind::Removed) => theme.diff_removed_foreground,
-    Some(EditorLineDecorationKind::Hunk) => theme.muted_foreground,
+    Some(kind) => palette.foreground(kind),
     None => default,
   }
 }
@@ -1593,7 +1633,7 @@ struct DecoratedRunsParams<'a> {
   visible_end: usize,
   base_style: &'a TextStyle,
   default_color: Hsla,
-  theme: &'a crate::Theme,
+  palette: DiffPalette,
   ime_marked_range: Option<Selection>,
   ime_underline: Option<UnderlineStyle>,
 }
@@ -1610,7 +1650,7 @@ fn build_decorated_runs(params: DecoratedRunsParams<'_>) -> Vec<TextRun> {
     visible_end,
     base_style,
     default_color,
-    theme,
+    palette,
     ime_marked_range,
     ime_underline,
   } = params;
@@ -1642,7 +1682,7 @@ fn build_decorated_runs(params: DecoratedRunsParams<'_>) -> Vec<TextRun> {
       continue;
     }
     let decoration = decorations.get(ix).and_then(Option::as_ref);
-    let row_color = decorated_text_color(decoration, theme, default_color);
+    let row_color = decorated_text_color(decoration, &palette, default_color);
     let mut line_cursor = cursor;
 
     if let Some(styles) = line_styles.and_then(|all| all.get(ix)) {
