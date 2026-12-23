@@ -19,10 +19,6 @@ use crate::widgets::editor::{
   EditorSnapshot, EditorTextChange, HighlightTheme, Position, RopeExt as _, SyntaxHighlighter,
 };
 
-/// The prefix that marks a unified-diff line. It is fixed-width ASCII so the
-/// emphasis ranges stored against the source line translate by a constant.
-const UNIFIED_PREFIX_LEN: usize = 2;
-
 #[derive(Clone)]
 struct DiffSnapshot {
   revision: u64,
@@ -222,6 +218,14 @@ fn line_number(index: Option<u32>) -> SharedString {
     .unwrap_or_default()
 }
 
+/// A line number carrying the diff marker in the gutter, keeping the source
+/// text itself untouched.
+fn signed_line_number(sign: char, index: Option<u32>) -> SharedString {
+  index
+    .map(|index| SharedString::from(format!("{sign}{}", index + 1)))
+    .unwrap_or_default()
+}
+
 /// A synthetic line being assembled for a snapshot, together with where its
 /// syntax colours come from.
 struct Builder {
@@ -280,15 +284,10 @@ impl Builder {
   }
 }
 
-fn emphasis(prefix_len: usize, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
-  ranges
-    .iter()
-    .map(|range| range.start + prefix_len..range.end + prefix_len)
-    .collect()
-}
-
-/// The unified-diff backend: one editor, lines prefixed with `+ `, `- ` or
-/// `  `, and hunk header rows between folded regions.
+/// The unified-diff backend: one editor showing the original lines unchanged,
+/// with hunk header rows between folded regions. The `+`/`-` markers live on
+/// the line numbers in the gutter, so copying the text never duplicates a
+/// prefix that was not in the document.
 pub(super) struct UnifiedDiffBackend {
   revision: u64,
   snapshot: Arc<DiffSnapshot>,
@@ -301,58 +300,58 @@ impl UnifiedDiffBackend {
     let new_starts = source_line_starts(diff.new_lines());
     let mut builder = Builder::new(diff.rows().len());
 
-    let push_old = |builder: &mut Builder,
-                    row_kind: DiffRowKind,
-                    text_prefix: &str,
-                    row: &super::engine::DiffRow| {
+    let push_old = |builder: &mut Builder, row_kind: DiffRowKind, row: &super::engine::DiffRow| {
       let line = diff.old_line(row).unwrap_or("");
       let index = row.old_line.unwrap_or(0) as usize;
       let source_start = old_starts.get(index).copied().unwrap_or(0);
-      let text = format!("{text_prefix}{line}");
-      let target_start = UNIFIED_PREFIX_LEN;
+      let number = if row_kind == DiffRowKind::Context {
+        line_number(row.old_line)
+      } else {
+        signed_line_number('-', row.old_line)
+      };
       let decoration = if row_kind == DiffRowKind::Context {
         None
       } else {
         Some(
           EditorLineDecoration::new(EditorLineDecorationKind::Removed)
-            .with_emphasis(emphasis(UNIFIED_PREFIX_LEN, &row.old_emphasis)),
+            .with_emphasis(row.old_emphasis.clone()),
         )
       };
       builder.push(
-        text,
-        line_number(row.old_line),
+        line.to_string(),
+        number,
         decoration,
         Some(HighlightSpan {
           source_index: 0,
-          target: target_start..target_start + line.len(),
+          target: 0..line.len(),
           source: source_start..source_start + line.len(),
         }),
       );
     };
-    let push_new = |builder: &mut Builder,
-                    row_kind: DiffRowKind,
-                    text_prefix: &str,
-                    row: &super::engine::DiffRow| {
+    let push_new = |builder: &mut Builder, row_kind: DiffRowKind, row: &super::engine::DiffRow| {
       let line = diff.new_line(row).unwrap_or("");
       let index = row.new_line.unwrap_or(0) as usize;
       let source_start = new_starts.get(index).copied().unwrap_or(0);
-      let text = format!("{text_prefix}{line}");
-      let target_start = UNIFIED_PREFIX_LEN;
+      let number = if row_kind == DiffRowKind::Context {
+        line_number(row.new_line)
+      } else {
+        signed_line_number('+', row.new_line)
+      };
       let decoration = if row_kind == DiffRowKind::Context {
         None
       } else {
         Some(
           EditorLineDecoration::new(EditorLineDecorationKind::Added)
-            .with_emphasis(emphasis(UNIFIED_PREFIX_LEN, &row.new_emphasis)),
+            .with_emphasis(row.new_emphasis.clone()),
         )
       };
       builder.push(
-        text,
-        line_number(row.new_line),
+        line.to_string(),
+        number,
         decoration,
         Some(HighlightSpan {
           source_index: 1,
-          target: target_start..target_start + line.len(),
+          target: 0..line.len(),
           source: source_start..source_start + line.len(),
         }),
       );
@@ -369,24 +368,20 @@ impl UnifiedDiffBackend {
             None,
           );
         }
-        DiffRowKind::Context => push_old(&mut builder, DiffRowKind::Context, "  ", row),
-        DiffRowKind::Removed => push_old(&mut builder, DiffRowKind::Removed, "- ", row),
-        DiffRowKind::Added => push_new(&mut builder, DiffRowKind::Added, "+ ", row),
+        DiffRowKind::Context => push_old(&mut builder, DiffRowKind::Context, row),
+        DiffRowKind::Removed => push_old(&mut builder, DiffRowKind::Removed, row),
+        DiffRowKind::Added => push_new(&mut builder, DiffRowKind::Added, row),
         DiffRowKind::Modified => {
-          push_old(&mut builder, DiffRowKind::Modified, "- ", row);
-          push_new(&mut builder, DiffRowKind::Modified, "+ ", row);
+          push_old(&mut builder, DiffRowKind::Modified, row);
+          push_new(&mut builder, DiffRowKind::Modified, row);
         }
       }
     }
 
-    let max_line_number = SharedString::from(
-      diff
-        .old_lines()
-        .len()
-        .max(diff.new_lines().len())
-        .max(1)
-        .to_string(),
-    );
+    let max_line_number = SharedString::from(format!(
+      "+{}",
+      diff.old_lines().len().max(diff.new_lines().len()).max(1)
+    ));
     let (snapshot, spans, row_targets) = builder.finish(revision, max_line_number);
     let spec = Arc::new(DiffHighlighterSpec {
       sources: vec![

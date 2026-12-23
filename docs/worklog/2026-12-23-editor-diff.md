@@ -33,8 +33,9 @@
     common prefix/suffix trimming and a bounded-depth fallback, paired
     modified rows, token-level inline emphasis, hunk folding with context and
     stats.
-  - Added editor backends (`diff/backend.rs`): a unified synthetic snapshot
-    (`+ ` / `- ` / `  ` prefixes and `@@ … @@` headers) and two aligned split
+  - Added editor backends (`diff/backend.rs`): a unified snapshot with the
+    original lines unchanged (`@@ … @@` hunk headers only; `+`/`-` markers live
+    on the line numbers in the gutter, never in the text) and two aligned split
     snapshots with padding rows and custom line numbers. Source syntax
     highlighters are reused per row through a byte-range mapping.
   - Added `DiffState` / `DiffEditor` (`diff/state.rs`) with unified and split
