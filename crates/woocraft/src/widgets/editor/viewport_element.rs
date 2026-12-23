@@ -11,16 +11,14 @@ use ropey::Rope;
 use smallvec::SmallVec;
 
 use super::{
-  decoration::{EditorLineDecoration, EditorLineDecorationKind},
+  decoration::{DiffPalette, EditorLineDecoration, EditorLineDecorationKind},
   highlighter::HighlightTheme,
   rope_ext::RopeExt as _,
   state::{InputState, LastLayout, VisibleLine, WhitespaceIndicators},
   text_wrapper::LineLayout,
   viewport,
 };
-use crate::{
-  ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, foreground_for, paint_caret,
-};
+use crate::{ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, paint_caret};
 
 const OVERSCAN_ROWS: usize = 2;
 
@@ -33,69 +31,6 @@ const LINE_NUMBER_TEXT_GAP: Rems = rems(1.);
 
 /// Highlight runs for a single visible row, as returned by a highlighter.
 type RowHighlightStyles = Vec<(Range<usize>, HighlightStyle)>;
-
-/// The resolved diff colours for the active theme.
-///
-/// There are no dedicated diff colour tokens: the line wash is the semantic
-/// `success` / `danger` fill overlaid with alpha on the editor background, and
-/// every text colour is solved for body-text contrast against that composite.
-/// The emphasis wash is the stronger alpha composite; solving against it makes
-/// the same foreground also valid on the lighter line wash.
-#[derive(Clone, Copy)]
-struct DiffPalette {
-  added: Hsla,
-  added_emphasis: Hsla,
-  added_foreground: Hsla,
-  removed: Hsla,
-  removed_emphasis: Hsla,
-  removed_foreground: Hsla,
-  hunk: Hsla,
-  hunk_foreground: Hsla,
-}
-
-impl DiffPalette {
-  fn new(theme: &crate::Theme) -> Self {
-    let base = theme.editor_background;
-    let added = base.blend(theme.success.opacity(crate::opacity::DIFF_LINE));
-    let added_emphasis = base.blend(theme.success.opacity(crate::opacity::DIFF_EMPHASIS));
-    let removed = base.blend(theme.danger.opacity(crate::opacity::DIFF_LINE));
-    let removed_emphasis = base.blend(theme.danger.opacity(crate::opacity::DIFF_EMPHASIS));
-    Self {
-      added,
-      added_emphasis,
-      added_foreground: foreground_for(added_emphasis),
-      removed,
-      removed_emphasis,
-      removed_foreground: foreground_for(removed_emphasis),
-      hunk: theme.muted,
-      hunk_foreground: theme.muted_foreground,
-    }
-  }
-
-  fn background(&self, kind: EditorLineDecorationKind) -> Hsla {
-    match kind {
-      EditorLineDecorationKind::Added => self.added,
-      EditorLineDecorationKind::Removed => self.removed,
-      EditorLineDecorationKind::Hunk => self.hunk,
-    }
-  }
-
-  fn emphasis(&self, kind: EditorLineDecorationKind) -> Hsla {
-    match kind {
-      EditorLineDecorationKind::Added => self.added_emphasis,
-      EditorLineDecorationKind::Removed => self.removed_emphasis,
-      EditorLineDecorationKind::Hunk => self.hunk,
-    }
-  }
-
-  fn foreground(&self, kind: EditorLineDecorationKind) -> Hsla {
-    match kind {
-      EditorLineDecorationKind::Added => self.added_foreground,
-      EditorLineDecorationKind::Removed => self.removed_foreground,
-      EditorLineDecorationKind::Hunk => self.hunk_foreground,
-    }
-  }
-}
 
 pub(super) struct ViewportElement {
   pub(crate) state: Entity<InputState>,
@@ -1031,10 +966,18 @@ impl Element for ViewportElement {
     let theme_revision = cx.theme().revision();
     let diff_palette = DiffPalette::new(cx.theme());
     let highlight_theme = HighlightTheme::from_theme(cx.theme());
-    let added_theme = uses_added
-      .then(|| HighlightTheme::from_theme_on_surface(cx.theme(), diff_palette.added_emphasis));
-    let removed_theme = uses_removed
-      .then(|| HighlightTheme::from_theme_on_surface(cx.theme(), diff_palette.removed_emphasis));
+    let added_theme = uses_added.then(|| {
+      HighlightTheme::from_theme_on_surface(
+        cx.theme(),
+        diff_palette.emphasis(EditorLineDecorationKind::Added),
+      )
+    });
+    let removed_theme = uses_removed.then(|| {
+      HighlightTheme::from_theme_on_surface(
+        cx.theme(),
+        diff_palette.emphasis(EditorLineDecorationKind::Removed),
+      )
+    });
     let content_key = ContentCacheKey {
       top_row: state.top_row,
       visible_range_offset: visible_start_offset..visible_end_offset,
@@ -1411,7 +1354,7 @@ impl Element for ViewportElement {
                 point(input_bounds.origin.x, y - hairline / 2.),
                 size(input_bounds.size.width, hairline),
               ),
-              palette.emphasis(kind),
+              palette.background(kind),
             ));
           };
           for ((line, decoration), boundary) in prepaint

@@ -7,6 +7,10 @@
 
 use std::ops::Range;
 
+use gpui::Hsla;
+
+use crate::{ColorExt as _, foreground_for};
+
 /// The semantic role of a decorated line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorLineDecorationKind {
@@ -41,5 +45,68 @@ impl EditorLineDecoration {
   pub fn with_emphasis(mut self, emphasis: Vec<Range<usize>>) -> Self {
     self.emphasis = emphasis;
     self
+  }
+}
+
+/// The resolved diff colours for the active theme.
+///
+/// There are no dedicated diff colour tokens: the line wash is the semantic
+/// `success` / `danger` fill overlaid with alpha on the editor background, and
+/// every text colour is solved for body-text contrast against that composite.
+/// The emphasis wash is the stronger alpha composite; solving against it makes
+/// the same foreground also valid on the lighter line wash.
+#[derive(Clone, Copy)]
+pub(crate) struct DiffPalette {
+  added: Hsla,
+  added_emphasis: Hsla,
+  added_foreground: Hsla,
+  removed: Hsla,
+  removed_emphasis: Hsla,
+  removed_foreground: Hsla,
+  hunk: Hsla,
+  hunk_foreground: Hsla,
+}
+
+impl DiffPalette {
+  pub(crate) fn new(theme: &crate::Theme) -> Self {
+    let base = theme.editor_background;
+    let added = base.blend(theme.success.opacity(crate::opacity::DIFF_LINE));
+    let added_emphasis = base.blend(theme.success.opacity(crate::opacity::DIFF_EMPHASIS));
+    let removed = base.blend(theme.danger.opacity(crate::opacity::DIFF_LINE));
+    let removed_emphasis = base.blend(theme.danger.opacity(crate::opacity::DIFF_EMPHASIS));
+    Self {
+      added,
+      added_emphasis,
+      added_foreground: foreground_for(added_emphasis),
+      removed,
+      removed_emphasis,
+      removed_foreground: foreground_for(removed_emphasis),
+      hunk: theme.muted,
+      hunk_foreground: theme.muted_foreground,
+    }
+  }
+
+  pub(crate) fn background(&self, kind: EditorLineDecorationKind) -> Hsla {
+    match kind {
+      EditorLineDecorationKind::Added => self.added,
+      EditorLineDecorationKind::Removed => self.removed,
+      EditorLineDecorationKind::Hunk => self.hunk,
+    }
+  }
+
+  pub(crate) fn emphasis(&self, kind: EditorLineDecorationKind) -> Hsla {
+    match kind {
+      EditorLineDecorationKind::Added => self.added_emphasis,
+      EditorLineDecorationKind::Removed => self.removed_emphasis,
+      EditorLineDecorationKind::Hunk => self.hunk,
+    }
+  }
+
+  pub(crate) fn foreground(&self, kind: EditorLineDecorationKind) -> Hsla {
+    match kind {
+      EditorLineDecorationKind::Added => self.added_foreground,
+      EditorLineDecorationKind::Removed => self.removed_foreground,
+      EditorLineDecorationKind::Hunk => self.hunk_foreground,
+    }
   }
 }

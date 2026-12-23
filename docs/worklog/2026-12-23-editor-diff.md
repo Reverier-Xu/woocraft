@@ -50,15 +50,16 @@
     pane keeps its vertical scrollbar; the left pane's scrollbar column is
     replaced by `diff/rail.rs`, a comparison rail that paints each changed
     block as a ribbon between two cubic Bézier curves filled with a horizontal
-    gradient from `danger` to `success` (alpha-composited, tapering on a
-    one-sided change).
+    gradient from `danger` to `success` (both composited surfaces match the
+    adjacent row backgrounds; a one-sided change ends at the same 1px height
+    and colour as its convergence hairline).
   - Split hunk headers are split into the old range on the left and the new
     range on the right (`HunkHeader::format_old` / `format_new`).
   - Gutter accent strips are removed in every mode; the rail ribbon spans the
     full gutter width with no inset or center divider. For a pure addition /
-    deletion, the side without a matching row draws a semantic hairline at the
-    row boundary (`EditorSnapshot::line_boundary_above`), overlaid without
-    taking layout height.
+    deletion, the side without a matching row draws a 1px semantic hairline at
+    the row boundary (`EditorSnapshot::line_boundary_above`), overlaid without
+    taking layout height, using the same composited surface as the diff rows.
   - Added a `DiffPanel` to `examples/editor.rs` showcasing unified/split
     switching, hunk navigation, live stats and Rust syntax highlighting.
 - **Verification:**
