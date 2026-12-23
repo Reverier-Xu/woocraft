@@ -45,6 +45,52 @@ pub(super) struct SplitPlan {
   new_boundaries: Vec<Option<EditorLineDecorationKind>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkGroup {
+  Modified,
+  Removed,
+  Added,
+}
+
+impl LinkGroup {
+  fn of(kind: DiffRowKind) -> Option<Self> {
+    match kind {
+      DiffRowKind::Modified => Some(Self::Modified),
+      DiffRowKind::Removed => Some(Self::Removed),
+      DiffRowKind::Added => Some(Self::Added),
+      _ => None,
+    }
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn close_link(
+  group: LinkGroup, old_start: usize, new_start: usize, old_end: usize, new_end: usize,
+  links: &mut Vec<SplitLink>, old_boundaries: &mut Vec<(usize, EditorLineDecorationKind)>,
+  new_boundaries: &mut Vec<(usize, EditorLineDecorationKind)>,
+) {
+  match group {
+    LinkGroup::Modified => links.push(SplitLink {
+      old: old_start..old_end,
+      new: new_start..new_end,
+    }),
+    LinkGroup::Removed => {
+      new_boundaries.push((new_start, EditorLineDecorationKind::Removed));
+      links.push(SplitLink {
+        old: old_start..old_end,
+        new: new_start..new_start,
+      });
+    }
+    LinkGroup::Added => {
+      old_boundaries.push((old_start, EditorLineDecorationKind::Added));
+      links.push(SplitLink {
+        old: old_start..old_start,
+        new: new_start..new_end,
+      });
+    }
+  }
+}
+
 impl SplitPlan {
   pub(super) fn build(diff: &Diff) -> Self {
     let mut old_rows = Vec::new();
@@ -56,28 +102,40 @@ impl SplitPlan {
     let mut anchors = vec![(0usize, 0usize)];
     let mut old_row = 0usize;
     let mut new_row = 0usize;
-    let mut link_start: Option<(usize, usize)> = None;
+    let mut active: Option<(LinkGroup, usize, usize)> = None;
 
     for row in diff.rows() {
-      let is_change = matches!(
-        row.kind,
-        DiffRowKind::Added | DiffRowKind::Removed | DiffRowKind::Modified
-      );
-      if is_change {
-        if link_start.is_none() {
-          link_start = Some((old_row, new_row));
+      let group = LinkGroup::of(row.kind);
+      match (group, active) {
+        (Some(group), Some((active_group, ..))) if group == active_group => {}
+        (Some(group), Some((active_group, old_start, new_start))) => {
+          close_link(
+            active_group,
+            old_start,
+            new_start,
+            old_row,
+            new_row,
+            &mut links,
+            &mut old_boundaries,
+            &mut new_boundaries,
+          );
+          active = Some((group, old_row, new_row));
         }
-      } else if let Some((old_start, new_start)) = link_start.take() {
-        let link = SplitLink {
-          old: old_start..old_row,
-          new: new_start..new_row,
-        };
-        if link.old.is_empty() && !link.new.is_empty() {
-          old_boundaries.push((link.old.start, EditorLineDecorationKind::Added));
-        } else if link.new.is_empty() && !link.old.is_empty() {
-          new_boundaries.push((link.new.start, EditorLineDecorationKind::Removed));
+        (Some(group), None) => active = Some((group, old_row, new_row)),
+        (None, Some((active_group, old_start, new_start))) => {
+          close_link(
+            active_group,
+            old_start,
+            new_start,
+            old_row,
+            new_row,
+            &mut links,
+            &mut old_boundaries,
+            &mut new_boundaries,
+          );
+          active = None;
         }
-        links.push(link);
+        (None, None) => {}
       }
 
       match row.kind {
@@ -151,17 +209,17 @@ impl SplitPlan {
       }
       anchors.push((old_row, new_row));
     }
-    if let Some((old_start, new_start)) = link_start {
-      let link = SplitLink {
-        old: old_start..old_row,
-        new: new_start..new_row,
-      };
-      if link.old.is_empty() && !link.new.is_empty() {
-        old_boundaries.push((link.old.start, EditorLineDecorationKind::Added));
-      } else if link.new.is_empty() && !link.old.is_empty() {
-        new_boundaries.push((link.new.start, EditorLineDecorationKind::Removed));
-      }
-      links.push(link);
+    if let Some((group, old_start, new_start)) = active {
+      close_link(
+        group,
+        old_start,
+        new_start,
+        old_row,
+        new_row,
+        &mut links,
+        &mut old_boundaries,
+        &mut new_boundaries,
+      );
     }
 
     // Fill both maps from the row-boundary anchors. At a one-sided block the

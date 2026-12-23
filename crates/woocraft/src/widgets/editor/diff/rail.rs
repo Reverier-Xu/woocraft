@@ -32,6 +32,8 @@ pub(super) fn comparison_rail(
       let palette = DiffPalette::new(cx.theme());
       let removed = palette.background(EditorLineDecorationKind::Removed);
       let added = palette.background(EditorLineDecorationKind::Added);
+      let removed_emphasis = palette.emphasis(EditorLineDecorationKind::Removed);
+      let added_emphasis = palette.emphasis(EditorLineDecorationKind::Added);
       let hairline = px(crate::border::HAIRLINE).as_f32();
       let line_height = line_height.as_f32();
       let top = bounds.top().as_f32();
@@ -68,8 +70,8 @@ pub(super) fn comparison_rail(
 
           let (left_color, right_color) = match (old_len > 0, new_len > 0) {
             (true, true) => (removed, added),
-            (false, true) => (added, added),
-            (true, false) => (removed, removed),
+            (false, true) => (added_emphasis, added_emphasis),
+            (true, false) => (removed_emphasis, removed_emphasis),
             (false, false) => continue,
           };
 

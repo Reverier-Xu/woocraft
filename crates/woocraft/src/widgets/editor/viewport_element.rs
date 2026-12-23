@@ -1354,7 +1354,7 @@ impl Element for ViewportElement {
                 point(input_bounds.origin.x, y - hairline / 2.),
                 size(input_bounds.size.width, hairline),
               ),
-              palette.background(kind),
+              palette.emphasis(kind),
             ));
           };
           for ((line, decoration), boundary) in prepaint
@@ -1366,12 +1366,17 @@ impl Element for ViewportElement {
           {
             let height = line.size(line_height).height;
             if let Some(decoration) = decoration {
+              let background = if decoration.line_emphasis {
+                palette.emphasis(decoration.kind)
+              } else {
+                palette.background(decoration.kind)
+              };
               window.paint_quad(fill(
                 Bounds::new(
                   point(input_bounds.origin.x, origin.y + offset_y),
                   size(bounds.size.width, height),
                 ),
-                palette.background(decoration.kind),
+                background,
               ));
             }
             if let Some(kind) = boundary {

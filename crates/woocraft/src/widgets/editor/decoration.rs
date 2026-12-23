@@ -26,12 +26,14 @@ pub enum EditorLineDecorationKind {
 ///
 /// `emphasis` holds byte ranges relative to the start of the line's text (as
 /// rendered by the editor), marking a stronger in-line change highlight for
-/// word-level diffs. The ranges are optional; a plain line-level decoration
-/// leaves them empty.
+/// word-level diffs. A pure added/removed line has no untouched text to keep
+/// on the base wash, so `line_emphasis` paints the whole row at the emphasis
+/// strength instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorLineDecoration {
   pub kind: EditorLineDecorationKind,
   pub emphasis: Vec<Range<usize>>,
+  pub line_emphasis: bool,
 }
 
 impl EditorLineDecoration {
@@ -39,11 +41,19 @@ impl EditorLineDecoration {
     Self {
       kind,
       emphasis: Vec::new(),
+      line_emphasis: false,
     }
   }
 
   pub fn with_emphasis(mut self, emphasis: Vec<Range<usize>>) -> Self {
     self.emphasis = emphasis;
+    self
+  }
+
+  /// Paint the whole row at the emphasis strength: used when the entire line
+  /// is new or deleted rather than a partial edit within the line.
+  pub fn with_line_emphasis(mut self) -> Self {
+    self.line_emphasis = true;
     self
   }
 }

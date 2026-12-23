@@ -323,6 +323,8 @@ impl UnifiedDiffBackend {
       let source_start = old_starts.get(index).copied().unwrap_or(0);
       let decoration = if row_kind == DiffRowKind::Context {
         None
+      } else if row_kind == DiffRowKind::Removed {
+        Some(EditorLineDecoration::new(EditorLineDecorationKind::Removed).with_line_emphasis())
       } else {
         Some(
           EditorLineDecoration::new(EditorLineDecorationKind::Removed)
@@ -346,6 +348,8 @@ impl UnifiedDiffBackend {
       let source_start = new_starts.get(index).copied().unwrap_or(0);
       let decoration = if row_kind == DiffRowKind::Context {
         None
+      } else if row_kind == DiffRowKind::Added {
+        Some(EditorLineDecoration::new(EditorLineDecorationKind::Added).with_line_emphasis())
       } else {
         Some(
           EditorLineDecoration::new(EditorLineDecorationKind::Added)
@@ -499,32 +503,42 @@ impl SplitDiffBackend {
           None,
           row.line.map(|index| index as usize),
         ),
-        (SplitSide::Old, DiffRowKind::Modified | DiffRowKind::Removed) => (
-          diff
-            .old_lines()
-            .get(row.line.unwrap_or(0) as usize)
-            .map(|line| line.to_string())
-            .unwrap_or_default(),
-          line_number(row.line),
-          Some(
+        (SplitSide::Old, DiffRowKind::Modified | DiffRowKind::Removed) => {
+          let decoration = if row.kind == DiffRowKind::Removed {
+            EditorLineDecoration::new(EditorLineDecorationKind::Removed).with_line_emphasis()
+          } else {
             EditorLineDecoration::new(EditorLineDecorationKind::Removed)
-              .with_emphasis(row.emphasis.clone()),
-          ),
-          row.line.map(|index| index as usize),
-        ),
-        (SplitSide::New, DiffRowKind::Modified | DiffRowKind::Added) => (
-          diff
-            .new_lines()
-            .get(row.line.unwrap_or(0) as usize)
-            .map(|line| line.to_string())
-            .unwrap_or_default(),
-          line_number(row.line),
-          Some(
+              .with_emphasis(row.emphasis.clone())
+          };
+          (
+            diff
+              .old_lines()
+              .get(row.line.unwrap_or(0) as usize)
+              .map(|line| line.to_string())
+              .unwrap_or_default(),
+            line_number(row.line),
+            Some(decoration),
+            row.line.map(|index| index as usize),
+          )
+        }
+        (SplitSide::New, DiffRowKind::Modified | DiffRowKind::Added) => {
+          let decoration = if row.kind == DiffRowKind::Added {
+            EditorLineDecoration::new(EditorLineDecorationKind::Added).with_line_emphasis()
+          } else {
             EditorLineDecoration::new(EditorLineDecorationKind::Added)
-              .with_emphasis(row.emphasis.clone()),
-          ),
-          row.line.map(|index| index as usize),
-        ),
+              .with_emphasis(row.emphasis.clone())
+          };
+          (
+            diff
+              .new_lines()
+              .get(row.line.unwrap_or(0) as usize)
+              .map(|line| line.to_string())
+              .unwrap_or_default(),
+            line_number(row.line),
+            Some(decoration),
+            row.line.map(|index| index as usize),
+          )
+        }
         (SplitSide::Old, DiffRowKind::Added) | (SplitSide::New, DiffRowKind::Removed) => {
           continue;
         }

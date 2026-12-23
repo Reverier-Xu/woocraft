@@ -56,10 +56,14 @@
   - Split hunk headers are split into the old range on the left and the new
     range on the right (`HunkHeader::format_old` / `format_new`).
   - Gutter accent strips are removed in every mode; the rail ribbon spans the
-    full gutter width with no inset or center divider. For a pure addition /
-    deletion, the side without a matching row draws a 1px semantic hairline at
-    the row boundary (`EditorSnapshot::line_boundary_above`), overlaid without
-    taking layout height, using the same composited surface as the diff rows.
+    full gutter width with no inset or center divider. Pure added/removed rows
+    paint the whole row at emphasis strength (`EditorLineDecoration::line_emphasis`),
+    while modified rows keep the base wash with emphasis only on the changed
+    token ranges. For a pure addition / deletion, the side without a matching
+    row draws a 1px emphasis hairline at the row boundary
+    (`EditorSnapshot::line_boundary_above`), overlaid without taking layout
+    height; the rail link groups are split by modified/removed/added so the
+    ribbon endpoint colour always matches the adjacent row wash.
   - Added a `DiffPanel` to `examples/editor.rs` showcasing unified/split
     switching, hunk navigation, live stats and Rust syntax highlighting.
 - **Verification:**
