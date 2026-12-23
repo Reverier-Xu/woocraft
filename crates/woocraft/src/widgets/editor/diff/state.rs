@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use gpui::{
   App, AppContext as _, Context, DefiniteLength, Entity, IntoElement, ParentElement as _, Render,
-  RenderOnce, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+  RenderOnce, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
   relative,
 };
 
 use super::{
-  backend::{SplitDiffBackend, SplitSide, UnifiedDiffBackend},
+  backend::{SplitDiffBackend, UnifiedDiffBackend},
   engine::{Diff, DiffStats},
+  rail::comparison_rail,
+  split::{SplitPlan, SplitSide},
 };
 use crate::{
   ActiveTheme as _, CodeEditor, Sizable, Size, StyledExt as _,
@@ -24,7 +26,8 @@ pub enum DiffLayout {
   #[default]
   Unified,
   /// Two columns: the old document on the left and the new one on the right,
-  /// aligned row for row with padding for one-sided changes.
+  /// with no blank padding rows; the comparison rail links changed blocks and
+  /// scrolling uses a row mapping so matching regions stay in view together.
   Split,
 }
 
@@ -70,9 +73,10 @@ impl DiffOptions {
 ///
 /// The state owns three read-only editor entities: a unified view and the two
 /// halves of a split view. All three are kept in step with the same computed
-/// [`Diff`], so flipping [`DiffLayout`] is instant and the split halves stay
-/// aligned row for row. Scroll position is synchronised between the split
-/// halves through the editor's public row API.
+/// [`Diff`], so flipping [`DiffLayout`] is instant. The split halves are
+/// mapped rather than padded, and their scroll positions are synchronised
+/// through that mapping: a change block scrolls the two sides by different
+/// amounts (parallax) while the comparison rail links the corresponding rows.
 pub struct DiffState {
   old_text: String,
   new_text: String,
@@ -81,6 +85,8 @@ pub struct DiffState {
   context_lines: usize,
   revision: u64,
   diff: Arc<Diff>,
+  split_plan: Arc<SplitPlan>,
+  last_scroll: (usize, usize),
   unified_editor: Entity<InputState>,
   old_editor: Entity<InputState>,
   new_editor: Entity<InputState>,
@@ -109,6 +115,7 @@ impl DiffState {
     let context_lines = options.context_lines;
     let revision = 0;
     let diff = Arc::new(Diff::compute(&old_text, &new_text, context_lines));
+    let split_plan = Arc::new(SplitPlan::build(&diff));
 
     let unified_editor = cx.new(|cx| {
       InputState::new(cx)
@@ -129,9 +136,11 @@ impl DiffState {
         .no_wrap(true)
         .soft_wrap_toggle(false)
         .highlight_active_line(false)
+        .vertical_scrollbar(false)
         .read_only(true)
         .backend(SplitDiffBackend::new(
           diff.clone(),
+          split_plan.clone(),
           SplitSide::Old,
           language.clone(),
           revision,
@@ -146,6 +155,7 @@ impl DiffState {
         .read_only(true)
         .backend(SplitDiffBackend::new(
           diff.clone(),
+          split_plan.clone(),
           SplitSide::New,
           language.clone(),
           revision,
@@ -153,8 +163,8 @@ impl DiffState {
     });
 
     let subscriptions = vec![
-      // Keep the split halves on the same display row. Setting the counterpart
-      // is idempotent, so the second observer pass is a no-op.
+      // Keep the split halves mapped: a scroll in one side moves the
+      // counterpart to the matching row through the split plan.
       cx.observe(&old_editor, |this, _, cx| {
         this.sync_split_scroll(SplitSide::Old, cx);
       }),
@@ -187,6 +197,8 @@ impl DiffState {
       context_lines,
       revision,
       diff,
+      split_plan,
+      last_scroll: (0, 0),
       unified_editor,
       old_editor,
       new_editor,
@@ -218,6 +230,16 @@ impl DiffState {
       return;
     }
     self.layout = layout;
+    if layout == DiffLayout::Split {
+      let old_top = self.old_editor.read(cx).top_row();
+      let new_top = self.split_plan.old_to_new(old_top);
+      if self.new_editor.read(cx).top_row() != new_top {
+        self
+          .new_editor
+          .update(cx, |state, cx| state.scroll_to_row(new_top, cx));
+      }
+      self.last_scroll = (old_top, new_top);
+    }
     cx.notify();
   }
 
@@ -256,22 +278,27 @@ impl DiffState {
 
   /// Scroll all active views to a hunk header row, keeping `row` at the top.
   pub fn scroll_to_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
-    let Some(&row) = self.diff.hunk_rows().get(index) else {
-      return;
-    };
     match self.layout {
       DiffLayout::Unified => {
+        let Some(&row) = self.diff.hunk_rows().get(index) else {
+          return;
+        };
         self
           .unified_editor
           .update(cx, |state, cx| state.scroll_to_row(row, cx));
       }
       DiffLayout::Split => {
+        let Some((old_row, new_row)) = self.split_plan.hunk_position(index) else {
+          return;
+        };
         self
           .old_editor
-          .update(cx, |state, cx| state.scroll_to_row(row, cx));
+          .update(cx, |state, cx| state.scroll_to_row(old_row, cx));
         self
           .new_editor
-          .update(cx, |state, cx| state.scroll_to_row(row, cx));
+          .update(cx, |state, cx| state.scroll_to_row(new_row, cx));
+        self.last_scroll = (old_row, new_row);
+        cx.notify();
       }
     }
   }
@@ -289,7 +316,9 @@ impl DiffState {
       &self.new_text,
       self.context_lines,
     ));
+    let split_plan = Arc::new(SplitPlan::build(&diff));
     self.diff = diff.clone();
+    self.split_plan = split_plan.clone();
     let language = self.language.clone();
 
     self.unified_editor.update(cx, |state, cx| {
@@ -303,7 +332,13 @@ impl DiffState {
     self.old_editor.update(cx, |state, cx| {
       state.set_syntax_highlighting(language.clone(), window, cx);
       state.set_backend(
-        SplitDiffBackend::new(diff.clone(), SplitSide::Old, language.clone(), revision),
+        SplitDiffBackend::new(
+          diff.clone(),
+          split_plan.clone(),
+          SplitSide::Old,
+          language.clone(),
+          revision,
+        ),
         window,
         cx,
       );
@@ -311,11 +346,21 @@ impl DiffState {
     self.new_editor.update(cx, |state, cx| {
       state.set_syntax_highlighting(language.clone(), window, cx);
       state.set_backend(
-        SplitDiffBackend::new(diff.clone(), SplitSide::New, language.clone(), revision),
+        SplitDiffBackend::new(
+          diff.clone(),
+          split_plan.clone(),
+          SplitSide::New,
+          language.clone(),
+          revision,
+        ),
         window,
         cx,
       );
     });
+    self.last_scroll = (
+      self.old_editor.read(cx).top_row(),
+      self.new_editor.read(cx).top_row(),
+    );
     cx.notify();
   }
 
@@ -323,14 +368,35 @@ impl DiffState {
     if self.layout != DiffLayout::Split {
       return;
     }
-    let (source, target) = match side {
-      SplitSide::Old => (self.old_editor.clone(), self.new_editor.clone()),
-      SplitSide::New => (self.new_editor.clone(), self.old_editor.clone()),
-    };
-    let row = source.read(cx).top_row();
-    if target.read(cx).top_row() != row {
-      target.update(cx, |state, cx| state.scroll_to_row(row, cx));
+    let old_top = self.old_editor.read(cx).top_row();
+    let new_top = self.new_editor.read(cx).top_row();
+    if (old_top, new_top) == self.last_scroll {
+      return;
     }
+
+    let synced = match side {
+      SplitSide::Old if old_top != self.last_scroll.0 => {
+        let target = self.split_plan.old_to_new(old_top);
+        if new_top != target {
+          self
+            .new_editor
+            .update(cx, |state, cx| state.scroll_to_row(target, cx));
+        }
+        (old_top, target)
+      }
+      SplitSide::New if new_top != self.last_scroll.1 => {
+        let target = self.split_plan.new_to_old(new_top);
+        if old_top != target {
+          self
+            .old_editor
+            .update(cx, |state, cx| state.scroll_to_row(target, cx));
+        }
+        (target, new_top)
+      }
+      _ => (old_top, new_top),
+    };
+    self.last_scroll = synced;
+    cx.notify();
   }
 
   fn is_focused(&self, window: &Window, cx: &App) -> bool {
@@ -365,6 +431,9 @@ impl DiffState {
 impl Render for DiffState {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let focused = self.is_focused(window, cx);
+    let rem_size = window.rem_size();
+    let rail_width = self.size.container_height().to_pixels(rem_size);
+    let line_height = self.size.text_line_height_at(rem_size).to_pixels(rem_size);
     let body = match self.layout {
       DiffLayout::Unified => div()
         .size_full()
@@ -386,10 +455,16 @@ impl Render for DiffState {
         )
         .child(
           div()
-            .w(px(crate::border::HAIRLINE))
+            .w(rail_width)
             .h_full()
             .flex_shrink_0()
-            .bg(cx.theme().border),
+            .child(comparison_rail(
+              self.old_editor.clone(),
+              self.new_editor.clone(),
+              self.split_plan.clone(),
+              line_height,
+              self.size,
+            )),
         )
         .child(
           div()

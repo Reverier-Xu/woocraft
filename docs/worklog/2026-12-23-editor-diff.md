@@ -41,11 +41,18 @@
     text nor the line-number string carries the marker. Source syntax
     highlighters are reused per row through a byte-range mapping.
   - Added `DiffState` / `DiffEditor` (`diff/state.rs`) with unified and split
-    layouts, context-line configuration, runtime text/language setters,
-    hunk scrolling and split scroll synchronisation (through the new public
-    `InputState::top_row` / `scroll_to_row` APIs). Split editors lock soft
-    wrap off via `InputState::soft_wrap_toggle(false)` so aligned rows cannot
-    diverge.
+    layouts, context-line configuration, runtime text/language setters and
+    hunk scrolling through the new public `InputState::top_row` /
+    `scroll_to_row` APIs. Split editors lock soft wrap off via
+    `InputState::soft_wrap_toggle(false)`.
+  - Split view no longer pads blank rows. `diff/split.rs` builds each side's
+    own row list plus monotonic old/new row maps and change links; scrolling
+    uses the map for parallax alignment. Only the right pane keeps its
+    vertical scrollbar; the left pane's scrollbar column is replaced by
+    `diff/rail.rs`, a comparison rail that paints per-block bars on both sides
+    with a connector and one-sided arrow, using the theme tokens.
+  - Split hunk headers are split into the old range on the left and the new
+    range on the right (`HunkHeader::format_old` / `format_new`).
   - Added a `DiffPanel` to `examples/editor.rs` showcasing unified/split
     switching, hunk navigation, live stats and Rust syntax highlighting.
 - **Verification:**

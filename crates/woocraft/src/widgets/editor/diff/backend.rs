@@ -11,7 +11,10 @@ use std::{ops::Range, sync::Arc};
 use gpui::{HighlightStyle, SharedString};
 use ropey::Rope;
 
-use super::engine::{Diff, DiffRowKind};
+use super::{
+  engine::{Diff, DiffRowKind},
+  split::{SplitPlan, SplitSide},
+};
 use crate::widgets::editor::{
   EditorActionSink, EditorBackend, EditorBackendCapabilities, EditorBackendEditRequest,
   EditorBackendEditResult, EditorContextMenuProvider, EditorEditError, EditorHighlighter,
@@ -421,12 +424,6 @@ impl EditorHighlighterProvider for UnifiedDiffBackend {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SplitSide {
-  Old,
-  New,
-}
-
 /// One half of the split diff. Both halves iterate the same display rows, so a
 /// padding row keeps the old and new documents aligned line for line.
 pub(super) struct SplitDiffBackend {
@@ -437,7 +434,7 @@ pub(super) struct SplitDiffBackend {
 
 impl SplitDiffBackend {
   pub(super) fn new(
-    diff: Arc<Diff>, side: SplitSide, language: SharedString, revision: u64,
+    diff: Arc<Diff>, plan: Arc<SplitPlan>, side: SplitSide, language: SharedString, revision: u64,
   ) -> Self {
     let (starts, source_line_count, source_rope) = match side {
       SplitSide::Old => (
@@ -452,59 +449,69 @@ impl SplitDiffBackend {
       ),
     };
 
-    let mut builder = Builder::new(diff.rows().len());
-    for row in diff.rows() {
+    let mut builder = Builder::new(plan.rows(side).len());
+    for row in plan.rows(side) {
       let (text, number, decoration, source_index) = match (side, row.kind) {
         (SplitSide::Old, DiffRowKind::Hunk) => (
-          row.hunk.map(|hunk| hunk.format()).unwrap_or_default(),
+          row.hunk.map(|hunk| hunk.format_old()).unwrap_or_default(),
           SharedString::default(),
           Some(EditorLineDecoration::new(EditorLineDecorationKind::Hunk)),
           None,
         ),
         (SplitSide::New, DiffRowKind::Hunk) => (
-          String::new(),
+          row.hunk.map(|hunk| hunk.format_new()).unwrap_or_default(),
           SharedString::default(),
           Some(EditorLineDecoration::new(EditorLineDecorationKind::Hunk)),
           None,
         ),
-        (_, DiffRowKind::Context) => {
-          let (line, index) = match side {
-            SplitSide::Old => (diff.old_line(row), row.old_line),
-            SplitSide::New => (diff.new_line(row), row.new_line),
-          };
-          (
-            line.unwrap_or("").to_string(),
-            line_number(index),
-            None,
-            index.map(|index| index as usize),
-          )
-        }
-        (SplitSide::Old, DiffRowKind::Modified | DiffRowKind::Removed) => {
-          let line = diff.old_line(row).unwrap_or("");
-          (
-            line.to_string(),
-            line_number(row.old_line),
-            Some(
-              EditorLineDecoration::new(EditorLineDecorationKind::Removed)
-                .with_emphasis(row.old_emphasis.clone()),
-            ),
-            row.old_line.map(|index| index as usize),
-          )
-        }
-        (SplitSide::New, DiffRowKind::Modified | DiffRowKind::Added) => {
-          let line = diff.new_line(row).unwrap_or("");
-          (
-            line.to_string(),
-            line_number(row.new_line),
-            Some(
-              EditorLineDecoration::new(EditorLineDecorationKind::Added)
-                .with_emphasis(row.new_emphasis.clone()),
-            ),
-            row.new_line.map(|index| index as usize),
-          )
-        }
+        (SplitSide::Old, DiffRowKind::Context) => (
+          diff
+            .old_lines()
+            .get(row.line.unwrap_or(0) as usize)
+            .map(|line| line.to_string())
+            .unwrap_or_default(),
+          line_number(row.line),
+          None,
+          row.line.map(|index| index as usize),
+        ),
+        (SplitSide::New, DiffRowKind::Context) => (
+          diff
+            .new_lines()
+            .get(row.line.unwrap_or(0) as usize)
+            .map(|line| line.to_string())
+            .unwrap_or_default(),
+          line_number(row.line),
+          None,
+          row.line.map(|index| index as usize),
+        ),
+        (SplitSide::Old, DiffRowKind::Modified | DiffRowKind::Removed) => (
+          diff
+            .old_lines()
+            .get(row.line.unwrap_or(0) as usize)
+            .map(|line| line.to_string())
+            .unwrap_or_default(),
+          line_number(row.line),
+          Some(
+            EditorLineDecoration::new(EditorLineDecorationKind::Removed)
+              .with_emphasis(row.emphasis.clone()),
+          ),
+          row.line.map(|index| index as usize),
+        ),
+        (SplitSide::New, DiffRowKind::Modified | DiffRowKind::Added) => (
+          diff
+            .new_lines()
+            .get(row.line.unwrap_or(0) as usize)
+            .map(|line| line.to_string())
+            .unwrap_or_default(),
+          line_number(row.line),
+          Some(
+            EditorLineDecoration::new(EditorLineDecorationKind::Added)
+              .with_emphasis(row.emphasis.clone()),
+          ),
+          row.line.map(|index| index as usize),
+        ),
         (SplitSide::Old, DiffRowKind::Added) | (SplitSide::New, DiffRowKind::Removed) => {
-          (String::new(), SharedString::default(), None, None)
+          continue;
         }
       };
 

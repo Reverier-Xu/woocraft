@@ -339,6 +339,11 @@ impl InputState {
     self.top_row
   }
 
+  /// The line height used by the last laid-out frame, if any.
+  pub fn line_height(&self) -> Option<Pixels> {
+    self.last_layout.as_ref().map(|layout| layout.line_height)
+  }
+
   /// Scroll so `row` is the first visible display row.
   ///
   /// Clamping uses the last laid-out line height; before the first frame the

@@ -10,6 +10,8 @@
 
 mod backend;
 mod engine;
+mod rail;
+mod split;
 mod state;
 
 pub use engine::{Diff, DiffRow, DiffRowKind, DiffStats, HunkHeader};

@@ -67,18 +67,29 @@ pub struct HunkHeader {
 impl HunkHeader {
   /// The conventional unified-diff header, e.g. `@@ -12,4 +12,5 @@`.
   pub fn format(&self) -> String {
-    fn range(start: u32, len: u32) -> String {
-      match len {
-        0 => format!("{start},0"),
-        1 => (start + 1).to_string(),
-        _ => format!("{},{}", start + 1, len),
-      }
-    }
     format!(
       "@@ -{} +{} @@",
-      range(self.old_start, self.old_len),
-      range(self.new_start, self.new_len)
+      range_text(self.old_start, self.old_len),
+      range_text(self.new_start, self.new_len)
     )
+  }
+
+  /// The left half of a split hunk header: the old line range only.
+  pub fn format_old(&self) -> String {
+    format!("@@ -{} @@", range_text(self.old_start, self.old_len))
+  }
+
+  /// The right half of a split hunk header: the new line range only.
+  pub fn format_new(&self) -> String {
+    format!("@@ +{} @@", range_text(self.new_start, self.new_len))
+  }
+}
+
+fn range_text(start: u32, len: u32) -> String {
+  match len {
+    0 => format!("{start},0"),
+    1 => (start + 1).to_string(),
+    _ => format!("{},{}", start + 1, len),
   }
 }
 
