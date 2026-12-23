@@ -12,7 +12,8 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 #[cfg(feature = "tree-sitter-languages")]
 use crate::widgets::editor::highlighter::languages;
 use crate::{
-  ActiveTheme, ThemeColors, ThemeMode, ThemeTokens, widgets::editor::highlighter::Language,
+  ActiveTheme, SyntaxTokenHues, ThemeColors, ThemeMode, ThemeTokens,
+  widgets::editor::highlighter::Language,
 };
 
 pub(super) const HIGHLIGHT_NAMES: [&str; 40] = [
@@ -233,13 +234,33 @@ impl SyntaxColors {
   /// fraction of the chroma — so a comment recedes instead of occupying a hue
   /// of its own.
   pub fn from_tokens(tokens: &ThemeTokens, is_dark: bool) -> Self {
-    let hues = tokens.syntax;
     // The chroma ceiling is shared by all forty tokens and depends only on the
     // syntax hue set and the two mode tones; solve it once and reuse it, so
     // `from_tokens` does not run the gamut solver forty times.
     let text_chroma = tokens.text_chroma(is_dark);
-    let syntax = |hue| tokens.syntax_color_with_chroma(hue, text_chroma, is_dark);
-    let comment = |hue| tokens.comment_color_with_chroma(hue, text_chroma, is_dark);
+    Self::from_token_colors(
+      &tokens.syntax,
+      |hue| tokens.syntax_color_with_chroma(hue, text_chroma, is_dark),
+      |hue| tokens.comment_color_with_chroma(hue, text_chroma, is_dark),
+    )
+  }
+
+  /// Builds the token styles for one mode on a decorated surface (a diff line
+  /// wash), keeping each token's hue and dimming comments, but solving every
+  /// glyph's tone for [`woocraft_colors::Contrast::BODY_TEXT`] against
+  /// `surface` rather than against the page.
+  pub fn from_tokens_on_surface(tokens: &ThemeTokens, is_dark: bool, surface: Hsla) -> Self {
+    let text_chroma = tokens.text_chroma(is_dark);
+    Self::from_token_colors(
+      &tokens.syntax,
+      |hue| tokens.syntax_color_on_surface(hue, text_chroma, surface),
+      |hue| tokens.comment_color_on_surface(hue, text_chroma, surface),
+    )
+  }
+
+  fn from_token_colors(
+    hues: &SyntaxTokenHues, syntax: impl Fn(f32) -> Hsla, comment: impl Fn(f32) -> Hsla,
+  ) -> Self {
     Self {
       attribute: Some(ThemeStyle::with_color(syntax(hues.attribute))),
       boolean: Some(ThemeStyle::with_color(syntax(hues.boolean))),
@@ -600,6 +621,60 @@ impl HighlightTheme {
     built
   }
 
+  /// The theme-derived highlight theme for a decorated surface (a diff line
+  /// wash), cached per theme revision and surface.
+  ///
+  /// Syntax colors are text: on a line that is no longer the page, their tone
+  /// has to be solved against that line's surface to keep the body-text
+  /// contract. The surface comes from a theme token, so there are only a
+  /// handful of distinct surfaces per theme.
+  pub(crate) fn from_theme_on_surface(theme: &crate::Theme, surface: Hsla) -> Arc<Self> {
+    let revision = theme.revision();
+    let key = surface_cache_key(surface);
+    {
+      let cached = SURFACE_HIGHLIGHT_CACHE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      if cached.revision == revision
+        && let Some(theme) = cached.entries.get(&key)
+      {
+        return theme.clone();
+      }
+    }
+
+    let tokens = *theme.tokens();
+    let appearance = theme.mode();
+    let colors = ThemeColors::from_tokens(tokens, appearance.is_dark());
+    let built = Arc::new(Self {
+      name: if appearance.is_dark() {
+        "Woocraft Dark Diff".to_string()
+      } else {
+        "Woocraft Light Diff".to_string()
+      },
+      appearance,
+      style: HighlightThemeStyle {
+        editor_background: Some(surface),
+        editor_foreground: Some(colors.editor_foreground),
+        editor_active_line: Some(colors.editor_active_line),
+        editor_line_number: Some(colors.editor_line_number),
+        editor_active_line_number: Some(colors.editor_active_line_number),
+        editor_invisible: Some(colors.editor_invisible),
+        status: StatusColors::from_theme_colors(&colors),
+        syntax: SyntaxColors::from_tokens_on_surface(&tokens, appearance.is_dark(), surface),
+      },
+    });
+
+    let mut cached = SURFACE_HIGHLIGHT_CACHE
+      .write()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cached.revision != revision {
+      cached.revision = revision;
+      cached.entries.clear();
+    }
+    cached.entries.insert(key, built.clone());
+    built
+  }
+
   pub fn default_dark() -> Arc<Self> {
     Arc::new(Self::from_tokens_with_mode(
       ThemeTokens::default(),
@@ -620,6 +695,27 @@ impl HighlightTheme {
 type ThemeHighlightCache = RwLock<Option<(u64, Arc<HighlightTheme>)>>;
 
 static THEME_HIGHLIGHT_CACHE: LazyLock<ThemeHighlightCache> = LazyLock::new(|| RwLock::new(None));
+
+/// Surface-keyed highlight themes for decorated editor lines.
+struct SurfaceHighlightCache {
+  revision: u64,
+  entries: HashMap<u32, Arc<HighlightTheme>>,
+}
+
+static SURFACE_HIGHLIGHT_CACHE: LazyLock<RwLock<SurfaceHighlightCache>> = LazyLock::new(|| {
+  RwLock::new(SurfaceHighlightCache {
+    revision: u64::MAX,
+    entries: HashMap::new(),
+  })
+});
+
+/// Quantizes an opaque theme surface to an 8-bit-per-channel key. Diff
+/// surfaces are theme tokens (a small closed set), and the quantization only
+/// distinguishes them from each other, never reconstructs a color.
+fn surface_cache_key(surface: Hsla) -> u32 {
+  let channel = |value: f32| ((value.clamp(0.0, 1.0) * 255.0).round() as u32) & 0xFF;
+  (channel(surface.h) << 16) | (channel(surface.s) << 8) | channel(surface.l)
+}
 
 /// Registry for code highlighter languages.
 pub struct LanguageRegistry {

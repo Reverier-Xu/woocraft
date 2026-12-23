@@ -72,6 +72,7 @@ impl InputState {
       top_row: 0,
       scroll_x: px(0.),
       soft_wrap: true,
+      soft_wrap_toggle: true,
       h_scrollbar_handle: EditorScrollbarHandle::default(),
       scroll_extent_x: px(0.),
       scroll_extent_revision: 0,

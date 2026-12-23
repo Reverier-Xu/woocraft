@@ -207,7 +207,8 @@ impl Editor {
       .on_action(window.listener_for(state, InputState::show_character_palette))
       .on_action(window.listener_for(state, InputState::copy))
       // Soft wrap is a line-layout choice; a single-line field never wraps.
-      .when(snapshot.multi_line, |this| {
+      // A view that depends on line alignment (the split diff) locks it off.
+      .when(snapshot.multi_line && snapshot.soft_wrap_toggle, |this| {
         this.on_action(window.listener_for(state, InputState::on_action_toggle_soft_wrap))
       })
       .on_key_down(window.listener_for(state, InputState::on_key_down))

@@ -123,6 +123,10 @@ name              = "dock"
 required-features = ["resources"]
 
 [[example]]
+name              = "diff"
+required-features = ["resources"]
+
+[[example]]
 name              = "editor"
 required-features = ["resources"]
 

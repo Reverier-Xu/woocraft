@@ -11,6 +11,7 @@ use ropey::Rope;
 use smallvec::SmallVec;
 
 use super::{
+  decoration::{EditorLineDecoration, EditorLineDecorationKind},
   highlighter::HighlightTheme,
   rope_ext::RopeExt as _,
   state::{InputState, LastLayout, VisibleLine, WhitespaceIndicators},
@@ -28,6 +29,9 @@ const LINE_NUMBER_LEFT_MARGIN: Rems = rems(1.5);
 const LINE_NUMBER_GUTTER_RIGHT_PADDING: Rems = rems(0.5);
 const LINE_NUMBER_TEXT_GAP: Rems = rems(1.);
 
+/// Highlight runs for a single visible row, as returned by a highlighter.
+type RowHighlightStyles = Vec<(Range<usize>, HighlightStyle)>;
+
 pub(super) struct ViewportElement {
   pub(crate) state: Entity<InputState>,
   placeholder: SharedString,
@@ -44,6 +48,8 @@ pub(super) struct PrepaintState {
   hover_highlight_path: Option<Path>,
   search_match_paths: Vec<(Path, bool)>,
   document_color_paths: Vec<(Path, Hsla)>,
+  line_decorations: Vec<Option<EditorLineDecoration>>,
+  line_emphasis_paths: Vec<(Path, EditorLineDecorationKind)>,
   hover_definition_hitbox: Option<gpui::Hitbox>,
   indent_guides_path: Option<Path>,
   active_indent_guide_path: Option<Path>,
@@ -706,6 +712,81 @@ impl ViewportElement {
     styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
     Some(styles)
   }
+
+  /// Highlights visible lines one row at a time, choosing the theme that
+  /// matches each row's semantic decoration. Only used when a backend reports
+  /// line decorations; an undecorated editor keeps the single whole-range
+  /// call in [`Self::highlight_lines`].
+  fn highlight_lines_decorated(
+    &self, visible_lines: &[VisibleLine], decorations: &[Option<EditorLineDecoration>],
+    highlight_theme: &HighlightTheme, added_theme: Option<&HighlightTheme>,
+    removed_theme: Option<&HighlightTheme>, cx: &mut App,
+  ) -> Option<Vec<RowHighlightStyles>> {
+    let state = self.state.read(cx);
+    let snapshot = state.current_backend_snapshot()?;
+    let diagnostics = &state.diagnostics;
+    let highlighter = state.highlighter.as_ref()?;
+
+    let mut per_line = Vec::with_capacity(visible_lines.len());
+    for (line, decoration) in visible_lines.iter().zip(decorations) {
+      let range = line.byte_range.clone();
+      if range.is_empty() {
+        per_line.push(Vec::new());
+        continue;
+      }
+      let theme = match decoration.as_ref().map(|decoration| decoration.kind) {
+        Some(EditorLineDecorationKind::Added) => added_theme.unwrap_or(highlight_theme),
+        Some(EditorLineDecorationKind::Removed) => removed_theme.unwrap_or(highlight_theme),
+        Some(EditorLineDecorationKind::Hunk) | None => highlight_theme,
+      };
+      let mut styles: RowHighlightStyles = highlighter
+        .highlight_range(
+          snapshot.as_ref(),
+          range.start as u64..range.end as u64,
+          theme,
+        )
+        .into_iter()
+        .map(|(range, style)| (range.start as usize..range.end as usize, style))
+        .collect();
+      let diagnostic_styles = diagnostics.styles_for_range(&range, cx);
+      if let Some(hover_style) = self.layout_hover_definition(cx)
+        && hover_style.0.start >= range.start
+        && hover_style.0.end <= range.end
+      {
+        styles.push(hover_style);
+      }
+      per_line.push(gpui::combine_highlights(diagnostic_styles, styles).collect());
+    }
+    Some(per_line)
+  }
+
+  /// Lays out the in-line emphasis ranges of decorated lines as painted paths,
+  /// relative to the same geometry as selections.
+  fn layout_line_emphasis(
+    line_decorations: &[Option<EditorLineDecoration>], last_layout: &LastLayout,
+    bounds: &Bounds<Pixels>,
+  ) -> Vec<(Path, EditorLineDecorationKind)> {
+    let mut paths = Vec::new();
+    for (ix, decoration) in line_decorations.iter().enumerate() {
+      let Some(decoration) = decoration else {
+        continue;
+      };
+      if decoration.emphasis.is_empty() {
+        continue;
+      }
+      let Some(visible_line) = last_layout.visible_lines.get(ix) else {
+        continue;
+      };
+      for range in &decoration.emphasis {
+        let absolute =
+          visible_line.line_start_offset + range.start..visible_line.line_start_offset + range.end;
+        if let Some(path) = Self::layout_match_range(absolute, last_layout, bounds) {
+          paths.push((path, decoration.kind));
+        }
+      }
+    }
+    paths
+  }
 }
 
 impl Element for ViewportElement {
@@ -772,6 +853,27 @@ impl Element for ViewportElement {
     let visible_range = visible_layout.logical_range;
     let visible_start_offset = visible_layout.byte_range.start;
     let visible_end_offset = visible_layout.byte_range.end;
+    // Semantic line decorations come from the backend snapshot, one entry per
+    // visible logical row (parallel to `visible_lines`).
+    let snapshot_for_decorations = state.current_backend_snapshot();
+    let line_decorations: Vec<Option<EditorLineDecoration>> = visible_layout
+      .lines
+      .iter()
+      .map(|line| {
+        snapshot_for_decorations
+          .as_ref()
+          .and_then(|snapshot| snapshot.line_decoration(line.row as u64))
+      })
+      .collect();
+    let has_decorations = line_decorations.iter().any(Option::is_some);
+    let uses_added = line_decorations
+      .iter()
+      .flatten()
+      .any(|decoration| matches!(decoration.kind, EditorLineDecorationKind::Added));
+    let uses_removed = line_decorations
+      .iter()
+      .flatten()
+      .any(|decoration| matches!(decoration.kind, EditorLineDecorationKind::Removed));
     // Share one Rc between the cached content rebuild and the final layout
     // instead of cloning the visible-line Vec twice.
     let visible_lines = Rc::new(visible_layout.lines);
@@ -843,8 +945,15 @@ impl Element for ViewportElement {
     // Theme revision and the derived highlight theme: the revision invalidates
     // the cached content on any visible theme mutation, and the theme itself is
     // an `Arc` clone from the global revision-keyed cache.
-    let theme_revision = cx.theme().revision();
+    let (theme_revision, added_surface, removed_surface) = {
+      let theme = cx.theme();
+      (theme.revision(), theme.diff_added, theme.diff_removed)
+    };
     let highlight_theme = HighlightTheme::from_theme(cx.theme());
+    let added_theme =
+      uses_added.then(|| HighlightTheme::from_theme_on_surface(cx.theme(), added_surface));
+    let removed_theme =
+      uses_removed.then(|| HighlightTheme::from_theme_on_surface(cx.theme(), removed_surface));
     let content_key = ContentCacheKey {
       top_row: state.top_row,
       visible_range_offset: visible_start_offset..visible_end_offset,
@@ -886,14 +995,39 @@ impl Element for ViewportElement {
     };
 
     let compute_content = |window: &mut Window, highlight_theme: &HighlightTheme| -> Content {
-      let highlight_styles = self.highlight_lines(
-        &visible_range,
-        visible_start_offset..visible_end_offset,
-        highlight_theme,
-        cx,
-      );
+      let highlight_styles = (!has_decorations)
+        .then(|| {
+          self.highlight_lines(
+            &visible_range,
+            visible_start_offset..visible_end_offset,
+            highlight_theme,
+            cx,
+          )
+        })
+        .flatten();
       let runs = if !is_text_empty {
-        if let Some(highlight_styles) = highlight_styles {
+        if has_decorations {
+          let line_styles = self.highlight_lines_decorated(
+            &visible_lines,
+            &line_decorations,
+            highlight_theme,
+            added_theme.as_deref(),
+            removed_theme.as_deref(),
+            cx,
+          );
+          build_decorated_runs(DecoratedRunsParams {
+            visible_lines: &visible_lines,
+            decorations: &line_decorations,
+            line_styles: line_styles.as_deref(),
+            visible_start: visible_start_offset,
+            visible_end: visible_end_offset,
+            base_style: &text_style,
+            default_color: text_color,
+            theme: cx.theme(),
+            ime_marked_range,
+            ime_underline: marked_run.underline,
+          })
+        } else if let Some(highlight_styles) = highlight_styles {
           let mut runs = vec![];
           for (range, style) in highlight_styles {
             let mut run = text_style.clone().highlight(style).to_run(range.len());
@@ -985,11 +1119,22 @@ impl Element for ViewportElement {
           let line_no: SharedString = line_number_text.into();
           let line_no_len = line_no.len();
           // The theme solves both line-number steps
-          // (`editor_active_line_number` and `editor_line_number`).
+          // (`editor_active_line_number` and `editor_line_number`); a
+          // decorated row uses its own solved foreground instead so the
+          // number stays legible over the line wash.
           let color = if highlight_active_line && current_row == Some(row) {
             cx.theme().editor_active_line_number
           } else {
-            cx.theme().editor_line_number
+            match line_decorations
+              .get(ix)
+              .and_then(Option::as_ref)
+              .map(|decoration| decoration.kind)
+            {
+              Some(EditorLineDecorationKind::Added) => cx.theme().diff_added_foreground,
+              Some(EditorLineDecorationKind::Removed) => cx.theme().diff_removed_foreground,
+              Some(EditorLineDecorationKind::Hunk) => cx.theme().muted_foreground,
+              None => cx.theme().editor_line_number,
+            }
           };
           let runs = vec![TextRun {
             len: line_no_len,
@@ -1073,6 +1218,7 @@ impl Element for ViewportElement {
     let selection_path = self.layout_selections(&last_layout, &bounds, window, cx);
     let hover_highlight_path = self.layout_hover_highlight(&last_layout, &bounds, cx);
     let document_color_paths = self.layout_document_colors(&document_colors, &last_layout, &bounds);
+    let line_emphasis_paths = Self::layout_line_emphasis(&line_decorations, &last_layout, &bounds);
 
     let state = self.state.read(cx);
     let hover_definition_hitbox = self.layout_hover_definition_hitbox(state, window, cx);
@@ -1088,6 +1234,8 @@ impl Element for ViewportElement {
       hover_highlight_path,
       search_match_paths,
       document_color_paths,
+      line_decorations,
+      line_emphasis_paths,
       hover_definition_hitbox,
       indent_guides_path,
       active_indent_guide_path,
@@ -1134,6 +1282,65 @@ impl Element for ViewportElement {
         let active_line = prepaint
           .highlight_active_line
           .then_some(cx.theme().editor_active_line);
+        let (
+          diff_added,
+          diff_removed,
+          diff_added_emphasis,
+          diff_removed_emphasis,
+          muted,
+          success,
+          danger,
+        ) = {
+          let theme = cx.theme();
+          (
+            theme.diff_added,
+            theme.diff_removed,
+            theme.diff_added_emphasis,
+            theme.diff_removed_emphasis,
+            theme.muted,
+            theme.success,
+            theme.danger,
+          )
+        };
+
+        // Semantic line decorations paint first: the row wash and its gutter
+        // accent sit under the active-line band and under the text.
+        if prepaint.line_decorations.iter().any(Option::is_some) {
+          let mut offset_y = prepaint.last_layout.visible_top;
+          let accent_width = px(crate::border::THICK);
+          for (line, decoration) in prepaint
+            .last_layout
+            .lines
+            .iter()
+            .zip(prepaint.line_decorations.iter())
+          {
+            let height = line.size(line_height).height;
+            if let Some(decoration) = decoration {
+              let (background, accent) = match decoration.kind {
+                EditorLineDecorationKind::Added => (diff_added, Some(success)),
+                EditorLineDecorationKind::Removed => (diff_removed, Some(danger)),
+                EditorLineDecorationKind::Hunk => (muted, None),
+              };
+              window.paint_quad(fill(
+                Bounds::new(
+                  point(input_bounds.origin.x, origin.y + offset_y),
+                  size(bounds.size.width, height),
+                ),
+                background,
+              ));
+              if let Some(accent) = accent {
+                window.paint_quad(fill(
+                  Bounds::new(
+                    point(input_bounds.origin.x, origin.y + offset_y),
+                    size(accent_width, height),
+                  ),
+                  accent,
+                ));
+              }
+            }
+            offset_y += height;
+          }
+        }
 
         // The band spans the whole row, gutter included, and does not depend on
         // the gutter being drawn: a state with line numbers off still marks its
@@ -1185,6 +1392,14 @@ impl Element for ViewportElement {
           }
           for (path, color) in prepaint.document_color_paths.drain(..) {
             window.paint_path(path, color.opacity(DOCUMENT_COLOR_ALPHA));
+          }
+          for (path, kind) in prepaint.line_emphasis_paths.drain(..) {
+            let color = match kind {
+              EditorLineDecorationKind::Added => diff_added_emphasis,
+              EditorLineDecorationKind::Removed => diff_removed_emphasis,
+              EditorLineDecorationKind::Hunk => muted,
+            };
+            window.paint_path(path, color);
           }
           if let Some(path) = prepaint.indent_guides_path.take() {
             window.paint_path(path, cx.theme().foreground.opacity(0.2));
@@ -1312,6 +1527,160 @@ fn text_mask(input_bounds: Bounds<Pixels>, line_number_width: Pixels) -> Bounds<
       input_bounds.size.height,
     ),
   )
+}
+
+/// The default glyph colour for a decorated line. Added/removed rows use the
+/// foreground solved against their own wash; hunk headers use the muted text
+/// tone; context rows keep the editor's normal text colour.
+fn decorated_text_color(
+  decoration: Option<&EditorLineDecoration>, theme: &crate::Theme, default: Hsla,
+) -> Hsla {
+  match decoration.map(|decoration| decoration.kind) {
+    Some(EditorLineDecorationKind::Added) => theme.diff_added_foreground,
+    Some(EditorLineDecorationKind::Removed) => theme.diff_removed_foreground,
+    Some(EditorLineDecorationKind::Hunk) => theme.muted_foreground,
+    None => default,
+  }
+}
+
+/// Inputs for [`build_decorated_runs`].
+struct DecoratedRunsParams<'a> {
+  visible_lines: &'a [VisibleLine],
+  decorations: &'a [Option<EditorLineDecoration>],
+  line_styles: Option<&'a [RowHighlightStyles]>,
+  visible_start: usize,
+  visible_end: usize,
+  base_style: &'a TextStyle,
+  default_color: Hsla,
+  theme: &'a crate::Theme,
+  ime_marked_range: Option<Selection>,
+  ime_underline: Option<UnderlineStyle>,
+}
+
+/// Builds one contiguous run list for the visible range, applying each row's
+/// decorated foreground to unstyled text and the row-specific syntax theme to
+/// highlighted tokens.
+fn build_decorated_runs(params: DecoratedRunsParams<'_>) -> Vec<TextRun> {
+  let DecoratedRunsParams {
+    visible_lines,
+    decorations,
+    line_styles,
+    visible_start,
+    visible_end,
+    base_style,
+    default_color,
+    theme,
+    ime_marked_range,
+    ime_underline,
+  } = params;
+  let mut runs = Vec::new();
+  let mut cursor = visible_start;
+
+  let push_base = |runs: &mut Vec<TextRun>, len: usize, color: Hsla| {
+    if len == 0 {
+      return;
+    }
+    runs.push(TextRun {
+      len,
+      font: base_style.font(),
+      color,
+      background_color: base_style.background_color,
+      underline: base_style.underline,
+      strikethrough: base_style.strikethrough,
+    });
+  };
+
+  for (ix, line) in visible_lines.iter().enumerate() {
+    let line_start = line.byte_range.start.max(visible_start);
+    let line_end = line.byte_range.end.min(visible_end);
+    if line_start > cursor {
+      push_base(&mut runs, line_start - cursor, default_color);
+      cursor = line_start;
+    }
+    if line_end <= cursor {
+      continue;
+    }
+    let decoration = decorations.get(ix).and_then(Option::as_ref);
+    let row_color = decorated_text_color(decoration, theme, default_color);
+    let mut line_cursor = cursor;
+
+    if let Some(styles) = line_styles.and_then(|all| all.get(ix)) {
+      for (range, style) in styles {
+        let start = range.start.max(line_start);
+        let end = range.end.min(line_end);
+        if start >= end {
+          continue;
+        }
+        if start > line_cursor {
+          push_base(&mut runs, start - line_cursor, row_color);
+        }
+        if start < line_cursor {
+          continue;
+        }
+        let mut style_base = base_style.clone();
+        style_base.color = row_color;
+        let run = style_base.highlight(*style).to_run(end - start);
+        if run.len > 0 {
+          runs.push(run);
+        }
+        line_cursor = end;
+      }
+    }
+    if line_cursor < line_end {
+      push_base(&mut runs, line_end - line_cursor, row_color);
+    }
+    cursor = line_end;
+  }
+  if visible_end > cursor {
+    push_base(&mut runs, visible_end - cursor, default_color);
+  }
+
+  if let (Some(ime), Some(underline)) = (ime_marked_range, ime_underline)
+    && !ime.is_empty()
+  {
+    apply_ime_underline(&mut runs, visible_start, ime, underline);
+  }
+  runs
+}
+
+/// Splits runs so the IME marked range carries the composition underline,
+/// without touching the rest of the run's style.
+fn apply_ime_underline(
+  runs: &mut Vec<TextRun>, base_offset: usize, ime: Selection, underline: UnderlineStyle,
+) {
+  let mark_start = ime.start.saturating_sub(base_offset);
+  let mark_end = ime.end.saturating_sub(base_offset);
+  let mut out = Vec::with_capacity(runs.len() + 2);
+  let mut pos = 0;
+  for run in runs.drain(..) {
+    let start = pos;
+    let end = pos + run.len;
+    pos = end;
+    if end <= mark_start || start >= mark_end {
+      out.push(run);
+      continue;
+    }
+    let before = mark_start.saturating_sub(start).min(run.len);
+    if before > 0 {
+      out.push(TextRun {
+        len: before,
+        ..run.clone()
+      });
+    }
+    let marked = (end.min(mark_end)).saturating_sub(start.max(mark_start));
+    if marked > 0 {
+      out.push(TextRun {
+        len: marked,
+        underline: Some(underline),
+        ..run.clone()
+      });
+    }
+    let after = run.len.saturating_sub(before + marked);
+    if after > 0 {
+      out.push(TextRun { len: after, ..run });
+    }
+  }
+  *runs = out;
 }
 
 fn runs_for_range(runs: &[TextRun], line_offset: usize, range: &Range<usize>) -> Vec<TextRun> {

@@ -205,6 +205,25 @@ pub struct ThemeColors {
   pub editor_line_number: Hsla,
   pub editor_active_line_number: Hsla,
   pub editor_invisible: Hsla,
+  /// The background wash of an added line in a diff view. A surface solved at
+  /// [`Contrast::TRACK`] against the page, tinted with the success hue, so the
+  /// line reads as a change without competing with the code on top of it.
+  pub diff_added: Hsla,
+  /// Text on [`Self::diff_added`], solved for [`Contrast::BODY_TEXT`] against
+  /// that surface rather than against the page.
+  pub diff_added_foreground: Hsla,
+  /// A stronger in-line change highlight on [`Self::diff_added`]. Same tone
+  /// and therefore the same text contrast as the line wash, with more chroma so
+  /// the changed span reads at a glance.
+  pub diff_added_emphasis: Hsla,
+  /// The background wash of a removed line in a diff view. Counterpart of
+  /// [`Self::diff_added`], tinted with the error hue.
+  pub diff_removed: Hsla,
+  /// Text on [`Self::diff_removed`], solved for [`Contrast::BODY_TEXT`] against
+  /// that surface.
+  pub diff_removed_foreground: Hsla,
+  /// A stronger in-line change highlight on [`Self::diff_removed`].
+  pub diff_removed_emphasis: Hsla,
   pub secondary: Hsla,
   pub secondary_hover: Hsla,
   pub secondary_foreground: Hsla,
@@ -543,6 +562,20 @@ impl ThemeTokens {
     )
   }
 
+  /// A syntax color for `hue` on an arbitrary surface, keeping the token's
+  /// hue/chroma and solving the tone for [`Contrast::BODY_TEXT`] against
+  /// `surface`. Used by diff views, where decorated rows sit on their own wash
+  /// rather than on the page.
+  pub(crate) fn syntax_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
+    let tone = against(tone_of_hsla(surface), Contrast::BODY_TEXT);
+    hct_to_hsla(Hct::new(f64::from(hue), chroma, tone), 1.0)
+  }
+
+  /// The comment derivation of [`Self::syntax_color_on_surface`].
+  pub(crate) fn comment_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
+    self.syntax_color_on_surface(hue, chroma * COMMENT_CHROMA, surface)
+  }
+
   /// The tone semantic fills use in the given mode.
   ///
   /// Solved for [`Contrast::FILL`] against the ink, not against the page: the
@@ -781,6 +814,16 @@ const FILL_TRACK_CHROMA: f64 = 0.25;
 /// behind text, so a full-chroma fill at the selection tone would leave the
 /// text on top of it under its own contrast contract.
 const WASH_CHROMA: f64 = 0.45;
+
+/// How much of the theme's fill chroma a diff line wash keeps: enough of the
+/// semantic hue to identify added/removed at a glance, while staying quiet so
+/// the code remains the figure and the line the ground.
+const DIFF_LINE_CHROMA: f64 = 0.35;
+
+/// How much of the theme's fill chroma the in-line emphasis inside a diff line
+/// keeps. The tone matches the line wash, so this stronger tint changes colour,
+/// not luminance, and text contrast stays on the line's contract.
+const DIFF_EMPHASIS_CHROMA: f64 = 0.8;
 
 /// The unfilled part of a track whose filled part is `fill`.
 ///
@@ -1048,6 +1091,28 @@ impl ThemeColors {
     let editor_line_number = hct_to_hsla(background.foreground(Contrast::SECONDARY_TEXT), 1.0);
     let editor_active_line_number = hct_to_hsla(foreground, 1.0);
     let editor_invisible = hct_to_hsla(background.foreground(Contrast::HAIRLINE), 1.0);
+    // A diff line is a recessed surface tinted with its semantic hue: the same
+    // tone for both sides so added and removed read with equal weight, and only
+    // the hue separates them. The emphasis step keeps that tone and raises the
+    // chroma, so highlighting a changed token inside the line strengthens the
+    // colour without changing the luminance the text sits on.
+    let diff_tone = against(bg_tone, Contrast::TRACK);
+    let diff_surface = |hue: f32, chroma_factor: f64| {
+      let hue = f64::from(hue);
+      let chroma = (chroma * chroma_factor).min(Hct::max_chroma(hue, diff_tone));
+      Hct::new(hue, chroma, diff_tone)
+    };
+    let diff_added_hct = diff_surface(tokens.success, DIFF_LINE_CHROMA);
+    let diff_added_emphasis_hct = diff_surface(tokens.success, DIFF_EMPHASIS_CHROMA);
+    let diff_removed_hct = diff_surface(tokens.error, DIFF_LINE_CHROMA);
+    let diff_removed_emphasis_hct = diff_surface(tokens.error, DIFF_EMPHASIS_CHROMA);
+    let diff_added = hct_to_hsla(diff_added_hct, 1.0);
+    let diff_added_foreground = hct_to_hsla(diff_added_hct.foreground(Contrast::BODY_TEXT), 1.0);
+    let diff_added_emphasis = hct_to_hsla(diff_added_emphasis_hct, 1.0);
+    let diff_removed = hct_to_hsla(diff_removed_hct, 1.0);
+    let diff_removed_foreground =
+      hct_to_hsla(diff_removed_hct.foreground(Contrast::BODY_TEXT), 1.0);
+    let diff_removed_emphasis = hct_to_hsla(diff_removed_emphasis_hct, 1.0);
     // A hover step is a fraction of the distance back toward the page, so it
     // lifts the fill in both modes without a hard-coded sign.
     let secondary_hover = toward_surface(
@@ -1139,6 +1204,12 @@ impl ThemeColors {
       editor_line_number,
       editor_active_line_number,
       editor_invisible,
+      diff_added,
+      diff_added_foreground,
+      diff_added_emphasis,
+      diff_removed,
+      diff_removed_foreground,
+      diff_removed_emphasis,
       secondary: hct_to_hsla(secondary, 1.0),
       secondary_hover,
       state,
@@ -1212,6 +1283,12 @@ impl ThemeColors {
       editor_line_number: scale_alpha(self.editor_line_number, alpha),
       editor_active_line_number: scale_alpha(self.editor_active_line_number, alpha),
       editor_invisible: scale_alpha(self.editor_invisible, alpha),
+      diff_added: scale_alpha(self.diff_added, alpha),
+      diff_added_foreground: scale_alpha(self.diff_added_foreground, alpha),
+      diff_added_emphasis: scale_alpha(self.diff_added_emphasis, alpha),
+      diff_removed: scale_alpha(self.diff_removed, alpha),
+      diff_removed_foreground: scale_alpha(self.diff_removed_foreground, alpha),
+      diff_removed_emphasis: scale_alpha(self.diff_removed_emphasis, alpha),
       secondary: scale_alpha(self.secondary, alpha),
       secondary_hover: scale_alpha(self.secondary_hover, alpha),
       state: self.state.with_alpha(alpha),
@@ -2148,6 +2225,32 @@ mod tests {
           page,
           Contrast::HINT,
         ),
+        ("diff_added", colors.diff_added, page, Contrast::TRACK),
+        ("diff_removed", colors.diff_removed, page, Contrast::TRACK),
+        (
+          "diff_added_foreground",
+          colors.diff_added_foreground,
+          colors.diff_added,
+          Contrast::BODY_TEXT,
+        ),
+        (
+          "diff_removed_foreground",
+          colors.diff_removed_foreground,
+          colors.diff_removed,
+          Contrast::BODY_TEXT,
+        ),
+        (
+          "diff_added_emphasis",
+          colors.diff_added_emphasis,
+          page,
+          Contrast::TRACK,
+        ),
+        (
+          "diff_removed_emphasis",
+          colors.diff_removed_emphasis,
+          page,
+          Contrast::TRACK,
+        ),
       ] {
         let achieved = ratio(color, surface);
         // The solve nudges past the target so 8-bit output cannot round back
@@ -2219,6 +2322,12 @@ mod tests {
         editor_line_number,
         editor_active_line_number,
         editor_invisible,
+        diff_added,
+        diff_added_foreground,
+        diff_added_emphasis,
+        diff_removed,
+        diff_removed_foreground,
+        diff_removed_emphasis,
         secondary,
         secondary_hover,
         secondary_foreground,

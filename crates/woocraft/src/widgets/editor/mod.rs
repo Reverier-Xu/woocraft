@@ -3,6 +3,8 @@
 mod backend;
 mod buffer_backend;
 mod change;
+mod decoration;
+pub mod diff;
 mod editor;
 pub mod highlighter;
 mod indent;
@@ -20,6 +22,8 @@ mod viewport_element;
 
 pub use backend::*;
 pub use buffer_backend::RopeBufferBackend;
+pub use decoration::*;
+pub use diff::*;
 pub use editor::Editor as CodeEditor;
 mod marker;
 pub use highlighter::*;

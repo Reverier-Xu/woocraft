@@ -5,7 +5,7 @@ use lsp_types::Position;
 use ropey::Rope;
 
 use super::{
-  RopeExt as _,
+  EditorLineDecoration, RopeExt as _,
   highlighter::HighlightTheme,
   marker::{ScrollbarMarker, ScrollbarPreview},
   state::InputState,
@@ -177,6 +177,15 @@ pub trait EditorSnapshot {
 
   fn line_range(&self, row: u64) -> Option<Range<u64>> {
     self.line(row).map(|line| line.byte_range)
+  }
+
+  /// The semantic decoration for a logical row, if any.
+  ///
+  /// The editor kernel paints the decoration from the active theme; a backend
+  /// reports only the kind and any in-line emphasis ranges. Defaults to none,
+  /// so backends that do not show diffs need not implement it.
+  fn line_decoration(&self, _row: u64) -> Option<EditorLineDecoration> {
+    None
   }
 
   fn text_for_range(&self, range: Range<u64>) -> Option<SharedString>;

@@ -1,0 +1,55 @@
+# 2026-12-23 — editor diff support
+
+- **Related audit:** none
+- **Scope:**
+  - `crates/woocraft/src/base/theme/color.rs`
+  - `crates/woocraft/src/widgets/editor/{decoration.rs,backend.rs,mod.rs,editor.rs}`
+  - `crates/woocraft/src/widgets/editor/state/{mod.rs,config.rs,scroll.rs}`
+  - `crates/woocraft/src/widgets/editor/viewport_element.rs`
+  - `crates/woocraft/src/widgets/editor/highlighter/registry.rs`
+  - `crates/woocraft/src/widgets/editor/diff/{mod.rs,engine.rs,backend.rs,state.rs}`
+  - `crates/woocraft/src/widgets/mod.rs`
+  - `crates/woocraft/examples/diff.rs`, `crates/woocraft/Cargo.toml`
+- **Decisions / changes:**
+  - Added HCT-derived theme tokens for diff surfaces and text:
+    `diff_added`, `diff_added_foreground`, `diff_added_emphasis`,
+    `diff_removed`, `diff_removed_foreground`, `diff_removed_emphasis`.
+    Line washes share one surface tone (`Contrast::TRACK` against the page)
+    tinted with the success/error hue; the emphasis step keeps that tone and
+    raises chroma only, so inline emphasis changes colour without lowering the
+    text contrast. Foregrounds are solved for `Contrast::BODY_TEXT` against
+    their own surface. Theme contract/opacity tests cover the new tokens.
+  - Added `EditorSnapshot::line_decoration` (default `None`) with
+    `EditorLineDecoration` / `EditorLineDecorationKind` (`Added`, `Removed`,
+    `Hunk`). The viewport kernel — not a widget-side renderer — paints the row
+    wash, gutter accent, line-number colour, in-line emphasis paths and
+    decorated text colour.
+  - Added surface-aware syntax themes: `SyntaxColors::from_tokens_on_surface`
+    and a revision/surface-keyed `HighlightTheme::from_theme_on_surface`, so
+    syntax tokens on diff rows are solved against the line wash rather than
+    the page. Undecorated editors keep the existing single-range highlight
+    path.
+  - Added the pure diff engine (`diff/engine.rs`): line-level Myers with
+    common prefix/suffix trimming and a bounded-depth fallback, paired
+    modified rows, token-level inline emphasis, hunk folding with context and
+    stats.
+  - Added editor backends (`diff/backend.rs`): a unified synthetic snapshot
+    (`+ ` / `- ` / `  ` prefixes and `@@ … @@` headers) and two aligned split
+    snapshots with padding rows and custom line numbers. Source syntax
+    highlighters are reused per row through a byte-range mapping.
+  - Added `DiffState` / `DiffEditor` (`diff/state.rs`) with unified and split
+    layouts, context-line configuration, runtime text/language setters,
+    hunk scrolling and split scroll synchronisation (through the new public
+    `InputState::top_row` / `scroll_to_row` APIs). Split editors lock soft
+    wrap off via `InputState::soft_wrap_toggle(false)` so aligned rows cannot
+    diverge.
+  - Added `examples/diff.rs` showcasing unified/split switching, hunk
+    navigation, live stats, theme switching and syntax highlighting.
+- **Verification:**
+  - `cargo +nightly fmt --all` — clean
+  - `cargo clippy --workspace --all-targets -- -D warnings` — passed
+  - `cargo test --workspace` — passed
+  - `cargo build -p woocraft --example diff` — built
+- **Remaining / follow-ups:**
+  - GUI effect to be eyeballed with `cargo run -p woocraft --example diff`
+    (visual verification to be completed by the maintainer).

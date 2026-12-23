@@ -308,6 +308,26 @@ impl InputState {
     !self.soft_wrap
   }
 
+  /// The first visible display row (0-based).
+  pub fn top_row(&self) -> usize {
+    self.top_row
+  }
+
+  /// Scroll so `row` is the first visible display row.
+  ///
+  /// Clamping uses the last laid-out line height; before the first frame the
+  /// requested row is stored and clamped by the next prepaint.
+  pub fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+    if let Some(line_height) = self.last_layout.as_ref().map(|layout| layout.line_height) {
+      if self.set_top_row(row, line_height) {
+        cx.notify();
+      }
+    } else if self.top_row != row {
+      self.top_row = row;
+      cx.notify();
+    }
+  }
+
   /// Set no-wrap mode (soft wrap off, horizontal scrolling).
   ///
   /// See [`Self::set_soft_wrap`].
@@ -320,6 +340,14 @@ impl InputState {
   /// See [`Self::set_soft_wrap`].
   pub fn no_wrap(mut self, no_wrap: bool) -> Self {
     self.soft_wrap = !no_wrap;
+    self
+  }
+
+  /// Whether the user may toggle soft wrap with the editor chord. On by
+  /// default; a diff view turns it off so its aligned rows cannot be re-wrapped
+  /// into different heights on the two sides.
+  pub fn soft_wrap_toggle(mut self, toggle: bool) -> Self {
+    self.soft_wrap_toggle = toggle;
     self
   }
 
