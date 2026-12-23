@@ -115,6 +115,8 @@ pub(super) struct PrepaintState {
   search_match_paths: Vec<(Path, bool)>,
   document_color_paths: Vec<(Path, Hsla)>,
   line_decorations: Vec<Option<EditorLineDecoration>>,
+  line_boundaries: Vec<Option<EditorLineDecorationKind>>,
+  trailing_boundary: Option<EditorLineDecorationKind>,
   line_emphasis_paths: Vec<(Path, EditorLineDecorationKind)>,
   hover_definition_hitbox: Option<gpui::Hitbox>,
   indent_guides_path: Option<Path>,
@@ -932,6 +934,20 @@ impl Element for ViewportElement {
           .and_then(|snapshot| snapshot.line_decoration(line.row as u64))
       })
       .collect();
+    let line_boundaries: Vec<Option<EditorLineDecorationKind>> = visible_layout
+      .lines
+      .iter()
+      .map(|line| {
+        snapshot_for_decorations
+          .as_ref()
+          .and_then(|snapshot| snapshot.line_boundary_above(line.row as u64))
+      })
+      .collect();
+    let trailing_boundary = visible_layout.lines.last().and_then(|line| {
+      snapshot_for_decorations
+        .as_ref()
+        .and_then(|snapshot| snapshot.line_boundary_above(line.row as u64 + 1))
+    });
     let has_decorations = line_decorations.iter().any(Option::is_some);
     let uses_added = line_decorations
       .iter()
@@ -1328,6 +1344,8 @@ impl Element for ViewportElement {
       search_match_paths,
       document_color_paths,
       line_decorations,
+      line_boundaries,
+      trailing_boundary,
       line_emphasis_paths,
       hover_definition_hitbox,
       indent_guides_path,
@@ -1376,48 +1394,50 @@ impl Element for ViewportElement {
           .highlight_active_line
           .then_some(cx.theme().editor_active_line);
         let palette = DiffPalette::new(cx.theme());
-        let (success, danger) = {
-          let theme = cx.theme();
-          (theme.success, theme.danger)
-        };
 
-        // Semantic line decorations paint first: the row wash and its gutter
-        // accent sit under the active-line band and under the text.
-        if prepaint.line_decorations.iter().any(Option::is_some) {
+        // Semantic line decorations paint first: the row wash sits under the
+        // active-line band and under the text. The convergent boundary of a
+        // one-sided split change is a hairline between rows, so it never takes
+        // layout height.
+        if prepaint.line_decorations.iter().any(Option::is_some)
+          || prepaint.line_boundaries.iter().any(Option::is_some)
+          || prepaint.trailing_boundary.is_some()
+        {
+          let hairline = px(crate::border::HAIRLINE);
           let mut offset_y = prepaint.last_layout.visible_top;
-          let accent_width = px(crate::border::THICK);
-          for (line, decoration) in prepaint
+          let paint_boundary = |window: &mut Window, kind: EditorLineDecorationKind, y: Pixels| {
+            window.paint_quad(fill(
+              Bounds::new(
+                point(input_bounds.origin.x, y - hairline / 2.),
+                size(input_bounds.size.width, hairline),
+              ),
+              palette.emphasis(kind),
+            ));
+          };
+          for ((line, decoration), boundary) in prepaint
             .last_layout
             .lines
             .iter()
             .zip(prepaint.line_decorations.iter())
+            .zip(prepaint.line_boundaries.iter())
           {
             let height = line.size(line_height).height;
             if let Some(decoration) = decoration {
-              let background = palette.background(decoration.kind);
-              let accent = match decoration.kind {
-                EditorLineDecorationKind::Added => Some(success),
-                EditorLineDecorationKind::Removed => Some(danger),
-                EditorLineDecorationKind::Hunk => None,
-              };
               window.paint_quad(fill(
                 Bounds::new(
                   point(input_bounds.origin.x, origin.y + offset_y),
                   size(bounds.size.width, height),
                 ),
-                background,
+                palette.background(decoration.kind),
               ));
-              if let Some(accent) = accent {
-                window.paint_quad(fill(
-                  Bounds::new(
-                    point(input_bounds.origin.x, origin.y + offset_y),
-                    size(accent_width, height),
-                  ),
-                  accent,
-                ));
-              }
+            }
+            if let Some(kind) = boundary {
+              paint_boundary(window, *kind, origin.y + offset_y);
             }
             offset_y += height;
+          }
+          if let Some(kind) = prepaint.trailing_boundary {
+            paint_boundary(window, kind, origin.y + offset_y);
           }
         }
 

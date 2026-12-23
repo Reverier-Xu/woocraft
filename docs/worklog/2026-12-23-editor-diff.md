@@ -54,6 +54,11 @@
     one-sided change).
   - Split hunk headers are split into the old range on the left and the new
     range on the right (`HunkHeader::format_old` / `format_new`).
+  - Gutter accent strips are removed in every mode; the rail ribbon spans the
+    full gutter width with no inset or center divider. For a pure addition /
+    deletion, the side without a matching row draws a semantic hairline at the
+    row boundary (`EditorSnapshot::line_boundary_above`), overlaid without
+    taking layout height.
   - Added a `DiffPanel` to `examples/editor.rs` showcasing unified/split
     switching, hunk navigation, live stats and Rust syntax highlighting.
 - **Verification:**

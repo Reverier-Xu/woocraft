@@ -5,7 +5,7 @@ use lsp_types::Position;
 use ropey::Rope;
 
 use super::{
-  EditorLineDecoration, RopeExt as _,
+  EditorLineDecoration, EditorLineDecorationKind, RopeExt as _,
   highlighter::HighlightTheme,
   marker::{ScrollbarMarker, ScrollbarPreview},
   state::InputState,
@@ -192,6 +192,14 @@ pub trait EditorSnapshot {
   /// reserve the gutter marker column for them. Defaults to `false`.
   fn has_line_decorations(&self) -> bool {
     false
+  }
+
+  /// A semantic hairline drawn at the boundary above `row` (between `row - 1`
+  /// and `row`, or before the first row for `row == 0`) without taking layout
+  /// height. Used by split diffs to mark the convergence point of a pure
+  /// addition/deletion on the side that has no corresponding row.
+  fn line_boundary_above(&self, _row: u64) -> Option<EditorLineDecorationKind> {
+    None
   }
 
   fn text_for_range(&self, range: Range<u64>) -> Option<SharedString>;

@@ -29,6 +29,7 @@ struct DiffSnapshot {
   line_numbers: Vec<SharedString>,
   max_line_number: SharedString,
   decorations: Vec<Option<EditorLineDecoration>>,
+  boundaries: Vec<Option<EditorLineDecorationKind>>,
   has_decorations: bool,
 }
 
@@ -36,15 +37,23 @@ impl DiffSnapshot {
   fn new(
     revision: u64, lines: Vec<SharedString>, line_numbers: Vec<SharedString>,
     max_line_number: SharedString, decorations: Vec<Option<EditorLineDecoration>>,
+    boundaries: Vec<Option<EditorLineDecorationKind>>,
   ) -> Self {
+    let line_count = lines.len();
     let text = Rope::from(lines.join("\n"));
     let has_decorations = decorations.iter().any(Option::is_some);
+    let boundaries = if boundaries.is_empty() {
+      vec![None; line_count + 1]
+    } else {
+      boundaries
+    };
     Self {
       revision,
       text,
       line_numbers,
       max_line_number,
       decorations,
+      boundaries,
       has_decorations,
     }
   }
@@ -81,6 +90,10 @@ impl EditorSnapshot for DiffSnapshot {
 
   fn has_line_decorations(&self) -> bool {
     self.has_decorations
+  }
+
+  fn line_boundary_above(&self, row: u64) -> Option<EditorLineDecorationKind> {
+    self.boundaries.get(row as usize).copied().flatten()
   }
 
   fn line(&self, row: u64) -> Option<EditorLine> {
@@ -270,6 +283,7 @@ impl Builder {
 
   fn finish(
     self, revision: u64, max_line_number: SharedString,
+    boundaries: Vec<Option<EditorLineDecorationKind>>,
   ) -> (
     Arc<DiffSnapshot>,
     Vec<Option<HighlightSpan>>,
@@ -281,6 +295,7 @@ impl Builder {
       self.line_numbers,
       max_line_number,
       self.decorations,
+      boundaries,
     ));
     (snapshot, self.spans, self.row_targets)
   }
@@ -374,7 +389,7 @@ impl UnifiedDiffBackend {
       "+{}",
       diff.old_lines().len().max(diff.new_lines().len()).max(1)
     ));
-    let (snapshot, spans, row_targets) = builder.finish(revision, max_line_number);
+    let (snapshot, spans, row_targets) = builder.finish(revision, max_line_number, Vec::new());
     let spec = Arc::new(DiffHighlighterSpec {
       sources: vec![
         Some((language.clone(), diff.old_rope().clone())),
@@ -527,7 +542,8 @@ impl SplitDiffBackend {
     }
 
     let max_line_number = SharedString::from(source_line_count.max(1).to_string());
-    let (snapshot, spans, row_targets) = builder.finish(revision, max_line_number);
+    let (snapshot, spans, row_targets) =
+      builder.finish(revision, max_line_number, plan.boundaries(side).to_vec());
     let spec = Arc::new(DiffHighlighterSpec {
       sources: vec![Some((language, source_rope))],
       rows: spans,

@@ -483,7 +483,6 @@ impl Render for DiffState {
               self.new_editor.clone(),
               self.split_plan.clone(),
               line_height,
-              self.size,
             )),
         )
         .child(

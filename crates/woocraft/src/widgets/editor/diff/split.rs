@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use super::engine::{Diff, DiffRowKind, HunkHeader};
+use crate::widgets::editor::EditorLineDecorationKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SplitSide {
@@ -40,6 +41,8 @@ pub(super) struct SplitPlan {
   new_to_old: Vec<usize>,
   links: Vec<SplitLink>,
   hunks: Vec<(usize, usize)>,
+  old_boundaries: Vec<Option<EditorLineDecorationKind>>,
+  new_boundaries: Vec<Option<EditorLineDecorationKind>>,
 }
 
 impl SplitPlan {
@@ -47,6 +50,8 @@ impl SplitPlan {
     let mut old_rows = Vec::new();
     let mut new_rows = Vec::new();
     let mut links = Vec::new();
+    let mut old_boundaries = Vec::new();
+    let mut new_boundaries = Vec::new();
     let mut hunks = Vec::new();
     let mut anchors = vec![(0usize, 0usize)];
     let mut old_row = 0usize;
@@ -63,10 +68,16 @@ impl SplitPlan {
           link_start = Some((old_row, new_row));
         }
       } else if let Some((old_start, new_start)) = link_start.take() {
-        links.push(SplitLink {
+        let link = SplitLink {
           old: old_start..old_row,
           new: new_start..new_row,
-        });
+        };
+        if link.old.is_empty() && !link.new.is_empty() {
+          old_boundaries.push((link.old.start, EditorLineDecorationKind::Added));
+        } else if link.new.is_empty() && !link.old.is_empty() {
+          new_boundaries.push((link.new.start, EditorLineDecorationKind::Removed));
+        }
+        links.push(link);
       }
 
       match row.kind {
@@ -141,10 +152,16 @@ impl SplitPlan {
       anchors.push((old_row, new_row));
     }
     if let Some((old_start, new_start)) = link_start {
-      links.push(SplitLink {
+      let link = SplitLink {
         old: old_start..old_row,
         new: new_start..new_row,
-      });
+      };
+      if link.old.is_empty() && !link.new.is_empty() {
+        old_boundaries.push((link.old.start, EditorLineDecorationKind::Added));
+      } else if link.new.is_empty() && !link.old.is_empty() {
+        new_boundaries.push((link.new.start, EditorLineDecorationKind::Removed));
+      }
+      links.push(link);
     }
 
     // Fill both maps from the row-boundary anchors. At a one-sided block the
@@ -157,6 +174,18 @@ impl SplitPlan {
       old_to_new[old] = new;
       new_to_old[new] = old;
     }
+    let mut old_boundary_slots = vec![None; old_row + 1];
+    for (row, kind) in old_boundaries {
+      if let Some(slot) = old_boundary_slots.get_mut(row) {
+        *slot = Some(kind);
+      }
+    }
+    let mut new_boundary_slots = vec![None; new_row + 1];
+    for (row, kind) in new_boundaries {
+      if let Some(slot) = new_boundary_slots.get_mut(row) {
+        *slot = Some(kind);
+      }
+    }
     Self {
       old_rows,
       new_rows,
@@ -164,6 +193,8 @@ impl SplitPlan {
       new_to_old,
       links,
       hunks,
+      old_boundaries: old_boundary_slots,
+      new_boundaries: new_boundary_slots,
     }
   }
 
@@ -196,5 +227,12 @@ impl SplitPlan {
 
   pub(super) fn links(&self) -> &[SplitLink] {
     &self.links
+  }
+
+  pub(super) fn boundaries(&self, side: SplitSide) -> &[Option<EditorLineDecorationKind>] {
+    match side {
+      SplitSide::Old => &self.old_boundaries,
+      SplitSide::New => &self.new_boundaries,
+    }
   }
 }
