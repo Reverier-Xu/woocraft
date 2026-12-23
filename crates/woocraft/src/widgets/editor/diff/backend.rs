@@ -26,6 +26,7 @@ struct DiffSnapshot {
   line_numbers: Vec<SharedString>,
   max_line_number: SharedString,
   decorations: Vec<Option<EditorLineDecoration>>,
+  has_decorations: bool,
 }
 
 impl DiffSnapshot {
@@ -34,12 +35,14 @@ impl DiffSnapshot {
     max_line_number: SharedString, decorations: Vec<Option<EditorLineDecoration>>,
   ) -> Self {
     let text = Rope::from(lines.join("\n"));
+    let has_decorations = decorations.iter().any(Option::is_some);
     Self {
       revision,
       text,
       line_numbers,
       max_line_number,
       decorations,
+      has_decorations,
     }
   }
 }
@@ -71,6 +74,10 @@ impl EditorSnapshot for DiffSnapshot {
 
   fn line_decoration(&self, row: u64) -> Option<EditorLineDecoration> {
     self.decorations.get(row as usize).cloned().flatten()
+  }
+
+  fn has_line_decorations(&self) -> bool {
+    self.has_decorations
   }
 
   fn line(&self, row: u64) -> Option<EditorLine> {
@@ -218,14 +225,6 @@ fn line_number(index: Option<u32>) -> SharedString {
     .unwrap_or_default()
 }
 
-/// A line number carrying the diff marker in the gutter, keeping the source
-/// text itself untouched.
-fn signed_line_number(sign: char, index: Option<u32>) -> SharedString {
-  index
-    .map(|index| SharedString::from(format!("{sign}{}", index + 1)))
-    .unwrap_or_default()
-}
-
 /// A synthetic line being assembled for a snapshot, together with where its
 /// syntax colours come from.
 struct Builder {
@@ -304,11 +303,6 @@ impl UnifiedDiffBackend {
       let line = diff.old_line(row).unwrap_or("");
       let index = row.old_line.unwrap_or(0) as usize;
       let source_start = old_starts.get(index).copied().unwrap_or(0);
-      let number = if row_kind == DiffRowKind::Context {
-        line_number(row.old_line)
-      } else {
-        signed_line_number('-', row.old_line)
-      };
       let decoration = if row_kind == DiffRowKind::Context {
         None
       } else {
@@ -319,7 +313,7 @@ impl UnifiedDiffBackend {
       };
       builder.push(
         line.to_string(),
-        number,
+        line_number(row.old_line),
         decoration,
         Some(HighlightSpan {
           source_index: 0,
@@ -332,11 +326,6 @@ impl UnifiedDiffBackend {
       let line = diff.new_line(row).unwrap_or("");
       let index = row.new_line.unwrap_or(0) as usize;
       let source_start = new_starts.get(index).copied().unwrap_or(0);
-      let number = if row_kind == DiffRowKind::Context {
-        line_number(row.new_line)
-      } else {
-        signed_line_number('+', row.new_line)
-      };
       let decoration = if row_kind == DiffRowKind::Context {
         None
       } else {
@@ -347,7 +336,7 @@ impl UnifiedDiffBackend {
       };
       builder.push(
         line.to_string(),
-        number,
+        line_number(row.old_line),
         decoration,
         Some(HighlightSpan {
           source_index: 1,

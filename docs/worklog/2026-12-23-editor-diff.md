@@ -9,7 +9,7 @@
   - `crates/woocraft/src/widgets/editor/highlighter/registry.rs`
   - `crates/woocraft/src/widgets/editor/diff/{mod.rs,engine.rs,backend.rs,state.rs}`
   - `crates/woocraft/src/widgets/mod.rs`
-  - `crates/woocraft/examples/diff.rs`, `crates/woocraft/Cargo.toml`
+  - `crates/woocraft/examples/editor.rs`
 - **Decisions / changes:**
   - Added HCT-derived theme tokens for diff surfaces and text:
     `diff_added`, `diff_added_foreground`, `diff_added_emphasis`,
@@ -34,9 +34,11 @@
     modified rows, token-level inline emphasis, hunk folding with context and
     stats.
   - Added editor backends (`diff/backend.rs`): a unified snapshot with the
-    original lines unchanged (`@@ … @@` hunk headers only; `+`/`-` markers live
-    on the line numbers in the gutter, never in the text) and two aligned split
-    snapshots with padding rows and custom line numbers. Source syntax
+    original lines unchanged (`@@ … @@` hunk headers only) and two aligned
+    split snapshots with padding rows and custom line numbers. The `+`/`-`
+    marker is a separate shaped gutter element painted at the start of the
+    gutter, with the line number right-aligned at the end; neither the source
+    text nor the line-number string carries the marker. Source syntax
     highlighters are reused per row through a byte-range mapping.
   - Added `DiffState` / `DiffEditor` (`diff/state.rs`) with unified and split
     layouts, context-line configuration, runtime text/language setters,
@@ -44,13 +46,13 @@
     `InputState::top_row` / `scroll_to_row` APIs). Split editors lock soft
     wrap off via `InputState::soft_wrap_toggle(false)` so aligned rows cannot
     diverge.
-  - Added `examples/diff.rs` showcasing unified/split switching, hunk
-    navigation, live stats, theme switching and syntax highlighting.
+  - Added a `DiffPanel` to `examples/editor.rs` showcasing unified/split
+    switching, hunk navigation, live stats and Rust syntax highlighting.
 - **Verification:**
   - `cargo +nightly fmt --all` — clean
   - `cargo clippy --workspace --all-targets -- -D warnings` — passed
   - `cargo test --workspace` — passed
-  - `cargo build -p woocraft --example diff` — built
+  - `cargo build -p woocraft --example editor` — built
 - **Remaining / follow-ups:**
-  - GUI effect to be eyeballed with `cargo run -p woocraft --example diff`
+  - GUI effect to be eyeballed with `cargo run -p woocraft --example editor`
     (visual verification to be completed by the maintainer).

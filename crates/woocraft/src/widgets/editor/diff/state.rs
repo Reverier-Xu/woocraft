@@ -13,7 +13,7 @@ use super::{
   engine::{Diff, DiffStats},
 };
 use crate::{
-  ActiveTheme as _, CodeEditor, Sizable, Size, StyledExt as _, h_flex,
+  ActiveTheme as _, CodeEditor, Sizable, Size, StyledExt as _,
   widgets::editor::{InputEvent, InputState},
 };
 
@@ -371,12 +371,15 @@ impl Render for DiffState {
         .min_h_0()
         .child(self.editor())
         .into_any_element(),
-      DiffLayout::Split => h_flex()
+      DiffLayout::Split => div()
+        .flex()
+        .flex_row()
         .size_full()
         .min_h_0()
         .child(
           div()
             .flex_1()
+            .h_full()
             .min_w_0()
             .min_h_0()
             .child(Self::side_editor(&self.old_editor, self.size)),
@@ -391,6 +394,7 @@ impl Render for DiffState {
         .child(
           div()
             .flex_1()
+            .h_full()
             .min_w_0()
             .min_h_0()
             .child(Self::side_editor(&self.new_editor, self.size)),

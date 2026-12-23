@@ -188,6 +188,12 @@ pub trait EditorSnapshot {
     None
   }
 
+  /// Whether this snapshot carries any line decorations, so the editor can
+  /// reserve the gutter marker column for them. Defaults to `false`.
+  fn has_line_decorations(&self) -> bool {
+    false
+  }
+
   fn text_for_range(&self, range: Range<u64>) -> Option<SharedString>;
 
   fn rope(&self) -> Rope {

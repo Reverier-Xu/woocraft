@@ -41,6 +41,7 @@ pub(super) struct ViewportElement {
 pub(super) struct PrepaintState {
   last_layout: LastLayout,
   line_numbers: Option<Vec<SmallVec<[ShapedLine; 1]>>>,
+  line_markers: Option<Vec<Option<ShapedLine>>>,
   current_row: Option<usize>,
   /// Whether the caret's row gets the band, and its gutter cell the tint.
   highlight_active_line: bool,
@@ -130,6 +131,7 @@ impl ContentTextStyleKey {
 struct Content {
   lines: Vec<LineLayout>,
   line_numbers: Option<Vec<SmallVec<[ShapedLine; 1]>>>,
+  line_markers: Option<Vec<Option<ShapedLine>>>,
   current_row: Option<usize>,
   /// Widest line among the rows shaped this frame; the horizontal scroll
   /// extent in no-wrap mode. Only visible rows are measured — scanning the
@@ -1111,13 +1113,18 @@ impl Element for ViewportElement {
         .find(|line| line.row == cursor_row)
         .map(|_| cursor_row);
 
-      let line_numbers = if line_number_enabled {
+      let (line_numbers, line_markers) = if line_number_enabled {
         let mut line_numbers = vec![];
+        let mut line_markers = vec![];
         for (ix, line) in content_last_layout.lines.iter().enumerate() {
           let row = content_last_layout.visible_lines[ix].row;
           let line_number_text = self.state.read(cx).line_number_text_for_row(row as u64);
           let line_no: SharedString = line_number_text.into();
           let line_no_len = line_no.len();
+          let decoration_kind = line_decorations
+            .get(ix)
+            .and_then(Option::as_ref)
+            .map(|decoration| decoration.kind);
           // The theme solves both line-number steps
           // (`editor_active_line_number` and `editor_line_number`); a
           // decorated row uses its own solved foreground instead so the
@@ -1125,11 +1132,7 @@ impl Element for ViewportElement {
           let color = if highlight_active_line && current_row == Some(row) {
             cx.theme().editor_active_line_number
           } else {
-            match line_decorations
-              .get(ix)
-              .and_then(Option::as_ref)
-              .map(|decoration| decoration.kind)
-            {
+            match decoration_kind {
               Some(EditorLineDecorationKind::Added) => cx.theme().diff_added_foreground,
               Some(EditorLineDecorationKind::Removed) => cx.theme().diff_removed_foreground,
               Some(EditorLineDecorationKind::Hunk) => cx.theme().muted_foreground,
@@ -1154,15 +1157,43 @@ impl Element for ViewportElement {
             sub_lines.push(ShapedLine::default());
           }
           line_numbers.push(sub_lines);
+
+          // The diff marker is its own gutter element, at the start of the
+          // gutter; the line number stays at the end. Keeping it out of the
+          // line-number string means it can never leak into copied text or
+          // into the number's own alignment.
+          let marker = match decoration_kind {
+            Some(EditorLineDecorationKind::Added) => Some("+"),
+            Some(EditorLineDecorationKind::Removed) => Some("-"),
+            Some(EditorLineDecorationKind::Hunk) | None => None,
+          }
+          .map(|marker| {
+            let len = marker.len();
+            window.text_system().shape_line(
+              SharedString::from(marker),
+              text_size,
+              &[TextRun {
+                len,
+                font: style.font(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+              }],
+              None,
+            )
+          });
+          line_markers.push(marker);
         }
-        Some(line_numbers)
+        (Some(line_numbers), Some(line_markers))
       } else {
-        None
+        (None, None)
       };
 
       Content {
         lines: (*content_last_layout.lines).clone(),
         line_numbers,
+        line_markers,
         current_row,
         visible_content_width: content_last_layout.visible_content_width,
       }
@@ -1228,6 +1259,7 @@ impl Element for ViewportElement {
     PrepaintState {
       last_layout,
       line_numbers: content.line_numbers,
+      line_markers: content.line_markers,
       current_row: content.current_row,
       highlight_active_line: state.highlight_active_line,
       selection_path,
@@ -1452,6 +1484,15 @@ impl Element for ViewportElement {
                 Bounds::new(row_bg_origin, size(gutter_width, height)),
                 bg_color,
               ));
+            }
+
+            if let Some(Some(marker)) = prepaint
+              .line_markers
+              .as_ref()
+              .and_then(|markers| markers.get(ix))
+            {
+              let p = point(input_bounds.origin.x + left_margin, origin.y + offset_y);
+              _ = marker.paint(p, line_height, TextAlign::Left, None, window, cx);
             }
 
             for line in lines {

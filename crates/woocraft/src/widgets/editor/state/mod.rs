@@ -356,6 +356,8 @@ struct LineNumberWidthCache {
   sample_text: String,
   font: Font,
   font_size: Pixels,
+  /// Whether a gutter marker column is reserved for decorated lines.
+  reserve_marker: bool,
   width: Pixels,
 }
 
