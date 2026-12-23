@@ -27,7 +27,7 @@ pub mod opacity {
   /// which the line's text is solved.
   pub const DIFF_LINE: f32 = 0.12;
   /// The stronger in-line emphasis wash inside a diff line.
-  pub const DIFF_EMPHASIS: f32 = 0.24;
+  pub const DIFF_EMPHASIS: f32 = 0.36;
 }
 
 /// Device-pixel border widths.
