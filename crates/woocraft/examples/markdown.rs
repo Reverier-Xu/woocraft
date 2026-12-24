@@ -4,13 +4,17 @@ use gpui::{
   App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use woocraft::{
-  ActiveTheme, Button, Markdown, ParsedMarkdown, Scroll, Selectable, Theme, ThemeMode, TitleBar,
-  WindowBorder, h_flex, init, v_flex,
+  ActiveTheme, Button, Markdown, MarkdownBlock, MarkdownInline, MarkdownProcessor, ParsedMarkdown,
+  Scroll, Selectable, StyledExt as _, Theme, ThemeMode, TitleBar, WindowBorder, h_flex, init,
+  v_flex,
 };
 
 const SAMPLE: &str = r##"# Woocraft Markdown
 
 Drag to select text (copy with `cmd/ctrl-c` or the right-click menu).
+
+The example installs a `MarkdownProcessor` that rewrites `@ada` into a custom
+inline node rendered as a native gpui chip: @ada.
 
 A themed markdown document rendered with **native gpui elements**, no web view:
 **bold**, *italic*, ~~strikethrough~~, `inline code`, a [link](https://design.woooo.tech/) and
@@ -115,6 +119,59 @@ Inline HTML tags are dropped (except line breaks).<br>This line follows a `<br>`
 <div align="center">Block-level HTML is rendered as plain text.</div>
 "##;
 
+/// Processor that turns `@name` text into a `mention` custom inline node.
+///
+/// A processor can also implement `process_source` to rewrite markdown before
+/// parsing; this one only rewrites the parsed tree.
+struct MentionProcessor;
+
+impl MarkdownProcessor for MentionProcessor {
+  fn name(&self) -> &str {
+    "example.mention"
+  }
+
+  fn process_blocks(&self, blocks: &mut Vec<MarkdownBlock>) {
+    for block in blocks {
+      block.visit_inline_lists_mut(&mut |inlines| rewrite_mentions(inlines));
+    }
+  }
+}
+
+fn rewrite_mentions(inlines: &mut Vec<MarkdownInline>) {
+  let mut rewritten = Vec::with_capacity(inlines.len());
+  for inline in std::mem::take(inlines) {
+    let MarkdownInline::Text(text) = inline else {
+      rewritten.push(inline);
+      continue;
+    };
+    let mut rest = text.as_ref();
+    while let Some(index) = rest.find('@') {
+      let (before, after) = rest.split_at(index);
+      if !before.is_empty() {
+        rewritten.push(MarkdownInline::Text(before.into()));
+      }
+      let after_at = &after[1..];
+      let name: String = after_at
+        .chars()
+        .take_while(|character| {
+          character.is_alphanumeric() || *character == '_' || *character == '-'
+        })
+        .collect();
+      if name.is_empty() {
+        rewritten.push(MarkdownInline::Text("@".into()));
+        rest = after_at;
+      } else {
+        rewritten.push(MarkdownInline::custom("mention", name.clone()));
+        rest = &after_at[name.len()..];
+      }
+    }
+    if !rest.is_empty() {
+      rewritten.push(MarkdownInline::Text(rest.into()));
+    }
+  }
+  *inlines = rewritten;
+}
+
 struct MarkdownWindow {
   parsed: Rc<ParsedMarkdown>,
   /// Link clicked in the document; shared with the click handler so the demo
@@ -125,7 +182,7 @@ struct MarkdownWindow {
 impl MarkdownWindow {
   fn view(cx: &mut App) -> Entity<Self> {
     cx.new(|_| Self {
-      parsed: Rc::new(ParsedMarkdown::parse(SAMPLE)),
+      parsed: Rc::new(ParsedMarkdown::parse_with(SAMPLE, &[&MentionProcessor])),
       last_link: Rc::new(RefCell::new(None)),
     })
   }
@@ -186,6 +243,19 @@ impl Render for MarkdownWindow {
                 .on_link_click(move |url, _window, cx| {
                   *last_link.borrow_mut() = Some(url.to_string());
                   cx.refresh_windows();
+                })
+                // A processor-emitted custom inline node is drawn with any
+                // native gpui element; here a themed mention chip.
+                .custom_inline("mention", |inline, _window, cx| {
+                  let theme = cx.theme();
+                  div()
+                    .px(theme.spacing.x2s)
+                    .rounded(theme.radius)
+                    .bg(theme.primary.opacity(0.12))
+                    .text_color(theme.primary)
+                    .font_semibold()
+                    .child(format!("@{}", inline.payload))
+                    .into_any_element()
                 })
                 // Applications can append their own items to the built-in
                 // copy / copy-link / select-all menu.

@@ -5,8 +5,8 @@
 //! constructed (`.register_plugin(...)`, `.register_plugins(...)`,
 //! `.register_default()`). Different groups can therefore use completely
 //! different plugin sets: leave the list empty for basic message functionality,
-//! call `.register_default()` for the built-in layout and emoji reaction
-//! plugins, append custom plugins, or register only custom plugins.
+//! call `.register_default()` for the built-in layout, system tip and emoji
+//! reaction plugins, append custom plugins, or register only custom plugins.
 //!
 //! A plugin receives a [`ChatMessageComposer`] and can:
 //!
@@ -14,6 +14,9 @@
 //!   (the built-in default layout is one such plugin);
 //! - attach arbitrary components/blocks in header, body, footer, column,
 //!   leading or trailing slots;
+//! - contribute system tips (labeled dividers) with
+//!   [`ChatMessageComposer::system_tip`], or replace a row with a system tip
+//!   through [`ChatMessageComposer::replace_with_system_tip`];
 //! - wrap the final rendered element with [`ChatMessageComposer::wrap`] to
 //!   modify rendering behavior (overlays, badges, outer containers, …);
 //! - add hover action buttons with handlers
@@ -141,6 +144,13 @@ pub struct ChatMessageContext {
   pub size: Size,
   /// The row's data, when rendered through a group or store.
   pub data: Option<ChatMessageData>,
+  /// The previous row's data when rendered through a group or store.
+  ///
+  /// Group-level plugins use this to compare neighbors without keeping their
+  /// own copy of the message list; for example the default system tip plugin
+  /// compares dates to insert a day divider when the calendar day changes. It
+  /// is `None` for the first row and for standalone messages.
+  pub previous: Option<ChatMessageData>,
   /// Plugin-owned extension values for this row.
   pub extensions: ChatMessageExtensions,
 }

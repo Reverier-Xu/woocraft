@@ -117,6 +117,7 @@ pub(super) fn render_table(
     ctx,
     ids,
     window,
+    cx,
     trailing && table.rows.is_empty(),
   ));
 
@@ -134,6 +135,7 @@ pub(super) fn render_table(
       ctx,
       ids,
       window,
+      cx,
       trailing && index == last_row,
     ));
   }
@@ -181,9 +183,10 @@ struct RowStyle {
   striped: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_table_row(
   row: &MarkdownTableRow, layout: &TableLayout<'_>, style: RowStyle, ctx: &RenderContext<'_>,
-  ids: &mut usize, window: &mut Window, trailing: bool,
+  ids: &mut usize, window: &mut Window, cx: &mut App, trailing: bool,
 ) -> AnyElement {
   let mut cells = Vec::with_capacity(layout.alignments.len());
 
@@ -200,7 +203,7 @@ fn render_table_row(
     let content = row
       .cells
       .get(index)
-      .map(|inlines| render_inlines(inlines, ctx, ids, window, trailing_cell))
+      .map(|inlines| render_inlines(inlines, ctx, ids, window, cx, trailing_cell))
       .unwrap_or_else(|| {
         let empty_id = *ids;
         *ids += 1;

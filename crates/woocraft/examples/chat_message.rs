@@ -15,8 +15,9 @@ use woocraft::{
   ActiveTheme, Avatar, Button, ButtonVariants as _, CHAT_MESSAGE_ACTION_EMOJI_PICKER,
   CHAT_MESSAGE_ACTION_EMOJI_REACTION, ChatMessageData, ChatMessageEvent, ChatMessagePlugin,
   ChatMessageStore, Easing, FluentEmoji, Icon, IconName, Input, InputEvent, InputState, Keyframe,
-  Keyframes, Label, Scroll, Selectable, Sizable as _, Size, StyleSized as _, StyledExt as _, Theme,
-  ThemeMode, Timing, TitleBar, WindowBorder, animate_keyframes, h_flex, init, v_flex,
+  Keyframes, Label, MarkdownBlock, Scroll, Selectable, Sizable as _, Size, StyleSized as _,
+  StyledExt as _, Theme, ThemeMode, Timing, TitleBar, WindowBorder, animate_keyframes, h_flex,
+  init, v_flex,
 };
 
 mod support;
@@ -234,6 +235,16 @@ const REPLY_TARGET_EXTENSION: &str = "example.chat.ext.reply-target";
 /// reply plugin flashes the row's background whenever the value changes.
 const HIGHLIGHT_EXTENSION: &str = "example.chat.ext.highlight";
 
+/// Custom markdown block kind the reply plugin injects at the top of the
+/// message body to draw the reply quote as a native gpui component.
+const REPLY_QUOTE_BLOCK: &str = "example.chat.markdown.reply-quote";
+
+/// Plugin key of the example-owned recalled-message system tip plugin.
+const RECALLED_TIP_PLUGIN: &str = "example.chat.plugin.recalled-tips";
+
+/// Extension key marking a message as recalled.
+const RECALLED_EXTENSION: &str = "example.chat.ext.recalled";
+
 /// The message the local user is replying to, snapshotted when the reply
 /// action fires.
 ///
@@ -278,65 +289,80 @@ struct ReplyJump {
 /// - the quoted original comes from the generic `ChatMessageExtensions` map
 ///   (`ChatMessageContext::extension`), written by the application through
 ///   `ChatMessageData::set_extension`;
-/// - the quote is rendered in the generic `body_leading` slot as a plain-text
-///   preview of the original: the reply icon, a smaller avatar, the quoted
-///   author and the original's first line truncated with an ellipsis, inside a
-///   container styled like a markdown blockquote (recessed surface, left
-///   accent, radius, insets) whose accent is the primary color;
+/// - the quote is injected into the markdown body through the markdown
+///   injection API: the plugin registers a custom block renderer and prepends a
+///   custom block ahead of the parsed source, so the quote is body content
+///   while still rendered as a native gpui element (reply icon, smaller avatar,
+///   quoted author and the original's first line truncated with an ellipsis,
+///   inside a container styled like a markdown blockquote with the primary
+///   accent);
 /// - clicking the quote emits the jump action with the quoted message id;
 /// - a `composer.wrap` wrapper attaches a `ScrollAnchor` to every row and plays
 ///   the motion background flash — primary at 20% alpha, twice — for the row
 ///   carrying a highlight generation.
 fn reply_plugin(jump: ReplyJump) -> ChatMessagePlugin {
-  ChatMessagePlugin::new(REPLY_PLUGIN, move |composer, _window, cx| {
+  ChatMessagePlugin::new(REPLY_PLUGIN, move |composer, _window, _cx| {
     let context = composer.context().clone();
-    let theme = cx.theme();
 
     if let Some(target) = context.extension::<ReplyTarget>(REPLY_TARGET_EXTENSION) {
       let jump_trigger =
         composer.action_trigger(JUMP_ACTION, |context, window, cx| context.emit(window, cx));
-      let target_id = target.id.clone();
-      let avatar = avatar_for(&target.author)
-        .unwrap_or_else(|| Avatar::new().name(target.author.clone()))
-        .with_size(context.size.smaller());
-      let quote = h_flex()
-        .id(SharedString::from(format!("{}-reply-quote", context.id)))
-        .w_full()
-        .min_w_0()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-          jump_trigger.trigger(Some(target_id.clone()), window, cx);
-        })
-        // Same box as a markdown blockquote (left accent, recessed surface,
-        // container radius and component padding), with the accent color taken
-        // from the primary.
-        .component_padding(Size::Medium)
-        .rounded(theme.radius_container)
-        .border_l_3()
-        .border_color(theme.primary)
-        .bg(theme.muted)
-        .gap(theme.spacing.xs)
-        .child(
-          Icon::new(IconName::ArrowReply)
-            .text_color(theme.primary)
-            .flex_shrink_0(),
-        )
-        .child(avatar.flex_shrink_0())
-        .child(
-          Label::new(target.author.clone())
-            .font_semibold()
-            .flex_shrink_0(),
-        )
-        // Plain-text preview: the original's first line, clipped to one line.
-        .child(
-          div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_color(theme.muted_foreground)
-            .child(target.preview()),
-        );
-      composer.body_leading(quote);
+      let quote_id = SharedString::from(format!("{}-reply-quote", context.id));
+      let size = context.size;
+      let quote_target = target.clone();
+
+      // The reply quote is markdown body content, not a separate slot: the
+      // plugin registers a native gpui renderer for its custom block and
+      // injects the block ahead of the message's parsed markdown. This keeps
+      // the quote inside the selectable/scrollable body while preserving the
+      // plugin's own click-to-jump behavior.
+      composer.markdown_custom_block(REPLY_QUOTE_BLOCK, move |_block, _window, cx| {
+        let theme = cx.theme();
+        let avatar = avatar_for(&quote_target.author)
+          .unwrap_or_else(|| Avatar::new().name(quote_target.author.clone()))
+          .with_size(size.smaller());
+        let jump_trigger = jump_trigger.clone();
+        let target_id = quote_target.id.clone();
+        h_flex()
+          .id(quote_id.clone())
+          .w_full()
+          .min_w_0()
+          .cursor_pointer()
+          .on_click(move |_, window, cx| {
+            jump_trigger.trigger(Some(target_id.clone()), window, cx);
+          })
+          // Same box as a markdown blockquote (left accent, recessed surface,
+          // container radius and component padding), with the accent color
+          // taken from the primary.
+          .component_padding(Size::Medium)
+          .rounded(theme.radius_container)
+          .border_l_3()
+          .border_color(theme.primary)
+          .bg(theme.muted)
+          .gap(theme.spacing.xs)
+          .child(
+            Icon::new(IconName::ArrowReply)
+              .text_color(theme.primary)
+              .flex_shrink_0(),
+          )
+          .child(avatar.flex_shrink_0())
+          .child(
+            Label::new(quote_target.author.clone())
+              .font_semibold()
+              .flex_shrink_0(),
+          )
+          // Plain-text preview: the original's first line, clipped to one line.
+          .child(
+            div()
+              .flex_1()
+              .min_w_0()
+              .truncate()
+              .text_color(theme.muted_foreground)
+              .child(quote_target.preview()),
+          )
+          .into_any_element()
+      });
+      composer.markdown_prepend_block(MarkdownBlock::custom(REPLY_QUOTE_BLOCK, target.id.clone()));
     }
 
     composer.action_button(
@@ -387,6 +413,39 @@ fn reply_plugin(jump: ReplyJump) -> ChatMessagePlugin {
   })
 }
 
+/// Example-owned system tip plugin that replaces recalled messages with a
+/// divider notice.
+///
+/// Recall is example state, carried through the generic extension map. The
+/// plugin does not touch the message body or layout: it calls the composer's
+/// `replace_with_system_tip`, so the row's normal avatar/header/body are
+/// suppressed while any other system tip (such as the default day divider)
+/// attached to the same row stays visible.
+fn recalled_tip_plugin() -> ChatMessagePlugin {
+  ChatMessagePlugin::new(RECALLED_TIP_PLUGIN, |composer, _window, _cx| {
+    let context = composer.context();
+    if !context
+      .extension::<bool>(RECALLED_EXTENSION)
+      .unwrap_or(false)
+    {
+      return;
+    }
+    let author = context
+      .data
+      .as_ref()
+      .map(|data| data.author().clone())
+      .unwrap_or_else(|| SharedString::from("Someone"));
+    composer.replace_with_system_tip(format!("{author} recalled a message"));
+  })
+}
+
+/// Builds a message marked as recalled for [`recalled_tip_plugin`].
+fn recalled_message(author: &str, timestamp: &str) -> ChatMessageData {
+  let mut data = message(author, "").timestamp(zoned(timestamp));
+  data.set_extension(RECALLED_EXTENSION, true);
+  data
+}
+
 /// Keyframes for the jump highlight: the background flashes twice
 /// (off → full → off → full → off) so the eye catches the row it jumped to.
 fn highlight_keyframes() -> Keyframes<f32> {
@@ -433,6 +492,7 @@ impl ChatWindow {
     let store = cx.new(move |_| {
       ChatMessageStore::new("chat-log")
         .register_default()
+        .register_plugin(recalled_tip_plugin())
         .register_plugin(reply_plugin(ReplyJump {
           scroll_handle: store_scroll_handle,
           anchors: store_anchors,
@@ -445,6 +505,17 @@ impl ChatWindow {
           .label("maintainer")
           .reaction(FluentEmoji::ThumbsUp, 3)
           .reaction(FluentEmoji::PartyPopper, 1),
+        cx,
+      );
+      store.push(
+        recalled_message(
+          "Katherine Johnson",
+          "2026-12-19T12:06:00+08:00[Asia/Shanghai]",
+        ),
+        cx,
+      );
+      store.push(
+        recalled_message("Ada Lovelace", "2026-12-19T12:08:00+08:00[Asia/Shanghai]"),
         cx,
       );
       store.push(
@@ -466,10 +537,15 @@ impl ChatWindow {
         message("Grace Hopper", LATER).timestamp(zoned("2026-12-19T12:30:00+08:00[Asia/Shanghai]")),
         cx,
       );
-      // Another author, also with a header.
+      // Another author, also with a header, on the next day so the default
+      // system tip plugin inserts a day divider.
       store.push(
         message("Katherine Johnson", FOLLOW_UP)
-          .timestamp(zoned("2026-12-19T12:40:00+08:00[Asia/Shanghai]")),
+          .timestamp(zoned("2026-12-20T09:15:00+08:00[Asia/Shanghai]")),
+        cx,
+      );
+      store.push(
+        recalled_message("Grace Hopper", "2026-12-20T09:20:00+08:00[Asia/Shanghai]"),
         cx,
       );
     });

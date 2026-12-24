@@ -27,6 +27,13 @@
 //! - **Theme aware**: all colors, fonts and radii derive from the active theme
 //! - **Cacheable parse**: [`ParsedMarkdown`] can be parsed once and reused
 //!   across frames with [`Markdown::from_shared`]
+//! - **Extensible syntax**: [`MarkdownProcessor`] hooks rewrite the source
+//!   before parsing and the block tree afterwards, and can emit
+//!   [`MarkdownBlock::Custom`] / [`MarkdownInline::Custom`] nodes
+//! - **Native gpui components in the body**: [`Markdown::custom_block`] and
+//!   [`Markdown::custom_inline`] render custom nodes with any gpui element;
+//!   [`Markdown::prepend_block`] / [`Markdown::append_block`] inject blocks
+//!   without re-parsing the cached document
 //!
 //! # Limitations
 //! - Remote images are not fetched. Inline images render as links; a paragraph
@@ -68,11 +75,12 @@ use ropey::Rope;
 use super::{
   DOCUMENT_SIZE,
   cursor::{MarkdownCursor, TextEndCursor},
-  palette::{CodeBoxes, InlineRender, MarkdownPalette},
+  palette::{CodeBoxes, InlineRender, InlineSegment, InlineText, MarkdownPalette},
   parser::{
     MarkdownBlock, MarkdownCodeBlock, MarkdownHeadingLevel, MarkdownInline, MarkdownList,
     ParsedMarkdown,
   },
+  processor::{MarkdownCustomBlock, MarkdownCustomInline, MarkdownExtensions, MarkdownProcessor},
   selection::{
     MarkdownSelection, TextLayers, next_run_start, selectable_text, with_selection_highlight,
   },
@@ -122,6 +130,10 @@ pub(super) struct RenderContext<'a> {
   pub(super) palette: &'a MarkdownPalette,
   pub(super) on_link_click: Option<&'a LinkClickHandler>,
   pub(super) image_handler: Option<&'a MarkdownImageHandler>,
+  pub(super) custom_blocks:
+    &'a HashMap<SharedString, super::processor::MarkdownCustomBlockRenderer>,
+  pub(super) custom_inlines:
+    &'a HashMap<SharedString, super::processor::MarkdownCustomInlineRenderer>,
   pub(super) copy_code_button: bool,
   /// Whether blocks emit their own trailing margin. Disabled inside a block
   /// quote, where the quote's padding and `gap` provide the spacing instead.
@@ -169,44 +181,120 @@ fn standalone_cursor(ctx: &RenderContext<'_>, window: &Window) -> AnyElement {
     .into_any_element()
 }
 
+fn empty_inline_root(ctx: &RenderContext<'_>, ids: &mut usize) -> gpui::Stateful<Div> {
+  let empty_id = *ids;
+  *ids += 1;
+  div()
+    .id(ElementId::NamedInteger(
+      ctx.id_prefix.clone(),
+      empty_id as u64,
+    ))
+    .w_full()
+}
+
+fn render_custom_inline(
+  custom: &MarkdownCustomInline, ctx: &RenderContext<'_>, window: &mut Window, cx: &mut App,
+) -> AnyElement {
+  if let Some(renderer) = ctx.custom_inlines.get(&custom.kind) {
+    return div()
+      .flex_shrink_0()
+      .child(renderer(custom, window, cx))
+      .into_any_element();
+  }
+
+  let fallback = if custom.payload.is_empty() {
+    format!("{{{}}}", custom.kind)
+  } else {
+    custom.payload.to_string()
+  };
+  div()
+    .flex_shrink_0()
+    .text_color(ctx.palette.muted_foreground)
+    .child(fallback)
+    .into_any_element()
+}
+
 pub(super) fn render_inlines(
   inlines: &[MarkdownInline], ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
-  trailing: bool,
+  cx: &mut App, trailing: bool,
 ) -> gpui::Stateful<Div> {
   let built = InlineRender::build(inlines, ctx.palette);
 
-  if built.text.is_empty() {
-    let empty_id = *ids;
-    *ids += 1;
-    return div()
-      .id(ElementId::NamedInteger(
-        ctx.id_prefix.clone(),
-        empty_id as u64,
-      ))
-      .w_full();
+  if built.segments.is_empty() {
+    return empty_inline_root(ctx, ids);
   }
 
-  let built_text = built.text.clone();
+  let has_custom = built
+    .segments
+    .iter()
+    .any(|segment| matches!(segment, InlineSegment::Custom(_)));
+  if !has_custom {
+    let InlineSegment::Text(run) = &built.segments[0] else {
+      unreachable!("a segment list without custom nodes is one text run")
+    };
+    return render_inline_text(run, ctx, ids, window, trailing, true);
+  }
+
+  let last_index = built.segments.len().saturating_sub(1);
+  let mut children = Vec::with_capacity(built.segments.len() + 1);
+  for (index, segment) in built.segments.iter().enumerate() {
+    match segment {
+      InlineSegment::Text(run) => {
+        let is_trailing = trailing && index == last_index;
+        children
+          .push(render_inline_text(run, ctx, ids, window, is_trailing, false).into_any_element());
+      }
+      InlineSegment::Custom(custom) => {
+        children.push(render_custom_inline(custom, ctx, window, cx));
+      }
+    }
+  }
+  if trailing && matches!(built.segments.last(), Some(InlineSegment::Custom(_))) {
+    children.push(standalone_cursor(ctx, window));
+  }
+
+  let root_id = *ids;
+  *ids += 1;
+  h_flex()
+    .id(ElementId::NamedInteger(
+      ctx.id_prefix.clone(),
+      root_id as u64,
+    ))
+    .w_full()
+    .flex_wrap()
+    .items_center()
+    .children(children)
+}
+
+/// Wraps a `StyledText` in a selectable, pointer-aware container.
+///
+/// Shared by inline prose and code blocks: both register their text with the
+/// document selection and map pointer positions back to offsets, so a drag can
+/// start in a paragraph and end inside a code block.
+///
+/// `text` is the exact string the `StyledText` was built from; it is what gets
+/// registered with the selection (the field on `StyledText` is private).
+fn render_inline_text(
+  run: &InlineText, ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window, trailing: bool,
+  fill_width: bool,
+) -> gpui::Stateful<Div> {
+  let built_text = run.text.clone();
   // Selection is a highlight run, not a hand-painted overlay: the text engine
   // already knows where every glyph is, so it draws the background for us
   // (wrapping, alignment and font fallback included). This replaces the canvas
   // overlay that had to recompute those positions by hand.
-  let selection_highlights = with_selection_highlight(
-    &built.highlights,
-    next_run_start(ctx),
-    built.text.len(),
-    ctx,
-  );
+  let selection_highlights =
+    with_selection_highlight(&run.highlights, next_run_start(ctx), run.text.len(), ctx);
 
-  let mut styled = StyledText::new(built.text);
+  let mut styled = StyledText::new(built_text.clone());
   let styled_layout = styled.layout().clone();
-  let highlights = selection_highlights.unwrap_or_else(|| built.highlights.clone());
+  let highlights = selection_highlights.unwrap_or_else(|| run.highlights.clone());
   if !highlights.is_empty() {
     styled = styled.with_highlights(highlights);
   }
-  if !built.code_ranges.is_empty() {
+  if !run.code_ranges.is_empty() {
     styled = styled.with_font_family_overrides(
-      built
+      run
         .code_ranges
         .iter()
         .cloned()
@@ -217,9 +305,9 @@ pub(super) fn render_inlines(
   // The code boxes are painted behind the text from the layout the text
   // element produces, so wrapping, alignment and font fallback all stay with
   // gpui.
-  let code_boxes = (!built.code_ranges.is_empty()).then(|| CodeBoxes {
+  let code_boxes = (!run.code_ranges.is_empty()).then(|| CodeBoxes {
     layout: styled.layout().clone(),
-    ranges: built.code_ranges.clone(),
+    ranges: run.code_ranges.clone(),
     fill: ctx.palette.inline_code_background,
     border: ctx.palette.border,
     radius: ctx.palette.inline_code_radius,
@@ -236,13 +324,13 @@ pub(super) fn render_inlines(
     .into_any_element()
   });
 
-  let content: AnyElement = if built.links.is_empty() {
+  let content: AnyElement = if run.links.is_empty() {
     styled.into_any_element()
   } else {
     let id = *ids;
     *ids += 1;
 
-    let links = Rc::new(built.links);
+    let links = Rc::new(run.links.clone());
     let ranges: Vec<Range<usize>> = links.iter().map(|(range, _)| range.clone()).collect();
     let handler = ctx.on_link_click.cloned();
     let clickable = links.clone();
@@ -298,22 +386,22 @@ pub(super) fn render_inlines(
     TextLayers {
       behind: background,
       suffix: cursor,
+      fill_width,
     },
     window,
   )
 }
 
-/// Wraps a `StyledText` in a selectable, pointer-aware container.
-///
-/// Shared by inline prose and code blocks: both register their text with the
-/// document selection and map pointer positions back to offsets, so a drag can
-/// start in a paragraph and end inside a code block.
-///
-/// `text` is the exact string the `StyledText` was built from; it is what gets
-/// registered with the selection (the field on `StyledText` is private).
-/// Merges the current selection into `highlights`, rebased to `run_start`.
 fn render_blocks(
   blocks: &[MarkdownBlock], ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
+  cx: &mut App, trailing: bool,
+) -> Vec<AnyElement> {
+  let refs: Vec<&MarkdownBlock> = blocks.iter().collect();
+  render_block_refs(&refs, ctx, ids, window, cx, trailing)
+}
+
+fn render_block_refs(
+  blocks: &[&MarkdownBlock], ctx: &RenderContext<'_>, ids: &mut usize, window: &mut Window,
   cx: &mut App, trailing: bool,
 ) -> Vec<AnyElement> {
   let last = blocks.len().saturating_sub(1);
@@ -388,12 +476,12 @@ fn render_block(
         return render_image(url, alt, ctx, window, cx);
       }
 
-      render_inlines(inlines, ctx, ids, window, trailing)
+      render_inlines(inlines, ctx, ids, window, cx, trailing)
         .mb(ctx.block_margin())
         .into_any_element()
     }
     MarkdownBlock::Heading { level, inlines } => {
-      render_heading(*level, inlines, ctx, ids, window, trailing)
+      render_heading(*level, inlines, ctx, ids, window, cx, trailing)
     }
     MarkdownBlock::CodeBlock(code) => render_code_block(code, ctx, ids, window, trailing),
     MarkdownBlock::BlockQuote { kind, blocks } => {
@@ -434,6 +522,7 @@ fn render_block(
       .text_color(ctx.palette.muted_foreground)
       .child(html.clone())
       .into_any_element(),
+    MarkdownBlock::Custom(custom) => render_custom_block(custom, ctx, window, cx),
     MarkdownBlock::FootnoteDefinition { label, blocks } => v_flex()
       .w_full()
       .mb(ctx.block_margin())
@@ -453,11 +542,35 @@ fn render_block(
   }
 }
 
+fn render_custom_block(
+  custom: &MarkdownCustomBlock, ctx: &RenderContext<'_>, window: &mut Window, cx: &mut App,
+) -> AnyElement {
+  if let Some(renderer) = ctx.custom_blocks.get(&custom.kind) {
+    return div()
+      .w_full()
+      .mb(ctx.block_margin())
+      .child(renderer(custom, window, cx))
+      .into_any_element();
+  }
+
+  let fallback = if custom.payload.is_empty() {
+    format!("{{{}}}", custom.kind)
+  } else {
+    custom.payload.to_string()
+  };
+  div()
+    .w_full()
+    .mb(ctx.block_margin())
+    .text_color(ctx.palette.muted_foreground)
+    .child(fallback)
+    .into_any_element()
+}
+
 pub(super) fn render_heading(
   level: MarkdownHeadingLevel, inlines: &[MarkdownInline], ctx: &RenderContext<'_>,
-  ids: &mut usize, window: &mut Window, trailing: bool,
+  ids: &mut usize, window: &mut Window, cx: &mut App, trailing: bool,
 ) -> AnyElement {
-  let text = render_inlines(inlines, ctx, ids, window, trailing).line_height(relative(1.25));
+  let text = render_inlines(inlines, ctx, ids, window, cx, trailing).line_height(relative(1.25));
 
   match level {
     MarkdownHeadingLevel::H1 => text.text_3xl().font_bold(),
@@ -583,6 +696,7 @@ pub(super) fn render_code_block(
                   suffix: trailing
                     .then(|| trailing_cursor_overlay(&code_layout, block.code.len(), ctx))
                     .flatten(),
+                  fill_width: true,
                 },
                 window,
               ),
@@ -1084,6 +1198,7 @@ pub struct Markdown {
   on_selection_change: Option<Rc<dyn Fn(Option<String>)>>,
   context_menu_builder: Option<MarkdownContextMenuBuilder>,
   cursor: Option<MarkdownCursor>,
+  extensions: MarkdownExtensions,
 }
 
 impl Markdown {
@@ -1118,14 +1233,130 @@ impl Markdown {
       on_selection_change: None,
       context_menu_builder: None,
       cursor: None,
+      extensions: MarkdownExtensions::default(),
     }
   }
 
-  /// Replaces the source text, re-parsing it.
+  /// Replaces the source text, re-parsing it with the current processors.
   pub fn source(mut self, source: impl Into<SharedString>) -> Self {
     let source = source.into();
-    self.parsed = Rc::new(ParsedMarkdown::parse(&source));
+    let parsed = {
+      let processors = self.extensions.processor_refs();
+      ParsedMarkdown::parse_with(&source, &processors)
+    };
+    self.parsed = Rc::new(parsed);
     self
+  }
+
+  /// Registers a markdown syntax processor.
+  ///
+  /// Processors extend the built-in CommonMark/GFM parser: source hooks rewrite
+  /// the source before parsing, block hooks rewrite the parsed tree and can
+  /// emit custom block/inline nodes. When a processor is added to an existing
+  /// element, the document is re-parsed from its stored source with the full
+  /// processor pipeline.
+  ///
+  /// ```no_run
+  /// use woocraft::{Markdown, MarkdownBlock, MarkdownInline, MarkdownProcessor};
+  ///
+  /// struct MentionProcessor;
+  /// impl MarkdownProcessor for MentionProcessor {
+  ///   fn name(&self) -> &str { "mention" }
+  ///   fn process_blocks(&self, blocks: &mut Vec<MarkdownBlock>) {
+  ///     for block in blocks {
+  ///       block.visit_inline_lists_mut(&mut |inlines| {
+  ///         for inline in inlines.iter_mut() {
+  ///           if let MarkdownInline::Text(text) = inline
+  ///             && let Some(name) = text.strip_prefix('@')
+  ///           {
+  ///             *inline = MarkdownInline::custom("mention", name.to_string());
+  ///           }
+  ///         }
+  ///       });
+  ///     }
+  ///   }
+  /// }
+  ///
+  /// let markdown = Markdown::new("Hello @ada").processor(MentionProcessor);
+  /// ```
+  pub fn processor(mut self, processor: impl MarkdownProcessor + 'static) -> Self {
+    self.extensions.add_processor(processor);
+    self.reparse();
+    self
+  }
+
+  /// Registers a renderer for custom blocks of `kind`.
+  ///
+  /// The renderer returns any native gpui element and replaces the fallback
+  /// text for matching [`MarkdownBlock::Custom`] nodes.
+  ///
+  /// ```no_run
+  /// use gpui::{IntoElement as _, ParentElement as _, div};
+  /// use woocraft::{Markdown, MarkdownBlock};
+  ///
+  /// let markdown = Markdown::new("# Title\n\nParagraph")
+  ///   .custom_block("badge", |block, _window, _cx| {
+  ///     div().child(block.payload.to_string()).into_any_element()
+  ///   })
+  ///   .prepend_block(MarkdownBlock::custom("badge", "beta"));
+  /// ```
+  pub fn custom_block(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomBlock, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.extensions.add_custom_block(kind, renderer);
+    self
+  }
+
+  /// Registers a renderer for custom inline nodes of `kind`.
+  ///
+  /// The renderer returns any native gpui element, which is laid out inline
+  /// with the surrounding paragraph or heading text.
+  pub fn custom_inline(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomInline, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.extensions.add_custom_inline(kind, renderer);
+    self
+  }
+
+  /// Prepends a block to the rendered document.
+  ///
+  /// The block is rendered ahead of the parsed content without re-parsing or
+  /// cloning the cached document tree. Pair it with [`Markdown::custom_block`]
+  /// to inject a native gpui component into the body.
+  pub fn prepend_block(mut self, block: MarkdownBlock) -> Self {
+    self.extensions.add_prepend_block(block);
+    self
+  }
+
+  /// Appends a block to the rendered document without re-parsing the source.
+  pub fn append_block(mut self, block: MarkdownBlock) -> Self {
+    self.extensions.add_append_block(block);
+    self
+  }
+
+  /// Merges a reusable bundle of markdown processors, renderers and injected
+  /// blocks.
+  ///
+  /// When the bundle contains processors the document is re-parsed with the
+  /// complete pipeline; renderers and injected blocks only affect rendering.
+  pub fn extensions(mut self, extensions: MarkdownExtensions) -> Self {
+    let has_processors = extensions.has_processors();
+    self.extensions.merge(extensions);
+    if has_processors {
+      self.reparse();
+    }
+    self
+  }
+
+  fn reparse(&mut self) {
+    let source = self.parsed.source().to_owned();
+    let parsed = {
+      let processors = self.extensions.processor_refs();
+      ParsedMarkdown::parse_with(&source, &processors)
+    };
+    self.parsed = Rc::new(parsed);
   }
 
   /// Overrides the default link behavior, which is `cx.open_url(url)`.
@@ -1277,6 +1508,8 @@ impl RenderOnce for Markdown {
       palette: palette.as_ref(),
       on_link_click: self.on_link_click.as_ref(),
       image_handler: self.image_handler.as_ref(),
+      custom_blocks: &self.extensions.custom_blocks,
+      custom_inlines: &self.extensions.custom_inlines,
       copy_code_button: self.copy_code_button,
       block_spacing: true,
       id_prefix,
@@ -1395,8 +1628,14 @@ impl RenderOnce for Markdown {
       .refine_style(&self.style)
       .children({
         let blocks = self.parsed.blocks();
-        let mut children = render_blocks(blocks, &ctx, &mut ids, window, cx, true);
-        if blocks.is_empty() && ctx.cursor.is_some() {
+        let mut all: Vec<&MarkdownBlock> = Vec::with_capacity(
+          self.extensions.prepend_blocks.len() + blocks.len() + self.extensions.append_blocks.len(),
+        );
+        all.extend(self.extensions.prepend_blocks.iter());
+        all.extend(blocks.iter());
+        all.extend(self.extensions.append_blocks.iter());
+        let mut children = render_block_refs(&all, &ctx, &mut ids, window, cx, true);
+        if all.is_empty() && ctx.cursor.is_some() {
           children.push(standalone_cursor(&ctx, window));
         }
         children

@@ -151,6 +151,7 @@ use super::{
   DOCUMENT_SIZE,
   element::inline_code_pad_x,
   parser::{MarkdownBlockQuoteKind, MarkdownInline},
+  processor::MarkdownCustomInline,
 };
 use crate::{HighlightTheme, Theme, ThemeSpacing, default_font, step, toward_surface};
 
@@ -337,7 +338,7 @@ impl InlineStyle {
 
 /// Flat inline text with its style runs, link ranges and inline code ranges.
 #[derive(Default)]
-pub(super) struct InlineRender {
+pub(super) struct InlineText {
   pub(super) text: String,
   pub(super) highlights: Vec<(Range<usize>, HighlightStyle)>,
   /// Byte ranges of inline code spans, painted with a rounded background by
@@ -346,16 +347,29 @@ pub(super) struct InlineRender {
   pub(super) links: Vec<(Range<usize>, SharedString)>,
 }
 
-impl InlineRender {
-  pub(super) fn build(inlines: &[MarkdownInline], palette: &MarkdownPalette) -> Self {
-    let mut render = Self::default();
-    render.push_inlines(inlines, InlineStyle::default(), palette);
-    render.highlights = merge_highlights(std::mem::take(&mut render.highlights));
-    render
-  }
+/// One segment of an inline sequence: either a flattened text run or a native
+/// custom inline node that splits the surrounding text.
+pub(super) enum InlineSegment {
+  Text(InlineText),
+  Custom(MarkdownCustomInline),
+}
 
+/// Flat inline content prepared for rendering.
+///
+/// Without custom nodes this is one [`InlineSegment::Text`], which keeps the
+/// whole paragraph in a single `StyledText` so word wrapping is owned by gpui.
+/// A custom inline node splits the sequence into text/custom segments.
+pub(super) struct InlineRender {
+  pub(super) segments: Vec<InlineSegment>,
+  /// Whole plain text of the inlines, with custom nodes represented by their
+  /// payload; used for alt text and table measurement.
+  pub(super) text: String,
+}
+
+impl InlineText {
   fn push_inlines(
     &mut self, inlines: &[MarkdownInline], style: InlineStyle, palette: &MarkdownPalette,
+    segments: &mut Vec<InlineSegment>,
   ) {
     for inline in inlines {
       match inline {
@@ -382,6 +396,7 @@ impl InlineRender {
             ..style
           },
           palette,
+          segments,
         ),
         MarkdownInline::Strong(inlines) => self.push_inlines(
           inlines,
@@ -390,6 +405,7 @@ impl InlineRender {
             ..style
           },
           palette,
+          segments,
         ),
         MarkdownInline::Strikethrough(inlines) => self.push_inlines(
           inlines,
@@ -398,6 +414,7 @@ impl InlineRender {
             ..style
           },
           palette,
+          segments,
         ),
         MarkdownInline::Link { url, inlines, .. } => {
           let start = self.text.len();
@@ -418,6 +435,7 @@ impl InlineRender {
                 ..style
               },
               palette,
+              segments,
             );
           }
           let end = self.text.len();
@@ -444,6 +462,7 @@ impl InlineRender {
                 ..style
               },
               palette,
+              segments,
             );
           }
           let end = self.text.len();
@@ -471,6 +490,12 @@ impl InlineRender {
         }
         // Raw inline HTML is not rendered.
         MarkdownInline::Html(_) => {}
+        MarkdownInline::Custom(custom) => {
+          if !self.text.is_empty() {
+            segments.push(InlineSegment::Text(std::mem::take(self)));
+          }
+          segments.push(InlineSegment::Custom(custom.clone()));
+        }
       }
     }
   }
@@ -487,6 +512,33 @@ impl InlineRender {
     if let Some(highlight) = style.highlight(palette) {
       self.highlights.push((start..end, highlight));
     }
+  }
+}
+
+impl InlineRender {
+  pub(super) fn build(inlines: &[MarkdownInline], palette: &MarkdownPalette) -> Self {
+    let mut segments = Vec::new();
+    let mut current = InlineText::default();
+    current.push_inlines(inlines, InlineStyle::default(), palette, &mut segments);
+    if !current.text.is_empty() {
+      segments.push(InlineSegment::Text(current));
+    }
+
+    for segment in &mut segments {
+      if let InlineSegment::Text(run) = segment {
+        run.highlights = merge_highlights(std::mem::take(&mut run.highlights));
+      }
+    }
+
+    let mut text = String::new();
+    for segment in &segments {
+      match segment {
+        InlineSegment::Text(run) => text.push_str(&run.text),
+        InlineSegment::Custom(custom) => text.push_str(&custom.payload),
+      }
+    }
+
+    Self { segments, text }
   }
 }
 

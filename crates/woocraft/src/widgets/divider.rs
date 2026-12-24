@@ -32,6 +32,7 @@ pub struct Divider {
   base: Div,
   style: StyleRefinement,
   label: Option<SharedString>,
+  label_opacity: Option<f32>,
   axis: Axis,
   color: Option<Hsla>,
   line_style: DividerStyle,
@@ -51,6 +52,7 @@ impl Divider {
       base: Self::render_base(Axis::Vertical),
       axis: Axis::Vertical,
       label: None,
+      label_opacity: None,
       color: None,
       style: StyleRefinement::default(),
       line_style: DividerStyle::Solid,
@@ -63,6 +65,7 @@ impl Divider {
       base: Self::render_base(Axis::Horizontal),
       axis: Axis::Horizontal,
       label: None,
+      label_opacity: None,
       color: None,
       style: StyleRefinement::default(),
       line_style: DividerStyle::Solid,
@@ -88,6 +91,15 @@ impl Divider {
   /// Sets the divider line color (defaults to theme border).
   pub fn color(mut self, color: impl Into<Hsla>) -> Self {
     self.color = Some(color.into());
+    self
+  }
+
+  /// Sets the opacity applied to the centered label (defaults to `1.0`).
+  ///
+  /// Use this to de-emphasize the label relative to body text while keeping
+  /// the divider line at its own color.
+  pub fn label_opacity(mut self, opacity: f32) -> Self {
+    self.label_opacity = Some(opacity);
     self
   }
 
@@ -145,6 +157,7 @@ impl RenderOnce for Divider {
     let spacing = cx.theme().spacing;
     let axis = self.axis;
     let line_style = self.line_style;
+    let label_opacity = self.label_opacity.unwrap_or(1.0);
 
     // A label is only meaningful for a horizontal divider. When present, the
     // line is split into two segments around the label so the label takes part
@@ -172,6 +185,7 @@ impl RenderOnce for Divider {
             .px(spacing.xs)
             .py(spacing.x2s)
             .text_color(cx.theme().foreground)
+            .opacity(label_opacity)
             .child(label),
         )
         .child(segment())

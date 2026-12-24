@@ -7,6 +7,8 @@
 //!
 //! - [`parser`] turns CommonMark/GFM source into [`ParsedMarkdown`], the
 //!   cacheable block tree.
+//! - [`processor`] defines syntax processors, custom block/inline nodes and the
+//!   [`MarkdownExtensions`] bundle used to inject native gpui components.
 //! - [`palette`] resolves the active theme into the colors and inline styles
 //!   the renderer uses.
 //! - [`selection`] owns text-selection offsets over the rendered runs.
@@ -25,9 +27,11 @@ mod cursor;
 mod element;
 mod palette;
 mod parser;
+mod processor;
 mod selection;
 mod table;
 
 pub use cursor::MarkdownCursor;
 pub use element::*;
 pub use parser::*;
+pub use processor::*;

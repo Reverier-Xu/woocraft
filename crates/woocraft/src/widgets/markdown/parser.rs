@@ -19,6 +19,8 @@ use pulldown_cmark::{
   Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 
+use super::processor::{MarkdownCustomBlock, MarkdownCustomInline, MarkdownProcessor};
+
 /// Parser options enabled for the component.
 ///
 /// Deliberately excludes `ENABLE_DEFINITION_LIST`, `ENABLE_MATH`,
@@ -189,6 +191,16 @@ pub enum MarkdownBlock {
     label: SharedString,
     blocks: Vec<MarkdownBlock>,
   },
+  /// A processor-defined block, rendered by a registered custom renderer or
+  /// as muted fallback text.
+  Custom(MarkdownCustomBlock),
+}
+
+impl MarkdownBlock {
+  /// Creates a custom block with `kind` and `payload`.
+  pub fn custom(kind: impl Into<SharedString>, payload: impl Into<SharedString>) -> Self {
+    Self::Custom(MarkdownCustomBlock::new(kind, payload))
+  }
 }
 
 /// An inline markdown element.
@@ -222,6 +234,16 @@ pub enum MarkdownInline {
   FootnoteReference(SharedString),
   /// Inline raw HTML, kept for parity with the parser but dropped on render.
   Html(SharedString),
+  /// A processor-defined inline node, rendered by a registered custom renderer
+  /// or as muted fallback text.
+  Custom(MarkdownCustomInline),
+}
+
+impl MarkdownInline {
+  /// Creates a custom inline node with `kind` and `payload`.
+  pub fn custom(kind: impl Into<SharedString>, payload: impl Into<SharedString>) -> Self {
+    Self::Custom(MarkdownCustomInline::new(kind, payload))
+  }
 }
 
 /// The result of parsing a markdown document.
@@ -234,6 +256,10 @@ pub enum MarkdownInline {
 pub struct ParsedMarkdown {
   blocks: Vec<MarkdownBlock>,
   plain_text: SharedString,
+  /// Source text the document was parsed from; retained so a
+  /// [`Markdown`](crate::Markdown) element can re-run processors when its
+  /// extension configuration changes.
+  source: SharedString,
   /// Hash of the source text, used to derive element ids that stay unique
   /// between different documents rendered in the same window.
   seed: u64,
@@ -242,54 +268,44 @@ pub struct ParsedMarkdown {
 impl ParsedMarkdown {
   /// Parses markdown source text into the block tree.
   pub fn parse(source: &str) -> Self {
-    let mut stack = vec![Builder::Root { blocks: Vec::new() }];
+    Self::parse_with(source, &[])
+  }
 
-    for event in Parser::new_ext(source, PARSE_OPTIONS) {
-      match event {
-        Event::Start(tag) => start_tag(&mut stack, tag),
-        Event::End(tag) => end_tag(&mut stack, tag),
-        Event::Text(text) => push_text(&mut stack, text.as_ref()),
-        Event::Code(code) => {
-          push_inline(&mut stack, MarkdownInline::Code(code.as_ref().into()));
-        }
-        Event::InlineMath(math) | Event::DisplayMath(math) => {
-          push_inline(&mut stack, MarkdownInline::Code(math.as_ref().into()));
-        }
-        Event::Html(html) => push_html_text(&mut stack, html.as_ref()),
-        Event::InlineHtml(html) => push_inline_html(&mut stack, html.as_ref()),
-        Event::FootnoteReference(label) => push_inline(
-          &mut stack,
-          MarkdownInline::FootnoteReference(label.as_ref().into()),
-        ),
-        Event::SoftBreak => push_break(&mut stack, false),
-        Event::HardBreak => push_break(&mut stack, true),
-        Event::Rule => push_block(&mut stack, MarkdownBlock::Rule),
-        Event::TaskListMarker(checked) => set_task_marker(&mut stack, checked),
-      }
+  /// Parses markdown source text with a pipeline of syntax processors.
+  ///
+  /// Source hooks run in order before parsing; block hooks run in order after
+  /// parsing. See [`MarkdownProcessor`] for the extension interface.
+  pub fn parse_with(source: &str, processors: &[&dyn MarkdownProcessor]) -> Self {
+    let mut transformed = source.to_owned();
+    for processor in processors {
+      transformed = processor.process_source(&transformed);
     }
 
-    // The parser guarantees balanced start/end events. Close leftovers anyway
-    // so a future option cannot turn malformed input into dropped content.
-    while stack.len() > 1 {
-      let builder = stack.pop().expect("builder stack is not empty");
-      close_builder(&mut stack, builder);
+    let mut blocks = parse_blocks(&transformed);
+    for processor in processors {
+      processor.process_blocks(&mut blocks);
     }
-
-    let Some(Builder::Root { blocks }) = stack.pop() else {
-      unreachable!("the root builder is always on the stack")
-    };
 
     let mut plain_text = String::new();
     collect_plain_text(&blocks, &mut plain_text);
 
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
+    for processor in processors {
+      processor.name().hash(&mut hasher);
+    }
 
     Self {
       blocks,
       plain_text: plain_text.trim().to_string().into(),
+      source: source.into(),
       seed: hasher.finish(),
     }
+  }
+
+  /// Returns the original markdown source this document was parsed from.
+  pub fn source(&self) -> &str {
+    &self.source
   }
 
   /// Returns the top-level blocks of the document.
@@ -313,6 +329,47 @@ impl ParsedMarkdown {
   pub(crate) fn seed(&self) -> u64 {
     self.seed
   }
+}
+
+fn parse_blocks(source: &str) -> Vec<MarkdownBlock> {
+  let mut stack = vec![Builder::Root { blocks: Vec::new() }];
+
+  for event in Parser::new_ext(source, PARSE_OPTIONS) {
+    match event {
+      Event::Start(tag) => start_tag(&mut stack, tag),
+      Event::End(tag) => end_tag(&mut stack, tag),
+      Event::Text(text) => push_text(&mut stack, text.as_ref()),
+      Event::Code(code) => {
+        push_inline(&mut stack, MarkdownInline::Code(code.as_ref().into()));
+      }
+      Event::InlineMath(math) | Event::DisplayMath(math) => {
+        push_inline(&mut stack, MarkdownInline::Code(math.as_ref().into()));
+      }
+      Event::Html(html) => push_html_text(&mut stack, html.as_ref()),
+      Event::InlineHtml(html) => push_inline_html(&mut stack, html.as_ref()),
+      Event::FootnoteReference(label) => push_inline(
+        &mut stack,
+        MarkdownInline::FootnoteReference(label.as_ref().into()),
+      ),
+      Event::SoftBreak => push_break(&mut stack, false),
+      Event::HardBreak => push_break(&mut stack, true),
+      Event::Rule => push_block(&mut stack, MarkdownBlock::Rule),
+      Event::TaskListMarker(checked) => set_task_marker(&mut stack, checked),
+    }
+  }
+
+  // The parser guarantees balanced start/end events. Close leftovers anyway
+  // so a future option cannot turn malformed input into dropped content.
+  while stack.len() > 1 {
+    let builder = stack.pop().expect("builder stack is not empty");
+    close_builder(&mut stack, builder);
+  }
+
+  let Some(Builder::Root { blocks }) = stack.pop() else {
+    unreachable!("the root builder is always on the stack")
+  };
+
+  blocks
 }
 
 /// A frame of the parser's nesting stack.
@@ -830,6 +887,12 @@ fn collect_plain_text(blocks: &[MarkdownBlock], output: &mut String) {
         collect_plain_text(blocks, output);
         output.push('\n');
       }
+      MarkdownBlock::Custom(custom) => {
+        if !custom.payload.is_empty() {
+          output.push_str(&custom.payload);
+          output.push('\n');
+        }
+      }
     }
   }
 }
@@ -864,6 +927,7 @@ fn collect_plain_inlines(inlines: &[MarkdownInline], output: &mut String) {
         output.push_str(&format!("[^{label}]"));
       }
       MarkdownInline::Html(_) => {}
+      MarkdownInline::Custom(custom) => output.push_str(&custom.payload),
     }
   }
 }

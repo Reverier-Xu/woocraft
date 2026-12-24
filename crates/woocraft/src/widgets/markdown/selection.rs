@@ -69,20 +69,27 @@ pub(super) struct TextLayers {
   pub behind: Option<AnyElement>,
   /// Painted after the text element (for example the trailing cursor).
   pub suffix: Option<AnyElement>,
+  /// Whether the run fills the parent width; disabled for text segments that
+  /// share a wrapping row with custom inline elements.
+  pub fill_width: bool,
 }
 
 pub(super) fn selectable_text(
   content: AnyElement, layout: gpui::TextLayout, text: &str, id: ElementId,
   ctx: &RenderContext<'_>, layers: TextLayers, _window: &mut Window,
 ) -> gpui::Stateful<Div> {
-  let TextLayers { behind, suffix } = layers;
+  let TextLayers {
+    behind,
+    suffix,
+    fill_width,
+  } = layers;
   let Some(selection) = ctx.selection.clone() else {
-    return div()
+    let root = div()
       .id(id)
-      .w_full()
       .children(behind)
       .child(content)
       .children(suffix);
+    return if fill_width { root.w_full() } else { root };
   };
 
   let len = text.len();
@@ -99,16 +106,17 @@ pub(super) fn selectable_text(
     len,
   });
 
-  div()
+  let root = div()
     .id(id)
-    .w_full()
     .relative()
     .cursor_text()
     // `behind` paints before the text: gpui paints children in order, so a
     // backdrop appended after it would cover the glyphs.
     .children(behind)
     .child(content)
-    .children(suffix)
+    .children(suffix);
+  let root = if fill_width { root.w_full() } else { root };
+  root
     .on_mouse_down(MouseButton::Left, {
       let run = run.clone();
       move |event: &MouseDownEvent, _, _| {

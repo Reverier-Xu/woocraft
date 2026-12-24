@@ -14,10 +14,10 @@
 //! Plugins are configured per message, group or store, so different chat
 //! groups can have completely different capabilities. Leave the plugin list
 //! empty for the minimal built-in host layout, call `.register_default()` to
-//! include all built-in plugins (default layout plus the complete emoji
-//! reaction feature: reaction buttons and the add-reaction picker), or
-//! append/replace plugins with `.register_plugin(...)` /
-//! `.register_plugins(...)`.
+//! include all built-in plugins (default layout, the default system tip plugin
+//! that inserts day dividers, and the complete emoji reaction feature:
+//! reaction buttons and the add-reaction picker), or append/replace plugins
+//! with `.register_plugin(...)` / `.register_plugins(...)`.
 //!
 //! The built-in emoji reaction plugin
 //! ([`CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS`]) keeps all of its types, builders
@@ -52,8 +52,9 @@
 //!   built-in layout can be replaced or wrapped, and plugins can add custom
 //!   blocks, components and render hooks
 //! - **Per-instance plugins**: each message/group/store chooses its own plugin
-//!   set; `.register_default()` opts into the built-in layout and complete
-//!   emoji reaction feature, while an empty set gives basic hosting only
+//!   set; `.register_default()` opts into the built-in layout, system tips and
+//!   complete emoji reaction feature, while an empty set gives basic hosting
+//!   only
 //! - **Extensible action dispatch**: generic action events with opaque keys and
 //!   payloads, with no plugin-specific event variants in the framework
 //! - **Stable message ids**: every [`ChatMessageData`] gets a generated unique
@@ -63,6 +64,15 @@
 //!   timestamp through the layout plugin
 //! - **Streaming updates**: [`ChatMessageStore`] is a stateful chat log whose
 //!   message bodies can be appended chunk by chunk as they arrive
+//! - **Markdown injection pass-through**: messages, groups and stores forward
+//!   markdown processors, custom block/inline renderers and injected blocks to
+//!   the body [`Markdown`]; plugins can also register per-row markdown
+//!   injections through [`ChatMessageComposer::markdown_custom_block`] and
+//!   friends
+//! - **System tips**: plugins contribute labeled-divider notices with
+//!   [`ChatMessageComposer::system_tip`] or replace a row with
+//!   [`ChatMessageComposer::replace_with_system_tip`]; the default system tip
+//!   plugin aggregates messages by calendar day and inserts day dividers
 //! - **Size aware**: one [`Size`] drives avatar, actions and type size
 //! - **Theme aware**: text and muted metadata derive from the active theme
 //!
@@ -77,7 +87,8 @@
 //!   .expect("valid zoned datetime");
 //!
 //! // One-off row; keep the plugin list empty for basic hosting or call
-//! // `.register_default()` for the built-in layout and emoji reactions.
+//! // `.register_default()` for the built-in layout, system tips and emoji
+//! // reactions.
 //! let _ = ChatMessage::new()
 //!   .id("hello")
 //!   .avatar(Avatar::new().name("Ada Lovelace"))
@@ -86,7 +97,7 @@
 //!   .timestamp(timestamp.clone())
 //!   .markdown(Markdown::new("Hello, **world**!"));
 //!
-//! // A chat log with the built-in layout and emoji reaction plugin.
+//! // A chat log with the built-in layout, system tip and emoji reaction plugins.
 //! let _ = ChatMessageGroup::new("chat-log")
 //!   .register_default()
 //!   .message(ChatMessageData::new("Ada Lovelace", "Hello, **world**!").timestamp(timestamp.clone()))
@@ -99,6 +110,7 @@
 mod composer;
 mod plugin;
 mod plugins;
+mod system_tip;
 
 use std::{
   collections::HashSet,
@@ -116,10 +128,13 @@ pub use plugin::*;
 pub use plugins::{
   CHAT_MESSAGE_ACTION_EMOJI_PICKER, CHAT_MESSAGE_ACTION_EMOJI_REACTION,
   CHAT_MESSAGE_PLUGIN_DEFAULT_LAYOUT, CHAT_MESSAGE_PLUGIN_EMOJI_REACTIONS,
+  CHAT_MESSAGE_PLUGIN_SYSTEM_TIPS,
 };
+pub use system_tip::*;
 
 use crate::{
-  ActiveTheme, Avatar, Label, Markdown, ParsedMarkdown, Sizable, Size, StyleSized as _,
+  ActiveTheme, Avatar, Label, Markdown, MarkdownBlock, MarkdownCustomBlock, MarkdownCustomInline,
+  MarkdownExtensions, MarkdownProcessor, ParsedMarkdown, Sizable, Size, StyleSized as _,
   StyledExt as _, WidgetGroup, h_flex, v_flex,
 };
 
@@ -149,8 +164,13 @@ pub struct ChatMessage {
   index: Option<usize>,
   /// Optional message data supplied by [`ChatMessageGroup`] for plugin context.
   data: Option<ChatMessageData>,
+  /// Previous message in the group, supplied for neighbor-aware plugins.
+  previous: Option<ChatMessageData>,
   /// Render the blinking streaming caret after the body.
   streaming: bool,
+  /// Markdown injection configuration passed through to the body (and
+  /// combined with plugin contributions during composition).
+  markdown_extensions: MarkdownExtensions,
   children: Vec<AnyElement>,
 }
 
@@ -171,7 +191,9 @@ impl ChatMessage {
       plugins: Vec::new(),
       index: None,
       data: None,
+      previous: None,
       streaming: false,
+      markdown_extensions: MarkdownExtensions::default(),
       children: Vec::new(),
     }
   }
@@ -267,17 +289,21 @@ impl ChatMessage {
     self
   }
 
-  /// Registers the built-in plugins (default layout and emoji reactions).
+  /// Registers the built-in plugins (default layout, system tips and emoji
+  /// reactions).
   pub fn register_default(self) -> Self {
     self.register_plugins(plugin::default_plugins())
   }
 
-  /// Supplies the row index and data used by plugin composition context.
+  /// Supplies the row index, data and previous row used by plugin composition
+  /// context.
   pub(crate) fn with_message_context(
     mut self, index: Option<usize>, data: Option<ChatMessageData>,
+    previous: Option<ChatMessageData>,
   ) -> Self {
     self.index = index;
     self.data = data;
+    self.previous = previous;
     self
   }
 
@@ -301,6 +327,59 @@ impl ChatMessage {
   /// markup in it is rendered rather than shown literally.
   pub fn markdown(mut self, markdown: Markdown) -> Self {
     self.markdown = Some(markdown);
+    self
+  }
+
+  /// Registers a markdown syntax processor for this message's body.
+  ///
+  /// The processor is passed through to the body [`Markdown`] element, where
+  /// it can extend the built-in syntax and emit custom block/inline nodes.
+  pub fn markdown_processor(mut self, processor: impl MarkdownProcessor + 'static) -> Self {
+    self.markdown_extensions.add_processor(processor);
+    self
+  }
+
+  /// Registers a renderer for custom markdown blocks of `kind` in this
+  /// message's body.
+  pub fn markdown_custom_block(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomBlock, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.markdown_extensions.add_custom_block(kind, renderer);
+    self
+  }
+
+  /// Registers a renderer for custom markdown inline nodes of `kind` in this
+  /// message's body.
+  pub fn markdown_custom_inline(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomInline, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.markdown_extensions.add_custom_inline(kind, renderer);
+    self
+  }
+
+  /// Prepends a markdown block to this message's body.
+  ///
+  /// The block renders above the parsed markdown source without re-parsing it;
+  /// pair it with [`ChatMessage::markdown_custom_block`] (or a renderer passed
+  /// through [`ChatMessage::markdown_extensions`]) to inject a native gpui
+  /// component into the body.
+  pub fn markdown_prepend_block(mut self, block: MarkdownBlock) -> Self {
+    self.markdown_extensions.add_prepend_block(block);
+    self
+  }
+
+  /// Appends a markdown block to this message's body without re-parsing it.
+  pub fn markdown_append_block(mut self, block: MarkdownBlock) -> Self {
+    self.markdown_extensions.add_append_block(block);
+    self
+  }
+
+  /// Merges a reusable markdown injection bundle (processors, custom renderers
+  /// and injected blocks) into this message's body.
+  pub fn markdown_extensions(mut self, extensions: MarkdownExtensions) -> Self {
+    self.markdown_extensions.merge(extensions);
     self
   }
 }
@@ -329,7 +408,9 @@ impl RenderOnce for ChatMessage {
       on_action,
       index,
       data,
+      previous,
       streaming,
+      markdown_extensions,
       children,
       extensions,
       plugins,
@@ -347,6 +428,7 @@ impl RenderOnce for ChatMessage {
       index,
       size,
       data,
+      previous,
       extensions,
     };
 
@@ -363,6 +445,12 @@ impl RenderOnce for ChatMessage {
       plugin.compose(&mut composer, window, cx);
     }
     let parts = composer.finish();
+    let tip_size = context.size;
+    let system_tips = parts.system_tips;
+    let replace_with_system_tip = parts.replace_with_system_tip;
+    let mut markdown_extensions = markdown_extensions;
+    markdown_extensions.merge(parts.markdown_extensions);
+    let markdown = markdown.map(|markdown| markdown.extensions(markdown_extensions));
     let layout = ChatMessageLayout {
       context,
       style,
@@ -387,6 +475,15 @@ impl RenderOnce for ChatMessage {
       action_visibility: parts.action_visibility,
     };
 
+    let mut tips = v_flex().w_full();
+    for tip in &system_tips {
+      tips = tips.child(system_tip::render_system_tip(tip, tip_size, cx));
+    }
+
+    if replace_with_system_tip {
+      return tips.into_any_element();
+    }
+
     let mut element = match parts.layout {
       Some(build) => build(layout, window, cx),
       None => render_basic_layout(layout, cx),
@@ -394,7 +491,11 @@ impl RenderOnce for ChatMessage {
     for wrapper in parts.wrappers {
       element = wrapper(element, window, cx);
     }
-    element
+    if system_tips.is_empty() {
+      element
+    } else {
+      tips.child(element).into_any_element()
+    }
   }
 }
 
@@ -619,6 +720,11 @@ impl ChatMessageData {
     &self.body
   }
 
+  /// Returns the message timestamp, when one was supplied.
+  pub fn zoned_timestamp(&self) -> Option<&ZonedDateTime> {
+    self.timestamp.as_ref()
+  }
+
   /// Replaces the markdown body, re-parsing it.
   ///
   /// Use this to edit a message; for appending streamed chunks use
@@ -693,8 +799,8 @@ impl ChatMessageData {
 ///
 /// Plugins are configured per group with [`ChatMessageGroup::register_plugin`]
 /// / [`ChatMessageGroup::register_plugins`], or with
-/// [`ChatMessageGroup::register_default`] for the built-in layout and emoji
-/// reaction plugins. An empty plugin set uses the basic host layout.
+/// [`ChatMessageGroup::register_default`] for the built-in layout, system tip
+/// and emoji reaction plugins. An empty plugin set uses the basic host layout.
 ///
 /// The `id` passed to [`ChatMessageGroup::new`] namespaces the per-row element
 /// ids and keyed hover state, so two groups in one window need distinct ids.
@@ -705,6 +811,7 @@ pub struct ChatMessageGroup {
   messages: Vec<ChatMessageData>,
   on_action: Option<GroupActionHandler>,
   plugins: Vec<ChatMessagePlugin>,
+  markdown_extensions: MarkdownExtensions,
 }
 
 impl ChatMessageGroup {
@@ -717,6 +824,7 @@ impl ChatMessageGroup {
       messages: Vec::new(),
       on_action: None,
       plugins: Vec::new(),
+      markdown_extensions: MarkdownExtensions::default(),
     }
   }
 
@@ -746,9 +854,54 @@ impl ChatMessageGroup {
     self
   }
 
-  /// Registers the built-in plugins (default layout and emoji reactions).
+  /// Registers the built-in plugins (default layout, system tips and emoji
+  /// reactions).
   pub fn register_default(self) -> Self {
     self.register_plugins(plugin::default_plugins())
+  }
+
+  /// Registers a markdown syntax processor passed through to every row's body.
+  pub fn markdown_processor(mut self, processor: impl MarkdownProcessor + 'static) -> Self {
+    self.markdown_extensions.add_processor(processor);
+    self
+  }
+
+  /// Registers a renderer for custom markdown blocks of `kind` passed through
+  /// to every row's body.
+  pub fn markdown_custom_block(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomBlock, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.markdown_extensions.add_custom_block(kind, renderer);
+    self
+  }
+
+  /// Registers a renderer for custom markdown inline nodes of `kind` passed
+  /// through to every row's body.
+  pub fn markdown_custom_inline(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomInline, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.markdown_extensions.add_custom_inline(kind, renderer);
+    self
+  }
+
+  /// Prepends a markdown block to every row's body without re-parsing it.
+  pub fn markdown_prepend_block(mut self, block: MarkdownBlock) -> Self {
+    self.markdown_extensions.add_prepend_block(block);
+    self
+  }
+
+  /// Appends a markdown block to every row's body without re-parsing it.
+  pub fn markdown_append_block(mut self, block: MarkdownBlock) -> Self {
+    self.markdown_extensions.add_append_block(block);
+    self
+  }
+
+  /// Merges a reusable markdown injection bundle into every row's body.
+  pub fn markdown_extensions(mut self, extensions: MarkdownExtensions) -> Self {
+    self.markdown_extensions.merge(extensions);
+    self
   }
 
   /// Sets the callback fired when a registered action in any row emits a
@@ -782,19 +935,24 @@ impl RenderOnce for ChatMessageGroup {
       messages,
       on_action,
       plugins,
+      markdown_extensions,
     } = self;
 
     let mut rows: Vec<AnyElement> = Vec::with_capacity(messages.len());
+    let mut previous: Option<ChatMessageData> = None;
 
     for (index, message) in messages.into_iter().enumerate() {
       let row_id = SharedString::from(format!("{id}-{}", message.id()));
       let row_context = message.clone();
+      let previous_context = previous.clone();
+      previous = Some(message.clone());
       let body = Markdown::from_shared(message.parsed.clone()).id_prefix(row_id.clone());
 
       let mut row = ChatMessage::new()
         .id(row_id)
-        .with_message_context(Some(index), Some(row_context))
+        .with_message_context(Some(index), Some(row_context), previous_context)
         .markdown(body)
+        .markdown_extensions(markdown_extensions.clone())
         .streaming(message.streaming)
         .register_plugins(plugins.clone());
       if let Some(handler) = on_action.clone() {
@@ -852,8 +1010,8 @@ impl EventEmitter<ChatMessageEvent> for ChatMessageStore {}
 /// be created as an entity and dropped into the element tree directly. Methods
 /// notify the entity after mutating, so a streamed chunk repaints only the
 /// chat log. Its plugin set is empty by default (basic host layout); call
-/// [`ChatMessageStore::register_default`] to include the built-in layout and
-/// emoji reaction plugins, or add custom plugins with
+/// [`ChatMessageStore::register_default`] to include the built-in layout,
+/// system tip and emoji reaction plugins, or add custom plugins with
 /// [`ChatMessageStore::register_plugin`].
 ///
 /// # Example
@@ -896,6 +1054,8 @@ pub struct ChatMessageStore {
   size: Size,
   messages: Vec<ChatMessageData>,
   plugins: Vec<ChatMessagePlugin>,
+  /// Markdown injection passed through to the message group's rows.
+  markdown_extensions: MarkdownExtensions,
   /// Index of the message currently being streamed, if any.
   streaming: Option<usize>,
 }
@@ -909,6 +1069,7 @@ impl ChatMessageStore {
       size: Size::Medium,
       messages: Vec::new(),
       plugins: Vec::new(),
+      markdown_extensions: MarkdownExtensions::default(),
       streaming: None,
     }
   }
@@ -927,9 +1088,54 @@ impl ChatMessageStore {
     self
   }
 
-  /// Registers the built-in plugins (default layout and emoji reactions).
+  /// Registers the built-in plugins (default layout, system tips and emoji
+  /// reactions).
   pub fn register_default(self) -> Self {
     self.register_plugins(plugin::default_plugins())
+  }
+
+  /// Registers a markdown syntax processor passed through to every row's body.
+  pub fn markdown_processor(mut self, processor: impl MarkdownProcessor + 'static) -> Self {
+    self.markdown_extensions.add_processor(processor);
+    self
+  }
+
+  /// Registers a renderer for custom markdown blocks of `kind` passed through
+  /// to every row's body.
+  pub fn markdown_custom_block(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomBlock, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.markdown_extensions.add_custom_block(kind, renderer);
+    self
+  }
+
+  /// Registers a renderer for custom markdown inline nodes of `kind` passed
+  /// through to every row's body.
+  pub fn markdown_custom_inline(
+    mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomInline, &mut Window, &mut App) -> AnyElement + 'static,
+  ) -> Self {
+    self.markdown_extensions.add_custom_inline(kind, renderer);
+    self
+  }
+
+  /// Prepends a markdown block to every row's body without re-parsing it.
+  pub fn markdown_prepend_block(mut self, block: MarkdownBlock) -> Self {
+    self.markdown_extensions.add_prepend_block(block);
+    self
+  }
+
+  /// Appends a markdown block to every row's body without re-parsing it.
+  pub fn markdown_append_block(mut self, block: MarkdownBlock) -> Self {
+    self.markdown_extensions.add_append_block(block);
+    self
+  }
+
+  /// Merges a reusable markdown injection bundle into every row's body.
+  pub fn markdown_extensions(mut self, extensions: MarkdownExtensions) -> Self {
+    self.markdown_extensions.merge(extensions);
+    self
   }
 
   /// Returns all messages in order.
@@ -1043,6 +1249,7 @@ impl Render for ChatMessageStore {
       .with_size(self.size)
       .refine_style(&self.style)
       .register_plugins(self.plugins.clone())
+      .markdown_extensions(self.markdown_extensions.clone())
       .on_action(move |message, event, _window, cx| {
         let _ = store_for_action.update(cx, |_, cx| {
           cx.emit(ChatMessageEvent::Action {

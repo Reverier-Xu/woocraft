@@ -5,12 +5,18 @@ use std::collections::HashSet;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, StyleRefinement, Window};
 use jiff::ZonedDateTime;
 
-use super::plugin::{
-  ActionDispatch, ChatMessageActionBuildContext, ChatMessageActionCallback,
-  ChatMessageActionHandler, ChatMessageActionTrigger, ChatMessageActionVisibility,
-  ChatMessageContext, ChatMessageWrapper,
+use super::{
+  plugin::{
+    ActionDispatch, ChatMessageActionBuildContext, ChatMessageActionCallback,
+    ChatMessageActionHandler, ChatMessageActionTrigger, ChatMessageActionVisibility,
+    ChatMessageContext, ChatMessageWrapper,
+  },
+  system_tip::ChatMessageSystemTip,
 };
-use crate::{Avatar, Button, Label, Markdown, WidgetGroupChild, WidgetGroupChildStyle};
+use crate::{
+  Avatar, Button, Label, Markdown, MarkdownBlock, MarkdownCustomBlock, MarkdownCustomInline,
+  MarkdownExtensions, MarkdownProcessor, WidgetGroupChild, WidgetGroupChildStyle,
+};
 
 /// A message's extensible composite being assembled by registered plugins.
 pub struct ChatMessageComposer {
@@ -30,6 +36,9 @@ pub struct ChatMessageComposer {
   actions: Vec<WidgetGroupChild>,
   wrappers: Vec<ChatMessageWrapper>,
   layout: Option<ChatMessageLayoutBuilder>,
+  markdown_extensions: MarkdownExtensions,
+  system_tips: Vec<ChatMessageSystemTip>,
+  replace_with_system_tip: bool,
 }
 
 /// The slots collected from all plugins for one message.
@@ -48,6 +57,9 @@ pub(crate) struct ChatMessageComposed {
   pub(crate) wrappers: Vec<ChatMessageWrapper>,
   pub(crate) layout: Option<ChatMessageLayoutBuilder>,
   pub(crate) action_visibility: Entity<HashSet<SharedString>>,
+  pub(crate) markdown_extensions: MarkdownExtensions,
+  pub(crate) system_tips: Vec<ChatMessageSystemTip>,
+  pub(crate) replace_with_system_tip: bool,
 }
 
 /// Everything a layout plugin receives to build a complete message element.
@@ -121,6 +133,9 @@ impl ChatMessageComposer {
       actions: Vec::new(),
       wrappers: Vec::new(),
       layout: None,
+      markdown_extensions: MarkdownExtensions::default(),
+      system_tips: Vec::new(),
+      replace_with_system_tip: false,
     }
   }
 
@@ -277,6 +292,68 @@ impl ChatMessageComposer {
     }
   }
 
+  /// Adds a system tip ahead of this row.
+  ///
+  /// System tips render as full-width labeled dividers, independent of the
+  /// message layout, so any plugin can insert notices (date separators,
+  /// join/leave/recall notices, …) without owning a layout or slot.
+  pub fn system_tip(&mut self, tip: impl Into<ChatMessageSystemTip>) {
+    self.system_tips.push(tip.into());
+  }
+
+  /// Replaces this row's normal message layout with a system tip.
+  ///
+  /// The row's avatar, header, body and slots are not rendered; only the
+  /// system tips attached to the row remain, in registration order. Tips
+  /// contributed by other plugins (for example the default day separator) stay
+  /// visible alongside the replacement.
+  pub fn replace_with_system_tip(&mut self, tip: impl Into<ChatMessageSystemTip>) {
+    self.replace_with_system_tip = true;
+    self.system_tips.push(tip.into());
+  }
+
+  /// Registers a markdown syntax processor for this row's body.
+  pub fn markdown_processor(&mut self, processor: impl MarkdownProcessor + 'static) {
+    self.markdown_extensions.add_processor(processor);
+  }
+
+  /// Registers a renderer for custom markdown blocks of `kind` in this row's
+  /// body.
+  pub fn markdown_custom_block(
+    &mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomBlock, &mut Window, &mut App) -> AnyElement + 'static,
+  ) {
+    self.markdown_extensions.add_custom_block(kind, renderer);
+  }
+
+  /// Registers a renderer for custom markdown inline nodes of `kind` in this
+  /// row's body.
+  pub fn markdown_custom_inline(
+    &mut self, kind: impl Into<SharedString>,
+    renderer: impl Fn(&MarkdownCustomInline, &mut Window, &mut App) -> AnyElement + 'static,
+  ) {
+    self.markdown_extensions.add_custom_inline(kind, renderer);
+  }
+
+  /// Prepends a markdown block to this row's body without re-parsing it.
+  ///
+  /// Pair it with [`Self::markdown_custom_block`] to inject a native gpui
+  /// component into the row's markdown body (for example a reply quote owned by
+  /// a plugin).
+  pub fn markdown_prepend_block(&mut self, block: MarkdownBlock) {
+    self.markdown_extensions.add_prepend_block(block);
+  }
+
+  /// Appends a markdown block to this row's body without re-parsing it.
+  pub fn markdown_append_block(&mut self, block: MarkdownBlock) {
+    self.markdown_extensions.add_append_block(block);
+  }
+
+  /// Merges a reusable markdown injection bundle into this row's body.
+  pub fn markdown_extensions(&mut self, extensions: MarkdownExtensions) {
+    self.markdown_extensions.merge(extensions);
+  }
+
   /// Installs the plugin that builds the complete message layout.
   ///
   /// The last plugin to call this in composition order supplies the layout;
@@ -313,6 +390,9 @@ impl ChatMessageComposer {
       wrappers: self.wrappers,
       layout: self.layout,
       action_visibility: self.pinned_actions,
+      markdown_extensions: self.markdown_extensions,
+      system_tips: self.system_tips,
+      replace_with_system_tip: self.replace_with_system_tip,
     }
   }
 }
