@@ -95,6 +95,10 @@ impl InputState {
     &mut self, font: Font, font_size: Pixels, window: &Window,
   ) -> Pixels {
     let enabled = self.line_number;
+    let reserve_marker = enabled
+      && self
+        .current_backend_snapshot()
+        .is_some_and(|snapshot| snapshot.has_line_decorations());
     let sample_text = if enabled {
       let sample = self.max_line_number_text();
       if sample.is_empty() {
@@ -111,6 +115,7 @@ impl InputState {
       && cache.sample_text == sample_text
       && cache.font.eq(&font)
       && cache.font_size == font_size
+      && cache.reserve_marker == reserve_marker
     {
       return cache.width;
     }
@@ -118,12 +123,11 @@ impl InputState {
     let width = if !enabled {
       px(0.)
     } else {
-      let sample_len = sample_text.len();
       let sample_line = window.text_system().shape_line(
         sample_text.clone().into(),
         font_size,
         &[gpui::TextRun {
-          len: sample_len,
+          len: sample_text.len(),
           font: font.clone(),
           color: gpui::black(),
           background_color: None,
@@ -132,8 +136,29 @@ impl InputState {
         }],
         None,
       );
+      // The marker column sits at the start of the gutter and the number at
+      // the end, separated by a fixed gap. Its width is measured from the
+      // real glyph so the two never overlap.
+      let marker_width = if reserve_marker {
+        let marker = window.text_system().shape_line(
+          "+".into(),
+          font_size,
+          &[gpui::TextRun {
+            len: 1,
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+          }],
+          None,
+        );
+        marker.width + px(8.)
+      } else {
+        px(0.)
+      };
 
-      sample_line.width + px(24.) + px(8.) + px(16.)
+      sample_line.width + marker_width + px(24.) + px(8.) + px(16.)
     };
 
     self.line_number_width_cache = Some(LineNumberWidthCache {
@@ -141,6 +166,7 @@ impl InputState {
       sample_text,
       font,
       font_size,
+      reserve_marker,
       width,
     });
 
@@ -308,6 +334,31 @@ impl InputState {
     !self.soft_wrap
   }
 
+  /// The first visible display row (0-based).
+  pub fn top_row(&self) -> usize {
+    self.top_row
+  }
+
+  /// The line height used by the last laid-out frame, if any.
+  pub fn line_height(&self) -> Option<Pixels> {
+    self.last_layout.as_ref().map(|layout| layout.line_height)
+  }
+
+  /// Scroll so `row` is the first visible display row.
+  ///
+  /// Clamping uses the last laid-out line height; before the first frame the
+  /// requested row is stored and clamped by the next prepaint.
+  pub fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+    if let Some(line_height) = self.last_layout.as_ref().map(|layout| layout.line_height) {
+      if self.set_top_row(row, line_height) {
+        cx.notify();
+      }
+    } else if self.top_row != row {
+      self.top_row = row;
+      cx.notify();
+    }
+  }
+
   /// Set no-wrap mode (soft wrap off, horizontal scrolling).
   ///
   /// See [`Self::set_soft_wrap`].
@@ -320,6 +371,14 @@ impl InputState {
   /// See [`Self::set_soft_wrap`].
   pub fn no_wrap(mut self, no_wrap: bool) -> Self {
     self.soft_wrap = !no_wrap;
+    self
+  }
+
+  /// Whether the user may toggle soft wrap with the editor chord. On by
+  /// default; a diff view turns it off so its aligned rows cannot be re-wrapped
+  /// into different heights on the two sides.
+  pub fn soft_wrap_toggle(mut self, toggle: bool) -> Self {
+    self.soft_wrap_toggle = toggle;
     self
   }
 

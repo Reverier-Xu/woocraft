@@ -543,6 +543,20 @@ impl ThemeTokens {
     )
   }
 
+  /// A syntax color for `hue` on an arbitrary surface, keeping the token's
+  /// hue/chroma and solving the tone for [`Contrast::BODY_TEXT`] against
+  /// `surface`. Used by diff views, where decorated rows sit on their own wash
+  /// rather than on the page.
+  pub(crate) fn syntax_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
+    let tone = against(tone_of_hsla(surface), Contrast::BODY_TEXT);
+    hct_to_hsla(Hct::new(f64::from(hue), chroma, tone), 1.0)
+  }
+
+  /// The comment derivation of [`Self::syntax_color_on_surface`].
+  pub(crate) fn comment_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
+    self.syntax_color_on_surface(hue, chroma * COMMENT_CHROMA, surface)
+  }
+
   /// The tone semantic fills use in the given mode.
   ///
   /// Solved for [`Contrast::FILL`] against the ink, not against the page: the

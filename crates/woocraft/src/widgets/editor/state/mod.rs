@@ -356,6 +356,8 @@ struct LineNumberWidthCache {
   sample_text: String,
   font: Font,
   font_size: Pixels,
+  /// Whether a gutter marker column is reserved for decorated lines.
+  reserve_marker: bool,
   width: Pixels,
 }
 
@@ -557,6 +559,10 @@ pub struct InputState {
   /// Whether lines soft-wrap to the viewport width. When `false` every line
   /// keeps its own display row and the viewport scrolls horizontally.
   pub(super) soft_wrap: bool,
+  /// Whether the user may toggle soft wrap from the keyboard. Diff views keep
+  /// their line alignment by locking wrap off; every other editor leaves this
+  /// on.
+  pub(super) soft_wrap_toggle: bool,
   /// The shared scrollbar element's handle, kept across frames so a drag on the
   /// thumb survives into the next render.
   pub(super) h_scrollbar_handle: EditorScrollbarHandle,

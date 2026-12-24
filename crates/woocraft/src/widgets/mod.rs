@@ -71,12 +71,14 @@ pub use dialog::*;
 pub use divider::*;
 pub use dock::*;
 pub use editor::{
-  CodeEditor, EditorActionSink, EditorBackend, EditorBackendCapabilities, EditorBackendEditRequest,
+  CodeEditor, Diff, DiffEditor, DiffLayout, DiffOptions, DiffRow, DiffRowKind, DiffState,
+  DiffStats, EditorActionSink, EditorBackend, EditorBackendCapabilities, EditorBackendEditRequest,
   EditorBackendEditResult, EditorContextMenuProvider, EditorEditError, EditorEvent,
-  EditorHighlighter, EditorHighlighterProvider, EditorLine, EditorPointerButton, EditorSnapshot,
-  EditorState, EditorTextChange, EditorUserAction, MaskPattern, Position, Rope, RopeBufferBackend,
-  RopeEditorSnapshot, RopeExt, ScrollbarMarker, ScrollbarMarkerKind, ScrollbarPreview,
-  ScrollbarPreviewLine, TabSize, highlighter::*, lsp::*,
+  EditorHighlighter, EditorHighlighterProvider, EditorLine, EditorLineDecoration,
+  EditorLineDecorationKind, EditorPointerButton, EditorSnapshot, EditorState, EditorTextChange,
+  EditorUserAction, HunkHeader, MaskPattern, Position, Rope, RopeBufferBackend, RopeEditorSnapshot,
+  RopeExt, ScrollbarMarker, ScrollbarMarkerKind, ScrollbarPreview, ScrollbarPreviewLine, TabSize,
+  highlighter::*, lsp::*,
 };
 pub use emoji_picker::*;
 pub use form::*;
