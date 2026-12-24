@@ -99,35 +99,26 @@ feature-gated ones are noted below.
 
 ```bash
 # Core controls and layout
-cargo run -p woocraft --example button
 cargo run -p woocraft --example controls
 cargo run -p woocraft --example form
 cargo run -p woocraft --example dialog
-cargo run -p woocraft --example menu
-cargo run -p woocraft --example pagination
 cargo run -p woocraft --example markdown
+cargo run -p woocraft --example chat_message
 
 # Navigation and structure
 cargo run -p woocraft --example dock
 cargo run -p woocraft --example tree
 cargo run -p woocraft --example table
-cargo run -p woocraft --example resizable
 cargo run -p woocraft --example motion
 
-# Editors and pickers
-cargo run -p woocraft --example editor
+# Editors
 cargo run -p woocraft --example code_editor
-cargo run -p woocraft --example color_picker
 
 # Charts
-cargo run -p woocraft --example chart_bar_candlestick
-cargo run -p woocraft --example chart_line_area
-cargo run -p woocraft --example chart_pie
+cargo run -p woocraft --example chart
 
-# Theme, palette, icons and loading states
+# Theme and sliders
 cargo run -p woocraft --example palette
-cargo run -p woocraft --example icon_external
-cargo run -p woocraft --example loading
 cargo run -p woocraft --example slider
 
 # Terminal (default `terminal` feature)

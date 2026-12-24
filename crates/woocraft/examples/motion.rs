@@ -20,13 +20,12 @@ use std::time::Duration;
 
 use gpui::{
   AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, Render, Styled, Task,
-  Window, WindowOptions, div, prelude::FluentBuilder as _, px, relative,
+  Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Easing, IterationCount, Keyframe, Keyframes,
-  MotionReveal, MotionStatus, Presence, Sequence, Sizable, Spring, Stagger, StaggerOrigin, Theme,
-  ThemeMode, Timing, TitleBar, Transition, animate_keyframes, h_flex, init, spring, transition,
-  v_flex,
+  MotionReveal, MotionStatus, Presence, Sequence, Sizable, Spring, Stagger, StaggerOrigin, Timing,
+  TitleBar, Transition, WindowBorder, animate_keyframes, h_flex, init, spring, transition, v_flex,
 };
 
 const START_MINUTES: u32 = 8 * 60;
@@ -557,64 +556,79 @@ impl Render for MotionExample {
       Demo::Reveal => self.reveal_demo(window, cx),
     };
     let theme = cx.theme();
-    v_flex()
-      .size_full()
-      .bg(theme.background)
-      .text_color(theme.foreground)
-      .p_6()
-      .gap_4()
-      .child(
-        div()
-          .text_lg()
-          .font_weight(gpui::FontWeight::SEMIBOLD)
-          .child("Motion examples"),
-      )
-      .child(
-        h_flex()
-          .flex_wrap()
-          .gap_1()
-          .children(Demo::ALL.into_iter().map(|demo| {
-            Button::new(demo.label())
-              .label(demo.label())
-              .small()
-              .when(self.demo == demo, |this| this.primary())
-              .on_click(cx.listener(move |this, _, _, cx| {
-                this.demo = demo;
-                cx.notify();
-              }))
-          })),
-      )
-      .child(
-        v_flex()
-          .flex_1()
-          .pt_4()
-          .rounded_sm()
-          .border_1()
-          .border_color(theme.border)
-          .gap_2()
-          .child(
-            div()
-              .px_4()
-              .text_sm()
-              .font_weight(gpui::FontWeight::SEMIBOLD)
-              .child(self.demo.label()),
-          )
-          .child(
-            div()
-              .px_4()
-              .text_sm()
-              .opacity(0.6)
-              .child(self.demo.description()),
-          )
-          .child(
-            div()
-              .flex_1()
-              .flex()
-              .items_center()
-              .justify_center()
-              .child(content),
-          ),
-      )
+    WindowBorder::new().child(
+      v_flex()
+        .size_full()
+        .min_h_0()
+        .bg(theme.background)
+        .text_color(theme.foreground)
+        .child(
+          TitleBar::new()
+            .title("Woocraft Motion Example")
+            .theme_button(true)
+            .zoom_button(true),
+        )
+        .child(
+          v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .p_6()
+            .gap_4()
+            .child(
+              div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Motion examples"),
+            )
+            .child(
+              h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(Demo::ALL.into_iter().map(|demo| {
+                  Button::new(demo.label())
+                    .label(demo.label())
+                    .small()
+                    .when(self.demo == demo, |this| this.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                      this.demo = demo;
+                      cx.notify();
+                    }))
+                })),
+            )
+            .child(
+              v_flex()
+                .flex_1()
+                .pt_4()
+                .rounded_sm()
+                .border_1()
+                .border_color(theme.border)
+                .gap_2()
+                .child(
+                  div()
+                    .px_4()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.demo.label()),
+                )
+                .child(
+                  div()
+                    .px_4()
+                    .text_sm()
+                    .opacity(0.6)
+                    .child(self.demo.description()),
+                )
+                .child(
+                  div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(content),
+                ),
+            ),
+        ),
+    )
   }
 }
 
@@ -652,17 +666,12 @@ fn main() {
     .run(|cx: &mut App| {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
-      Theme::set_mode(ThemeMode::Dark, cx);
 
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(
-            WindowOptions {
-              titlebar: Some(TitleBar::title_bar_options()),
-              ..Default::default()
-            },
-            |_window, cx| cx.new(|_| MotionExample::new()),
-          )
+          .open_window(TitleBar::window_options(), |_window, cx| {
+            cx.new(|_| MotionExample::new())
+          })
           .await
           .expect("open motion example window failed");
 

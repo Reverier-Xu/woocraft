@@ -1,14 +1,28 @@
+use std::time::Duration;
+
 use gpui::{
   App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
   Window, div, prelude::FluentBuilder as _,
 };
 use woocraft::{
-  ActiveTheme, Button, ButtonVariants as _, IconName, PopupMenuItem, Selectable, Sizable,
-  StyledExt, Theme, ThemeMode, TitleBar, Tree, TreeEvent, TreeItem, TreeState, WindowBorder,
-  h_flex, init, v_flex,
+  ActiveTheme, Button, ButtonVariants as _, IconName, PopupMenuItem, Sizable, StyledExt, TitleBar,
+  Tree, TreeEvent, TreeItem, TreeState, WindowBorder, h_flex, init, v_flex,
 };
 
-fn demo_tree(expanded: bool) -> Vec<TreeItem> {
+fn demo_tree(
+  expanded: bool, loading_item_id: Option<&str>, extra_children: &[(String, String)],
+) -> Vec<TreeItem> {
+  let mut base_children: Vec<TreeItem> = vec![
+    TreeItem::new("src/base/style.rs", "style.rs").icon(IconName::Code),
+    TreeItem::new("src/base/theme.rs", "theme.rs")
+      .icon(IconName::Code)
+      .loading(loading_item_id == Some("src/base/theme.rs")),
+    TreeItem::new("src/base/tree.rs", "tree.rs").icon(IconName::Code),
+  ];
+  for (id, label) in extra_children {
+    base_children.push(TreeItem::new(id.clone(), label.clone()).icon(IconName::Code));
+  }
+
   vec![
     TreeItem::new("src", "src")
       .icon(IconName::Folder)
@@ -17,11 +31,8 @@ fn demo_tree(expanded: bool) -> Vec<TreeItem> {
         TreeItem::new("src/base", "base")
           .icon(IconName::Folder)
           .expanded(expanded)
-          .children([
-            TreeItem::new("src/base/style.rs", "style.rs").icon(IconName::Code),
-            TreeItem::new("src/base/theme.rs", "theme.rs").icon(IconName::Code),
-            TreeItem::new("src/base/tree.rs", "tree.rs").icon(IconName::Code),
-          ]),
+          .loading(loading_item_id == Some("src/base"))
+          .children(base_children),
       )
       .child(
         TreeItem::new("src/widgets", "widgets")
@@ -29,7 +40,9 @@ fn demo_tree(expanded: bool) -> Vec<TreeItem> {
           .expanded(expanded)
           .children([
             TreeItem::new("src/widgets/button.rs", "button.rs").icon(IconName::Code),
-            TreeItem::new("src/widgets/input.rs", "input.rs").icon(IconName::Code),
+            TreeItem::new("src/widgets/input.rs", "input.rs")
+              .icon(IconName::Code)
+              .loading(loading_item_id == Some("src/widgets/input.rs")),
             TreeItem::new("src/widgets/tree.rs", "tree.rs").icon(IconName::Code),
           ]),
       ),
@@ -52,6 +65,8 @@ struct TreeWindow {
   last_event: String,
   multi_select: bool,
   drag_enabled: bool,
+  loading_item_id: Option<String>,
+  extra_children: Vec<(String, String)>,
   _subscriptions: Vec<Subscription>,
 }
 
@@ -59,7 +74,7 @@ impl TreeWindow {
   fn view(_window: &mut Window, cx: &mut App) -> Entity<Self> {
     let tree_state = cx.new(|cx| {
       TreeState::new(cx)
-        .items(demo_tree(true))
+        .items(demo_tree(true, None, &[]))
         .multi_selectable(false)
         .draggable(false)
     });
@@ -86,6 +101,8 @@ impl TreeWindow {
         last_event: "Ready".to_string(),
         multi_select: false,
         drag_enabled: false,
+        loading_item_id: None,
+        extra_children: Vec::new(),
         _subscriptions: subscriptions,
       }
     })
@@ -94,7 +111,6 @@ impl TreeWindow {
 
 impl Render for TreeWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().is_dark();
     let selected_info = {
       let state = self.tree_state.read(cx);
       if self.multi_select {
@@ -117,9 +133,12 @@ impl Render for TreeWindow {
       v_flex()
         .size_full()
         .min_h_0()
-        .child(TitleBar::new().title("Woocraft Tree Example")
-              .zoom_button(true)
-            )
+        .child(
+          TitleBar::new()
+            .title("Woocraft Tree Example")
+            .theme_button(true)
+            .zoom_button(true),
+        )
         .child(
           v_flex()
             .size_full()
@@ -131,32 +150,24 @@ impl Render for TreeWindow {
               div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Click row or use keyboard (Up/Down/Left/Right/Enter) to navigate. Right-click for context menu."),
+                .child("Click row or use keyboard (Up/Down/Left/Right/Enter) to navigate. Right-click for context menu. Loading toggles and Async Load exercise update_items() hot updates while preserving expand state, selection and open context menus."),
             )
             .child(
               h_flex()
-                .gap_3()
-                .child(
-                  Button::new("tree-theme-light")
-                    .label("Light")
-                    .small()
-                    .selected(!is_dark)
-                    .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-                )
-                .child(
-                  Button::new("tree-theme-dark")
-                    .label("Dark")
-                    .small()
-                    .selected(is_dark)
-                    .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
-                )
+                .flex_wrap()
+                .gap_2()
                 .child(
                   Button::new("tree-expand-all")
                     .label("Expand All")
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| {
+                      let loading_item_id = this.loading_item_id.clone();
+                      let extra_children = this.extra_children.clone();
                       this.tree_state.update(cx, |state, cx| {
-                        state.set_items(demo_tree(true), cx);
+                        state.set_items(
+                          demo_tree(true, loading_item_id.as_deref(), &extra_children),
+                          cx,
+                        );
                       });
                     })),
                 )
@@ -165,8 +176,13 @@ impl Render for TreeWindow {
                     .label("Collapse All")
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| {
+                      let loading_item_id = this.loading_item_id.clone();
+                      let extra_children = this.extra_children.clone();
                       this.tree_state.update(cx, |state, cx| {
-                        state.set_items(demo_tree(false), cx);
+                        state.set_items(
+                          demo_tree(false, loading_item_id.as_deref(), &extra_children),
+                          cx,
+                        );
                       });
                     })),
                 )
@@ -206,6 +222,94 @@ impl Render for TreeWindow {
                         state.draggable = enabled;
                       });
                       cx.notify();
+                    })),
+                )
+                .child(
+                  Button::new("tree-toggle-base-loading")
+                    .label("Toggle base loading")
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                      this.loading_item_id =
+                        if this.loading_item_id.as_deref() == Some("src/base") {
+                          None
+                        } else {
+                          Some("src/base".to_string())
+                        };
+                      let loading_item_id = this.loading_item_id.clone();
+                      let extra_children = this.extra_children.clone();
+                      this.tree_state.update(cx, |state, cx| {
+                        state.update_items(
+                          demo_tree(true, loading_item_id.as_deref(), &extra_children),
+                          cx,
+                        );
+                      });
+                    })),
+                )
+                .child(
+                  Button::new("tree-toggle-theme-loading")
+                    .label("Toggle theme.rs loading")
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                      this.loading_item_id =
+                        if this.loading_item_id.as_deref() == Some("src/base/theme.rs") {
+                          None
+                        } else {
+                          Some("src/base/theme.rs".to_string())
+                        };
+                      let loading_item_id = this.loading_item_id.clone();
+                      let extra_children = this.extra_children.clone();
+                      this.tree_state.update(cx, |state, cx| {
+                        state.update_items(
+                          demo_tree(true, loading_item_id.as_deref(), &extra_children),
+                          cx,
+                        );
+                      });
+                    })),
+                )
+                .child(
+                  Button::new("tree-async-load")
+                    .label("Async Load Files")
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                      this.loading_item_id = Some("src/base".to_string());
+                      let extra_children = this.extra_children.clone();
+                      this.tree_state.update(cx, |state, cx| {
+                        state.update_items(
+                          demo_tree(true, Some("src/base"), &extra_children),
+                          cx,
+                        );
+                      });
+
+                      let entity = cx.entity().clone();
+                      cx.spawn_in(window, async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        _ = entity.update_in(cx, |this: &mut TreeWindow, _, cx| {
+                          this.loading_item_id = None;
+                          this.extra_children = vec![
+                            ("src/base/color.rs".into(), "color.rs".into()),
+                            ("src/base/layout.rs".into(), "layout.rs".into()),
+                          ];
+                          let extra_children = this.extra_children.clone();
+                          this.tree_state.update(cx, |state, cx| {
+                            state.update_items(demo_tree(true, None, &extra_children), cx);
+                          });
+                        });
+                      })
+                      .detach();
+                    })),
+                )
+                .child(
+                  Button::new("tree-reset")
+                    .label("Reset")
+                    .small()
+                    .flat()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                      this.loading_item_id = None;
+                      this.extra_children.clear();
+                      this.tree_state.update(cx, |state, cx| {
+                        state.update_items(demo_tree(true, None, &[]), cx);
+                      });
                     })),
                 ),
             )

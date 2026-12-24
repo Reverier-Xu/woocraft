@@ -1,21 +1,31 @@
 use gpui::{
-  App, AppContext, Context, Entity, IntoElement, Menu, ParentElement, Render, ScrollStrategy,
-  SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+  AnyElement, App, AppContext, Context, Entity, IntoElement, Menu, ParentElement, Pixels, Render,
+  ScrollStrategy, SharedString, Styled, Subscription, Task, Window, div,
+  prelude::FluentBuilder as _, px,
 };
 use jiff::{ToSpan, ZonedDateTime, civil::Date};
 use woocraft::{
   ActiveTheme, AppMenuBar, Avatar, AvatarGroup, Badge, Breadcrumb, BreadcrumbItem, Button,
   ButtonVariants, Calendar, CalendarEvent, CalendarState, Checkbox, CheckboxGroup, CheckboxOption,
-  DatePicker, DatePickerEvent, DatePickerState, DateRangePreset, Disableable, Divider, Icon,
-  IconLabel, IndexPath, Input, InputState, Kbd, Label, Link, List, ListDelegate, ListItem,
-  ListState, Matcher, Notification, NotificationCenter, NotificationPlacement, NotificationState,
-  NotificationType, NumberInput, Pagination, Popover, PopupMenuItem, Progress, ProgressCircle,
-  Radio, RadioGroup, RadioOption, Scroll, Selectable, Sizable, Slider, SliderState, Spinner,
-  StyledExt, Switch, Tag, Theme, ThemeMode, TitleBar, Tooltip, WidgetGroup, WindowBorder, h_flex,
-  init, v_flex,
+  ColorPicker, ColorPickerEvent, ColorPickerState, DatePicker, DatePickerEvent, DatePickerState,
+  DateRangePreset, Disableable, Divider, Icon, IconLabel, IndexPath, Input, InputState, Kbd, Label,
+  Link, List, ListDelegate, ListItem, ListState, Matcher, MenuExt as _, Notification,
+  NotificationCenter, NotificationPlacement, NotificationState, NotificationType, NumberInput,
+  Pagination, Popover, PopupMenuItem, Progress, ProgressCircle, Radio, RadioGroup, RadioOption,
+  Scroll, Selectable, Sizable, Slider, SliderState, Spinner, StyledExt, Switch, Tag, TitleBar,
+  Tooltip, WidgetGroup, WindowBorder, h_flex, h_resizable, init, resizable_panel, v_flex,
+  v_resizable,
 };
 
 mod support;
+
+fn resizable_panel_box(content: impl Into<String>) -> AnyElement {
+  div()
+    .p_4()
+    .size_full()
+    .child(content.into())
+    .into_any_element()
+}
 
 #[derive(Clone)]
 struct DemoListEntry {
@@ -360,6 +370,11 @@ struct ControlsWindow {
   popover_slider_state: Entity<SliderState>,
   notification_state: Entity<NotificationState>,
   link_clicks: usize,
+  button_clicks: usize,
+  page: usize,
+  color_picker_state: Entity<ColorPickerState>,
+  menu_selected: String,
+  loading_items: [bool; 3],
   breadcrumb_last: &'static str,
   popover_open: bool,
   button_group_selected: Vec<usize>,
@@ -422,6 +437,7 @@ impl ControlsWindow {
         .selectable(true)
     });
     let app_menu_bar = AppMenuBar::new(cx);
+    let color_picker_state = cx.new(|_| ColorPickerState::new());
     let today = ZonedDateTime::now().date();
     let single_date = nearest_weekday(today);
     let range_start = nearest_weekday(today.tomorrow().expect("valid next day"));
@@ -517,6 +533,10 @@ impl ControlsWindow {
           &date_picker_disabled_state,
           |_: &mut Self, _, _: &DatePickerEvent, cx| cx.notify(),
         ),
+        cx.subscribe(
+          &color_picker_state,
+          |_: &mut Self, _, _: &ColorPickerEvent, cx| cx.notify(),
+        ),
       ];
 
       Self {
@@ -530,6 +550,11 @@ impl ControlsWindow {
         popover_slider_state,
         notification_state,
         link_clicks: 0,
+        button_clicks: 0,
+        page: 1,
+        color_picker_state,
+        menu_selected: "None".to_string(),
+        loading_items: [false; 3],
         breadcrumb_last: "Home",
         popover_open: false,
         button_group_selected: vec![0],
@@ -570,9 +595,13 @@ impl Render for ControlsWindow {
                 .gap_4()
                 .child(self.render_overview(cx))
                 .child(self.render_inputs(cx))
+                .child(self.render_color_picker(cx))
                 .child(Divider::horizontal_dashed().label("newly added capabilities"))
                 .child(self.render_avatars())
                 .child(self.render_buttons(cx))
+                .child(Divider::horizontal_dashed().label("layout & navigation"))
+                .child(self.render_resizable(cx))
+                .child(self.render_pagination(cx))
                 .child(Divider::horizontal_dashed().label("time components"))
                 .child(self.render_time_components(cx))
                 .child(self.render_summary(cx)),
@@ -628,7 +657,11 @@ impl ControlsWindow {
   }
 
   fn render_overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().is_dark();
+    let view = cx.entity().clone();
+    let menu_refresh = view.clone();
+    let menu_pin = view.clone();
+    let context_copy = view.clone();
+    let context_inspect = view;
 
     v_flex().gap_4()
     .child(
@@ -637,21 +670,35 @@ impl ControlsWindow {
         .font_semibold()
         .child("Woocraft Controls Preview"),
     )
-    .child(div().text_sm().child("Theme"))
     .child(
-      h_flex()
-        .gap_3()
+      v_flex()
+        .gap_2()
+        .child(div().text_sm().child("Icon sources"))
         .child(
-          Button::new("btn-theme-light")
-            .label("Light")
-            .selected(!is_dark)
-            .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-        )
-        .child(
-          Button::new("btn-theme-dark")
-            .label("Dark")
-            .selected(is_dark)
-            .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
+          h_flex()
+            .items_center()
+            .gap_6()
+            .child(
+              v_flex()
+                .gap_1()
+                .items_center()
+                .child(Icon::new(woocraft::IconName::Apps).size_10())
+                .child(div().text_sm().child("Built-in icon")),
+            )
+            .child(
+              v_flex()
+                .gap_1()
+                .items_center()
+                .child(Icon::new("external/star.svg").size_10())
+                .child(div().text_sm().child("External path icon")),
+            )
+            .child(
+              v_flex()
+                .gap_1()
+                .items_center()
+                .child(Icon::new("external-star").size_10())
+                .child(div().text_sm().child("External alias icon")),
+            ),
         ),
     )
     .child(
@@ -759,6 +806,91 @@ impl ControlsWindow {
                 }))
               })
           }),
+        ),
+    )
+    .child(
+      v_flex()
+        .gap_2()
+        .child(div().text_sm().child("Menu"))
+        .child(
+          h_flex()
+            .items_center()
+            .gap_3()
+            .child(
+              Button::new("controls-menu-trigger")
+                .label("Open Menu")
+                .with_default()
+                .menu(move |menu, _, _| {
+                  let menu_refresh = menu_refresh.clone();
+                  let menu_pin = menu_pin.clone();
+                  menu
+                    .item(
+                      PopupMenuItem::new("Refresh")
+                        .icon(woocraft::IconName::ArrowSync)
+                        .on_click(move |_, _, cx| {
+                          menu_refresh.update(cx, |state, cx| {
+                            state.menu_selected = "Refresh".to_string();
+                            cx.notify();
+                          });
+                        }),
+                    )
+                    .item(
+                      PopupMenuItem::new("Pinned")
+                        .checked(true)
+                        .on_click(move |_, _, cx| {
+                          menu_pin.update(cx, |state, cx| {
+                            state.menu_selected = "Pinned".to_string();
+                            cx.notify();
+                          });
+                        }),
+                    )
+                    .item(PopupMenuItem::new("Disabled Item").disabled(true))
+                    .separator()
+                    .item(PopupMenuItem::link(
+                      "Open Project",
+                      "https://github.com/Reverier-Xu/woocraft",
+                    ))
+                }),
+            )
+            .child(Label::new(format!("menu_selected = {}", self.menu_selected))),
+        )
+        .child(
+          div()
+            .w(px(360.))
+            .h(px(120.))
+            .rounded(cx.theme().radius_container)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().card)
+            .text_color(cx.theme().card_foreground)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child("Right click this area")
+            .menu(move |menu, _, _| {
+              let context_copy = context_copy.clone();
+              let context_inspect = context_inspect.clone();
+              menu
+                .item(PopupMenuItem::new("Copy").on_click(move |_, _, cx| {
+                  context_copy.update(cx, |state, cx| {
+                    state.menu_selected = "Copy".to_string();
+                    cx.notify();
+                  });
+                }))
+                .item(PopupMenuItem::new("Inspect").on_click(move |_, _, cx| {
+                  context_inspect.update(cx, |state, cx| {
+                    state.menu_selected = "Inspect".to_string();
+                    cx.notify();
+                  });
+                }))
+            })
+            .at_pointer(),
+        )
+        .child(
+          div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("Last selected: {}", self.menu_selected)),
         ),
     )
     .child(
@@ -1288,17 +1420,96 @@ impl ControlsWindow {
     .child(
       v_flex()
         .gap_3()
-        .child(div().text_sm().child("Button Variants + Features"))
+        .child(div().text_sm().child("Buttons"))
+        .child(
+          div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("Last click count: {}", self.button_clicks)),
+        )
+        .child(div().text_sm().child("Variants"))
+        .child(
+          h_flex()
+            .items_center()
+            .gap_3()
+            .child(Button::new("btn-default").label("Default").with_default())
+            .child(Button::new("btn-down").label("Down").with_default())
+            .child(Button::new("btn-link").label("Link").link())
+            .child(Button::new("btn-flat").label("Flat").flat())
+            .child(
+              Button::new("btn-primary")
+                .label("Primary")
+                .primary()
+                .on_click(cx.listener(|this, _, _, cx| {
+                  this.button_clicks += 1;
+                  cx.notify();
+                })),
+            )
+            .child(Button::new("btn-success").label("Success").success())
+            .child(Button::new("btn-warning").label("Warning").warning())
+            .child(Button::new("btn-danger").label("Danger").danger())
+            .child(Button::new("btn-info").label("Info").info())
+            .child(
+              Button::new("btn-disabled")
+                .label("Disabled")
+                .primary()
+                .disabled(true),
+            ),
+        )
+        .child(div().text_sm().child("Sizes"))
+        .child(
+          h_flex()
+            .items_end()
+            .gap_3()
+            .child(Button::new("btn-sm").label("Small").small())
+            .child(Button::new("btn-md").label("Medium"))
+            .child(Button::new("btn-lg").label("Large").large()),
+        )
+        .child(div().text_sm().child("States"))
         .child(
           h_flex()
             .items_center()
             .gap_3()
             .child(
-              Button::new("btn-info")
-                .info()
-                .label("Info"),
+              Button::new("btn-outline")
+                .label("Outline")
+                .with_default()
+                .outline(true),
             )
-            .child(Button::new("btn-link").link().label("Link"))
+            .child(
+              Button::new("btn-selected")
+                .label("Selected")
+                .with_default()
+                .selected(true),
+            )
+            .child(
+              Button::new("btn-loading")
+                .label("Loading")
+                .primary()
+                .loading(true),
+            )
+            .child(
+              Button::new("btn-loading-custom")
+                .label("Loading Custom")
+                .with_default()
+                .loading(true)
+                .icon(Icon::new(woocraft::IconName::Search)),
+            ),
+        )
+        .child(div().text_sm().child("Icon"))
+        .child(
+          h_flex()
+            .items_center()
+            .gap_3()
+            .child(
+              Button::new("btn-icon")
+                .icon(Icon::new(woocraft::IconName::Settings)),
+            )
+            .child(
+              Button::new("btn-label-icon")
+                .icon(Icon::new(woocraft::IconName::SpinnerIos))
+                .label("Search"),
+            ),
         )
         .child(div().text_sm().child("WidgetGroup (buttons)"))
         .child(
@@ -1461,6 +1672,64 @@ impl ControlsWindow {
               });
             })),
         )
+        .child(div().text_sm().child("List item loading"))
+        .child(
+          h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+              Button::new("controls-load-item-1")
+                .label("Toggle Item 1")
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                  this.loading_items[0] = !this.loading_items[0];
+                  cx.notify();
+                })),
+            )
+            .child(
+              Button::new("controls-load-item-2")
+                .label("Toggle Item 2")
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                  this.loading_items[1] = !this.loading_items[1];
+                  cx.notify();
+                })),
+            )
+            .child(
+              Button::new("controls-load-all")
+                .label("Load All")
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                  this.loading_items = [true; 3];
+                  cx.notify();
+                })),
+            )
+            .child(
+              Button::new("controls-clear-loading")
+                .label("Clear Loading")
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                  this.loading_items = [false; 3];
+                  cx.notify();
+                })),
+            ),
+        )
+        .child(
+          v_flex().gap_1().children((0..3).map(|ix| {
+            let label: &'static str = ["Item 1", "Item 2", "Item 3"][ix];
+            ListItem::new(("controls-loading-item", ix))
+              .loading(self.loading_items[ix])
+              .child(label)
+              .menu(move |menu, _, _| {
+                menu
+                  .item(PopupMenuItem::label(label))
+                  .separator()
+                  .item(PopupMenuItem::new("Action 1"))
+                  .item(PopupMenuItem::new("Action 2"))
+              })
+              .at_pointer()
+          })),
+        )
         .child(
           Label::new("List state").secondary(format!(
             "selected={}, right_clicked={}, confirmed={}, loading={}, searchable={}, selectable={}, page={}/{}",
@@ -1474,6 +1743,160 @@ impl ControlsWindow {
             list_total_pages
           )),
         )
+    )
+  }
+
+  fn render_color_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    let value = self.color_picker_state.read(cx).value();
+
+    v_flex().gap_3().child(
+      v_flex()
+        .gap_3()
+        .child(div().text_sm().child("ColorPicker (HCT)"))
+        .child(
+          div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("Supports drag and manual hex input."),
+        )
+        .child(
+          h_flex()
+            .items_start()
+            .gap_4()
+            .child(
+              ColorPicker::new(&self.color_picker_state)
+                .medium()
+                .w(px(320.)),
+            )
+            .child(
+              v_flex()
+                .gap_1()
+                .child(div().text_sm().child(format!("HEX: {}", value.rgba_hex)))
+                .child(div().text_sm().child(format!(
+                  "RGBA: r={:.3}, g={:.3}, b={:.3}, a={:.3}",
+                  value.rgba.r, value.rgba.g, value.rgba.b, value.rgba.a
+                )))
+                .child(div().text_sm().child(format!(
+                  "HCT: h={:.1}, c={:.1}, tone={:.1}, a={:.3}",
+                  value.hct.hue, value.hct.chroma, value.hct.tone, value.hct.alpha
+                )))
+                .child(div().text_sm().child(format!(
+                  "HSLA: h={:.1}, s={:.3}, l={:.3}, a={:.3}",
+                  value.hsla.hue, value.hsla.saturation, value.hsla.lightness, value.hsla.alpha
+                ))),
+            ),
+        ),
+    )
+  }
+
+  fn render_resizable(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    v_flex().gap_3().child(
+      v_flex()
+        .gap_3()
+        .child(div().text_sm().child("Resizable"))
+        .child(
+          div()
+            .h(px(320.))
+            .w_full()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius_container)
+            .overflow_hidden()
+            .child(
+              v_resizable("controls-resizable-root")
+                .on_resize(|state, _, cx| {
+                  println!("resized: {:?}", state.read(cx).sizes());
+                })
+                .child(
+                  h_resizable("controls-resizable-top")
+                    .child(
+                      resizable_panel()
+                        .size(px(180.))
+                        .size_range(px(120.)..px(360.))
+                        .child(resizable_panel_box("Left (120..360)")),
+                    )
+                    .child(resizable_panel_box("Center (Grow)"))
+                    .child(
+                      resizable_panel()
+                        .size(px(240.))
+                        .size_range(px(160.)..Pixels::MAX)
+                        .child(resizable_panel_box("Right (>=160)")),
+                    ),
+                )
+                .child(resizable_panel_box("Middle"))
+                .child(
+                  resizable_panel()
+                    .size(px(80.))
+                    .size_range(px(80.)..Pixels::MAX)
+                    .child(resizable_panel_box("Bottom (>=80)")),
+                ),
+            ),
+        )
+        .child(
+          div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("Drag separators between panels to resize."),
+        ),
+    )
+  }
+
+  fn render_pagination(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    let total_pages = 18;
+    v_flex().gap_3().child(
+      v_flex()
+        .gap_3()
+        .child(div().text_sm().child("Pagination"))
+        .child(Label::new("Current Page").secondary(format!("{}/{}", self.page, total_pages)))
+        .child(
+          div().child(
+            Pagination::new("controls-pagination-default")
+              .current_page(self.page)
+              .total_pages(total_pages)
+              .visible_pages(7)
+              .on_click(cx.listener(|this, page, _, cx| {
+                this.page = *page;
+                cx.notify();
+              })),
+          ),
+        )
+        .child(div().text_sm().child("Compact"))
+        .child(
+          div().child(
+            Pagination::new("controls-pagination-compact")
+              .compact()
+              .current_page(self.page)
+              .total_pages(total_pages)
+              .on_click(cx.listener(|this, page, _, cx| {
+                this.page = *page;
+                cx.notify();
+              })),
+          ),
+        )
+        .child(
+          h_flex()
+            .gap_3()
+            .child(
+              Button::new("controls-page-prev")
+                .label("Prev")
+                .flat()
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                  this.page = this.page.saturating_sub(1).max(1);
+                  cx.notify();
+                })),
+            )
+            .child(
+              Button::new("controls-page-next")
+                .label("Next")
+                .flat()
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                  this.page = (this.page + 1).min(total_pages);
+                  cx.notify();
+                })),
+            ),
+        ),
     )
   }
 
@@ -1713,6 +2136,7 @@ fn main() {
     .run(|cx: &mut App| {
       init(cx).expect("failed to initialize woocraft");
       cx.activate(true);
+      woocraft::register_icon("external-star", "external/star.svg");
       #[cfg(debug_assertions)]
       setup_inspector_renderer(cx);
       cx.set_menus(vec![

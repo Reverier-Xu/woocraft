@@ -3,8 +3,7 @@ use gpui::{
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable, Field, Input, InputState, Label,
-  NumberInput, Scroll, Selectable, Sizable as _, StyledExt, Switch, Theme, ThemeMode, TitleBar,
-  WindowBorder, h_flex, h_form, v_flex, v_form,
+  NumberInput, Scroll, StyledExt, Switch, TitleBar, WindowBorder, h_flex, h_form, v_flex, v_form,
 };
 
 struct FormWindow {
@@ -49,8 +48,6 @@ impl FormWindow {
 
 impl Render for FormWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().is_dark();
-
     WindowBorder::new().child(
       v_flex()
         .size_full()
@@ -58,6 +55,7 @@ impl Render for FormWindow {
         .child(
           TitleBar::new()
             .title("Woocraft Form Example")
+            .theme_button(true)
             .zoom_button(true),
         )
         .child(
@@ -70,24 +68,6 @@ impl Render for FormWindow {
                   .text_xl()
                   .font_semibold()
                   .child("Woocraft Form Infrastructure Preview"),
-              )
-              .child(
-                h_flex()
-                  .gap_3()
-                  .child(
-                    Button::new("theme-light")
-                      .label("Light")
-                      .small()
-                      .selected(!is_dark)
-                      .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-                  )
-                  .child(
-                    Button::new("theme-dark")
-                      .label("Dark")
-                      .small()
-                      .selected(is_dark)
-                      .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
-                  ),
               )
               .child(div().text_sm().font_semibold().child("Vertical Form"))
               .child(

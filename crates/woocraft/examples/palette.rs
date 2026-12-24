@@ -9,8 +9,7 @@ use gpui::{
   Window, black, canvas, div, fill, point, prelude::FluentBuilder as _, px, relative, size, white,
 };
 use woocraft::{
-  ActiveTheme, Button, Scroll, Selectable, Sizable, StyledExt, SyntaxTokenHues, Theme, ThemeMode,
-  TitleBar, WindowBorder, h_flex, v_flex,
+  ActiveTheme, Scroll, StyledExt, SyntaxTokenHues, Theme, TitleBar, WindowBorder, h_flex, v_flex,
 };
 use woocraft_colors::{Hct, HctSolver, Tone};
 
@@ -585,6 +584,7 @@ impl Render for PaletteWindow {
         .child(
           TitleBar::new()
             .title("Woocraft Theme Palette")
+            .theme_button(true)
             .zoom_button(true),
         )
         .child(
@@ -593,28 +593,10 @@ impl Render for PaletteWindow {
               .p_6()
               .gap_6()
               .child(
-                h_flex()
-                  .items_center()
-                  .justify_between()
-                  .child(div().text_xl().font_semibold().child("Theme Palette"))
-                  .child(
-                    h_flex()
-                      .gap_2()
-                      .child(
-                        Button::new("theme-light")
-                          .label("Light")
-                          .selected(!is_dark)
-                          .small()
-                          .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-                      )
-                      .child(
-                        Button::new("theme-dark")
-                          .label("Dark")
-                          .selected(is_dark)
-                          .small()
-                          .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
-                      ),
-                  ),
+                div()
+                  .text_xl()
+                  .font_semibold()
+                  .child("Theme Palette"),
               )
               .child(
                 div()

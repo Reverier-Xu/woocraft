@@ -2,8 +2,8 @@ use gpui::{
   App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 use woocraft::{
-  ActiveTheme, Button, ButtonVariants as _, Dialog, DialogMode, Selectable, StyledExt, Theme,
-  ThemeMode, TitleBar, WindowBorder, h_flex, init, v_flex,
+  ActiveTheme, Button, ButtonVariants as _, Dialog, DialogMode, StyledExt, TitleBar, WindowBorder,
+  h_flex, init, v_flex,
 };
 
 #[derive(Default)]
@@ -22,7 +22,6 @@ impl DialogWindow {
 impl Render for DialogWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let this = cx.entity().clone();
-    let is_dark = cx.theme().is_dark();
 
     WindowBorder::new().child(
       v_flex()
@@ -31,6 +30,7 @@ impl Render for DialogWindow {
         .child(
           TitleBar::new()
             .title("Woocraft Dialog Example")
+            .theme_button(true)
             .zoom_button(true),
         )
         .child(
@@ -52,22 +52,6 @@ impl Render for DialogWindow {
                 .text_color(cx.theme().muted_foreground)
                 .child(
                   "Light: click backdrop or press Escape to close. Modal: requires explicit close.",
-                ),
-            )
-            .child(
-              h_flex()
-                .gap_3()
-                .child(
-                  Button::new("theme-light")
-                    .label("Light")
-                    .selected(!is_dark)
-                    .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-                )
-                .child(
-                  Button::new("theme-dark")
-                    .label("Dark")
-                    .selected(is_dark)
-                    .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
                 ),
             )
             .child(

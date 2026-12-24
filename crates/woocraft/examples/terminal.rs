@@ -19,8 +19,8 @@ use gpui::{
   div, prelude::FluentBuilder as _,
 };
 use woocraft::{
-  ActiveTheme, Assets, LineContext, LinkProvider, LinkSpan, StyledExt as _, TerminalView,
-  TerminalViewEvent, TerminalViewOptions, TitleBar, h_flex, init, v_flex,
+  ActiveTheme, Assets, LineContext, LinkProvider, LinkSpan, TerminalView, TerminalViewEvent,
+  TerminalViewOptions, TitleBar, WindowBorder, h_flex, init, v_flex,
 };
 use woocraft_terminal::{ChildStatus, SpawnOptions, TerminalBounds, TerminalSession};
 
@@ -173,75 +173,60 @@ impl Render for TerminalDemo {
     let flash = self.flash.clone();
     let exit_status = self.exit_status;
 
-    v_flex()
-      .size_full()
-      .bg(theme.background)
-      .text_color(theme.foreground)
-      // Header: demo label + live terminal title + transient indicators.
-      .child(
-        h_flex()
-          .flex_none()
-          .items_center()
-          .justify_between()
-          .px_4()
-          .py_2()
-          .border_b_1()
-          .border_color(theme.border)
-          .child(div().text_sm().font_semibold().child("Terminal Example"))
-          .child(
-            h_flex()
-              .items_center()
-              .gap_3()
-              .when_some(flash, |this, flash| {
-                this.child(
-                  div()
-                    .text_xs()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(theme.radius)
-                    .bg(woocraft::track_color(theme))
-                    .text_color(theme.muted_foreground)
-                    .child(flash),
-                )
-              })
-              .child(
-                div()
-                  .text_xs()
-                  .text_color(theme.muted_foreground)
-                  .child(window_title),
-              ),
-          ),
-      )
-      // The terminal itself; the element measures the font and resizes the
-      // PTY to the available grid size.
-      .child(
-        div()
-          .id("terminal-slot")
-          .flex_1()
-          .min_h_0()
-          .child(self.terminal.clone()),
-      )
-      // Exit banner shown once the child process is gone.
-      .when_some(exit_status, |this, status| {
-        let status_label = match status {
-          ChildStatus::Exited(code) => format!("Shell exited with code {code}"),
-          ChildStatus::Signaled(signal) => format!("Shell terminated by signal {signal}"),
-          ChildStatus::Unavailable => "Shell exited (status unavailable)".to_string(),
-        };
-        let message = format!("{status_label} — press Ctrl+Q to close.");
+    let titlebar = TitleBar::new()
+      .title(self.header_label())
+      .theme_button(true)
+      .zoom_button(true)
+      .child(h_flex().items_center().when_some(flash, |this, flash| {
         this.child(
-          h_flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .px_4()
-            .py_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.warning.opacity(0.15))
-            .child(div().text_sm().text_color(theme.warning).child(message)),
+          div()
+            .px_2()
+            .py_0p5()
+            .rounded(theme.radius)
+            .bg(woocraft::track_color(theme))
+            .text_color(theme.muted_foreground)
+            .child(flash),
         )
-      })
+      }));
+
+    WindowBorder::new().child(
+      v_flex()
+        .size_full()
+        .min_h_0()
+        .bg(theme.background)
+        .text_color(theme.foreground)
+        .child(titlebar)
+        // The terminal itself; the element measures the font and resizes the
+        // PTY to the available grid size.
+        .child(
+          div()
+            .id("terminal-slot")
+            .flex_1()
+            .min_h_0()
+            .child(self.terminal.clone()),
+        )
+        // Exit banner shown once the child process is gone.
+        .when_some(exit_status, |this, status| {
+          let status_label = match status {
+            ChildStatus::Exited(code) => format!("Shell exited with code {code}"),
+            ChildStatus::Signaled(signal) => format!("Shell terminated by signal {signal}"),
+            ChildStatus::Unavailable => "Shell exited (status unavailable)".to_string(),
+          };
+          let message = format!("{status_label} — press Ctrl+Q to close.");
+          this.child(
+            h_flex()
+              .flex_none()
+              .items_center()
+              .justify_center()
+              .px_4()
+              .py_2()
+              .border_t_1()
+              .border_color(theme.border)
+              .bg(theme.warning.opacity(0.15))
+              .child(div().text_sm().text_color(theme.warning).child(message)),
+          )
+        }),
+    )
   }
 }
 

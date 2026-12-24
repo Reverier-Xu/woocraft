@@ -1,8 +1,8 @@
 //! Shared helpers for the `woocraft` example binaries.
 //!
 //! Every example is its own crate, so this module is pulled in with a plain
-//! `mod support;` from the examples that need it — today only the ones that
-//! serve their own images ([`ExampleAssets`]). Cargo never compiles it as a
+//! `mod support;` from the examples that need it — the ones that serve their
+//! own images or icons ([`ExampleAssets`]). Cargo never compiles it as a
 //! standalone example: auto-discovered examples are `examples/*.rs` files and
 //! `examples/*/main.rs` entries, and this is `examples/support/mod.rs`.
 //!
@@ -42,6 +42,10 @@ impl gpui::AssetSource for ExampleAssets {
         "external/katherine.jpg",
         include_bytes!("../assets/external/katherine.jpg"),
       ),
+      (
+        "external/star.svg",
+        include_bytes!("../assets/external/star.svg"),
+      ),
     ];
 
     Ok(
@@ -57,6 +61,7 @@ impl gpui::AssetSource for ExampleAssets {
       gpui::SharedString::from("external/ada.jpg"),
       gpui::SharedString::from("external/grace.jpg"),
       gpui::SharedString::from("external/katherine.jpg"),
+      gpui::SharedString::from("external/star.svg"),
     ])
   }
 }

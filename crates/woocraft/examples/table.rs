@@ -2,12 +2,12 @@ use std::cmp::Ordering;
 
 use gpui::{
   App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-  Window, WindowOptions, div, prelude::FluentBuilder as _, px,
+  Window, div, prelude::FluentBuilder as _, px,
 };
 use woocraft::{
   ActiveTheme, Button, ButtonVariants as _, Column, ColumnFixed, ColumnSort, Input, InputState,
-  PopupMenu, PopupMenuItem, Selectable, Sizable as _, StyledExt as _, Table, TableDelegate,
-  TableEvent, TableState, Tag, Theme, ThemeMode, WindowBorder, h_flex, init, v_flex,
+  PopupMenu, PopupMenuItem, Sizable as _, StyledExt as _, Table, TableDelegate, TableEvent,
+  TableState, Tag, TitleBar, WindowBorder, h_flex, init, v_flex,
 };
 
 #[derive(Clone)]
@@ -420,7 +420,6 @@ impl TableWindow {
 
 impl Render for TableWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().is_dark();
     let selected_info = {
       let table = self.table_state.read(cx);
       if let Some((row, col)) = table.selected_cell() {
@@ -437,164 +436,163 @@ impl Render for TableWindow {
     WindowBorder::new().child(
       v_flex()
         .size_full()
-        .p_6()
-        .gap_4()
+        .min_h_0()
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
         .child(
-          div()
-            .text_xl()
-            .font_semibold()
-            .child("Woocraft Table Example"),
+          TitleBar::new()
+            .title("Woocraft Table Example")
+            .theme_button(true)
+            .zoom_button(true),
         )
         .child(
-          h_flex()
-            .gap_3()
+          v_flex()
+            .flex_1()
+            .min_h_0()
+            .p_6()
+            .gap_4()
             .child(
-              Button::new("table-theme-light")
-                .label("Light")
-                .selected(!is_dark)
-                .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
+              div()
+                .text_xl()
+                .font_semibold()
+                .child("Woocraft Table Example"),
             )
-            .child(
-              Button::new("table-theme-dark")
-                .label("Dark")
-                .selected(is_dark)
-                .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
-            )
-            .child(
-              Button::new("table-toggle-auto-width")
-                .label(if self.auto_width_mode {
-                  "Auto Width: ON"
-                } else {
-                  "Auto Width: OFF"
-                })
-                .when(self.auto_width_mode, |this| this.primary())
-                .on_click(cx.listener(|this, _, _, cx| {
-                  this.auto_width_mode = !this.auto_width_mode;
-                  cx.notify();
-                })),
-            )
-            .child(
-              Button::new("table-toggle-cell-mode")
-                .label(if self.cell_mode {
-                  "Cell Selection: ON"
-                } else {
-                  "Cell Selection: OFF"
-                })
-                .when(self.cell_mode, |this| this.primary())
-                .on_click(cx.listener(|this, _, _, cx| {
-                  this.cell_mode = !this.cell_mode;
-                  let cell_mode = this.cell_mode;
-                  this.table_state.update(cx, |table, cx| {
-                    table.cell_selectable = cell_mode;
-                    table.row_selectable = true;
-                    table.col_selectable = true;
-                    table.clear_selection(cx);
-                    cx.notify();
-                  });
-                  cx.notify();
-                })),
-            )
-            .child(
-              Button::new("table-dump")
-                .label("Dump Preview")
-                .on_click(cx.listener(|this, _, _, cx| {
-                  let (headers, rows) = this.table_state.read(cx).dump(cx);
-                  let mut lines = vec![headers.join(", ")];
-                  lines.extend(
-                    rows
-                      .into_iter()
-                      .take(6)
-                      .map(|row| row.into_iter().collect::<Vec<_>>().join(", ")),
-                  );
-                  this.dump_preview = lines.join("\n");
-                  cx.notify();
-                })),
-            ),
-        )
-        .child(
-          h_flex()
-            .gap_3()
-            .child(Input::new(&self.query_state).cleanable(true).w(px(360.)))
-            .child(
-              Button::new("table-apply-filter")
-                .label("Apply Filter")
-                .on_click(cx.listener(|this, _, _, cx| {
-                  let query = this.query_state.read(cx).value().trim().to_string();
-                  this.table_state.update(cx, |table, cx| {
-                    table.delegate_mut().set_query(query);
-                    table.clear_selection(cx);
-                    cx.notify();
-                  });
-                })),
-            )
-            .child(
-              Button::new("table-clear-filter")
-                .with_default()
-                .label("Clear")
-                .on_click(cx.listener(|this, _, window, cx| {
-                  this
-                    .query_state
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-                  this.table_state.update(cx, |table, cx| {
-                    table.delegate_mut().set_query(String::new());
-                    table.clear_selection(cx);
-                    cx.notify();
-                  });
-                })),
-            ),
-        )
-        .child(
-          div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(format!(
-              "Selected: {} | Last Event: {}",
-              selected_info, self.last_event
-            )),
-        )
-        .child(
-          div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(
-              "Auto width samples header + first 3 rows; Actions column is force-set to 140px.",
-            ),
-        )
-        .child(
-          div().flex_1().min_h(px(420.0)).child(
-            Table::new(&self.table_state)
-              .auto_detect_col_width(self.auto_width_mode)
-              .stripe(true)
-              .bordered(true)
-              .scrollbar_visible(true, true),
-          ),
-        )
-        .when(!self.dump_preview.is_empty(), |this| {
-          this
             .child(
               h_flex()
+                .gap_3()
+                .child(
+                  Button::new("table-toggle-auto-width")
+                    .label(if self.auto_width_mode {
+                      "Auto Width: ON"
+                    } else {
+                      "Auto Width: OFF"
+                    })
+                    .when(self.auto_width_mode, |this| this.primary())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                      this.auto_width_mode = !this.auto_width_mode;
+                      cx.notify();
+                    })),
+                )
+                .child(
+                  Button::new("table-toggle-cell-mode")
+                    .label(if self.cell_mode {
+                      "Cell Selection: ON"
+                    } else {
+                      "Cell Selection: OFF"
+                    })
+                    .when(self.cell_mode, |this| this.primary())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                      this.cell_mode = !this.cell_mode;
+                      let cell_mode = this.cell_mode;
+                      this.table_state.update(cx, |table, cx| {
+                        table.cell_selectable = cell_mode;
+                        table.row_selectable = true;
+                        table.col_selectable = true;
+                        table.clear_selection(cx);
+                        cx.notify();
+                      });
+                      cx.notify();
+                    })),
+                )
+                .child(
+                  Button::new("table-dump")
+                    .label("Dump Preview")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                      let (headers, rows) = this.table_state.read(cx).dump(cx);
+                      let mut lines = vec![headers.join(", ")];
+                      lines.extend(
+                        rows
+                          .into_iter()
+                          .take(6)
+                          .map(|row| row.into_iter().collect::<Vec<_>>().join(", ")),
+                      );
+                      this.dump_preview = lines.join("\n");
+                      cx.notify();
+                    })),
+                ),
+            )
+            .child(
+              h_flex()
+                .gap_3()
+                .child(Input::new(&self.query_state).cleanable(true).w(px(360.)))
+                .child(
+                  Button::new("table-apply-filter")
+                    .label("Apply Filter")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                      let query = this.query_state.read(cx).value().trim().to_string();
+                      this.table_state.update(cx, |table, cx| {
+                        table.delegate_mut().set_query(query);
+                        table.clear_selection(cx);
+                        cx.notify();
+                      });
+                    })),
+                )
+                .child(
+                  Button::new("table-clear-filter")
+                    .with_default()
+                    .label("Clear")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                      this
+                        .query_state
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                      this.table_state.update(cx, |table, cx| {
+                        table.delegate_mut().set_query(String::new());
+                        table.clear_selection(cx);
+                        cx.notify();
+                      });
+                    })),
+                ),
+            )
+            .child(
+              div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                  "Selected: {} | Last Event: {}",
+                  selected_info, self.last_event
+                )),
+            )
+            .child(
+              div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .font_medium()
-                .child("Dump Preview (first 6 rows):"),
+                .child(
+                  "Auto width samples header + first 3 rows; Actions column is force-set to 140px.",
+                ),
             )
             .child(
-              h_flex()
-                .text_xs()
-                .bg(cx.theme().card)
-                .rounded(cx.theme().radius_container)
-                .border_1()
-                .border_color(cx.theme().border)
-                .p_3()
-                .child(self.dump_preview.clone()),
+              div().flex_1().min_h(px(420.0)).child(
+                Table::new(&self.table_state)
+                  .auto_detect_col_width(self.auto_width_mode)
+                  .stripe(true)
+                  .bordered(true)
+                  .scrollbar_visible(true, true),
+              ),
             )
-        }),
+            .when(!self.dump_preview.is_empty(), |this| {
+              this
+                .child(
+                  h_flex()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .font_medium()
+                    .child("Dump Preview (first 6 rows):"),
+                )
+                .child(
+                  h_flex()
+                    .text_xs()
+                    .bg(cx.theme().card)
+                    .rounded(cx.theme().radius_container)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .p_3()
+                    .child(self.dump_preview.clone()),
+                )
+            }),
+        ),
     )
   }
 }
-
 fn main() {
   gpui_platform::application()
     .with_assets(woocraft::Assets)
@@ -604,7 +602,7 @@ fn main() {
 
       cx.spawn(async move |cx| {
         let window = cx
-          .open_window(WindowOptions::default(), TableWindow::view)
+          .open_window(TitleBar::window_options(), TableWindow::view)
           .await
           .expect("open table demo window failed");
 

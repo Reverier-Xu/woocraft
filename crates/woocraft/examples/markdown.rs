@@ -4,9 +4,8 @@ use gpui::{
   App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use woocraft::{
-  ActiveTheme, Button, Markdown, MarkdownBlock, MarkdownInline, MarkdownProcessor, ParsedMarkdown,
-  Scroll, Selectable, StyledExt as _, Theme, ThemeMode, TitleBar, WindowBorder, h_flex, init,
-  v_flex,
+  ActiveTheme, Markdown, MarkdownBlock, MarkdownInline, MarkdownProcessor, ParsedMarkdown, Scroll,
+  StyledExt as _, TitleBar, WindowBorder, h_flex, init, v_flex,
 };
 
 const SAMPLE: &str = r##"# Woocraft Markdown
@@ -190,7 +189,6 @@ impl MarkdownWindow {
 
 impl Render for MarkdownWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let is_dark = cx.theme().is_dark();
     let last_link = self.last_link.clone();
     let last_clicked = self
       .last_link
@@ -207,6 +205,7 @@ impl Render for MarkdownWindow {
         .child(
           TitleBar::new()
             .title("Woocraft Markdown Example")
+            .theme_button(true)
             .zoom_button(true),
         )
         .child(
@@ -217,18 +216,6 @@ impl Render for MarkdownWindow {
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-              Button::new("md-theme-light")
-                .label("Light")
-                .selected(!is_dark)
-                .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Light, cx)),
-            )
-            .child(
-              Button::new("md-theme-dark")
-                .label("Dark")
-                .selected(is_dark)
-                .on_click(|_, _, cx| Theme::set_mode(ThemeMode::Dark, cx)),
-            )
             .child(
               div()
                 .text_sm()

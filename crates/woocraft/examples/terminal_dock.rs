@@ -286,6 +286,7 @@ impl Render for TerminalDockDemo {
         .child(
           TitleBar::new()
             .title("Woocraft Terminal Dock Example")
+            .theme_button(true)
             .zoom_button(true)
             .app_menu_bar(self.app_menu_bar.clone()),
         )

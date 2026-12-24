@@ -83,19 +83,7 @@ tree-sitter-languages = [
 doctest = false
 
 [[example]]
-name              = "button"
-required-features = ["resources"]
-
-[[example]]
-name              = "chart_bar_candlestick"
-required-features = ["resources"]
-
-[[example]]
-name              = "chart_line_area"
-required-features = ["resources"]
-
-[[example]]
-name              = "chart_pie"
+name              = "chart"
 required-features = ["resources"]
 
 [[example]]
@@ -104,10 +92,6 @@ required-features = ["markdown", "resources"]
 
 [[example]]
 name              = "code_editor"
-required-features = ["resources"]
-
-[[example]]
-name              = "color_picker"
 required-features = ["resources"]
 
 [[example]]
@@ -123,19 +107,7 @@ name              = "dock"
 required-features = ["resources"]
 
 [[example]]
-name              = "editor"
-required-features = ["resources"]
-
-[[example]]
 name              = "form"
-required-features = ["resources"]
-
-[[example]]
-name              = "icon_external"
-required-features = ["resources"]
-
-[[example]]
-name              = "loading"
 required-features = ["resources"]
 
 [[example]]
@@ -143,15 +115,7 @@ name              = "markdown"
 required-features = ["markdown", "resources"]
 
 [[example]]
-name              = "menu"
-required-features = ["resources"]
-
-[[example]]
 name              = "motion"
-required-features = ["resources"]
-
-[[example]]
-name              = "pagination"
 required-features = ["resources"]
 
 [[example]]
@@ -161,10 +125,6 @@ required-features = ["resources"]
 [[example]]
 name              = "player"
 required-features = ["media", "resources"]
-
-[[example]]
-name              = "resizable"
-required-features = ["resources"]
 
 [[example]]
 name              = "slider"
