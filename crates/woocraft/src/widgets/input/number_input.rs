@@ -125,7 +125,7 @@ impl NumberInput {
     window: &mut Window, cx: &mut App,
   ) {
     state.update(cx, |state, cx| {
-      if state.disabled {
+      if state.disabled || state.read_only {
         return;
       }
 
@@ -157,25 +157,24 @@ impl_styled!(NumberInput);
 
 impl RenderOnce for NumberInput {
   fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-    self.state.update(cx, |state, _cx| {
-      // Only write back when the value actually changed to avoid touching the
-      // entity on every parent re-render. `NumberInput` owns its state
-      // one-to-one, so syncing its kernel config here is safe (unlike the
-      // generic `Input` element, which must not write a shared state).
-      if !self.placeholder.is_empty() && state.placeholder != self.placeholder {
-        state.placeholder = self.placeholder.clone();
-      }
-      if state.disabled != self.disabled {
-        state.disabled = self.disabled;
-      }
-      if state.size != self.size {
-        state.size = self.size;
-      }
-    });
+    let state = self.state.read(cx);
+    let disabled = self.disabled || state.disabled;
+    let step_disabled = disabled || state.read_only;
+    let set_placeholder = !self.placeholder.is_empty() && state.placeholder != self.placeholder;
+    if set_placeholder || (!disabled && state.size != self.size) {
+      self.state.update(cx, |state, _| {
+        if set_placeholder {
+          state.placeholder = self.placeholder;
+        }
+        if !disabled {
+          state.size = self.size;
+        }
+      });
+    }
 
     WidgetGroup::new(("number-input", self.state.entity_id()))
       .with_size(self.size)
-      .disabled(self.disabled)
+      .disabled(disabled)
       .refine_style(&self.style)
       .children([
         WidgetGroupChild::from(
@@ -184,7 +183,7 @@ impl RenderOnce for NumberInput {
             .with_default()
             .icon(Icon::new(IconName::Subtract))
             .tab_stop(false)
-            .disabled(self.disabled)
+            .disabled(step_disabled)
             .on_click({
               let state = self.state.clone();
               let step = self.step;
@@ -198,8 +197,7 @@ impl RenderOnce for NumberInput {
         WidgetGroupChild::from(
           Input::new(&self.state)
             .appearance(self.appearance)
-            .with_size(self.size)
-            .disabled(self.disabled),
+            .with_size(self.size),
         ),
         WidgetGroupChild::from(
           Button::new(("plus", self.state.entity_id()))
@@ -207,7 +205,7 @@ impl RenderOnce for NumberInput {
             .with_default()
             .icon(Icon::new(IconName::Add))
             .tab_stop(false)
-            .disabled(self.disabled)
+            .disabled(step_disabled)
             .on_click({
               let state = self.state.clone();
               let step = self.step;

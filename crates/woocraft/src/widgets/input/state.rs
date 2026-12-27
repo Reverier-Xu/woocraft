@@ -16,7 +16,7 @@ use gpui::{
 
 pub use crate::widgets::editor::{InputEvent, InputState};
 use crate::{
-  ActiveTheme as _, Button, ButtonVariants as _, Icon, IconName, MenuExt, PopupMenu, PopupMenuItem,
+  ActiveTheme as _, Button, ButtonVariants as _, Disableable, Icon, IconName, MenuExt, PopupMenu,
   Sizable, Size, StyleSized as _, StyledExt as _, h_flex, masked_radii, t,
   widgets::editor::{Copy, Cut, Paste, SelectAll},
 };
@@ -24,6 +24,8 @@ use crate::{
 type ContextMenuBuilder =
   Rc<dyn Fn(PopupMenu, &Entity<InputState>, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
+/// A text field. Disabling the field only affects this view. Disable its
+/// [`InputState`] to prevent interaction in every view of the same buffer.
 #[derive(IntoElement)]
 pub struct Input {
   state: Entity<InputState>,
@@ -131,24 +133,32 @@ impl Input {
   /// The group paints this same edge where a neighbouring control meets the
   /// field.
   pub(crate) fn focus_border_color(&self, window: &Window, cx: &App) -> Option<Hsla> {
+    let state = self.state.read(cx);
     (self.appearance
       && self.bordered
       && self.focus_bordered
       && !self.disabled
-      && self.state.read(cx).focus_handle.is_focused(window))
+      && !state.disabled
+      && state.focus_handle.is_focused(window))
     .then(|| cx.theme().focus_ring)
   }
 
-  fn render_toggle_mask_button(state: Entity<InputState>, size: Size) -> impl IntoElement {
+  fn render_toggle_mask_button(
+    state: Entity<InputState>, size: Size, disabled: bool,
+  ) -> impl IntoElement {
     Button::new(("toggle-mask", state.entity_id()))
       .icon(Icon::new(IconName::Eye))
       .with_size(size)
       .flat()
+      .disabled(disabled)
       .tab_stop(false)
       .on_click({
         let state = state.clone();
         move |_, _window, cx| {
           state.update(cx, |state, cx| {
+            if state.disabled {
+              return;
+            }
             let next = !state.masked;
             state.set_masked(next, cx);
           })
@@ -166,22 +176,21 @@ impl_styled!(Input);
 
 impl RenderOnce for Input {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    // The element reads `disabled`/`size` for its own chrome and never writes
-    // them back into the shared `InputState` during render: two `Input`
-    // elements backed by one state must not fight over the kernel's config.
-    // Configure the kernel (input acceptance, caret tier) through
-    // `InputState::disabled`/`InputState::with_size` instead.
     let state_view = self.state.read(cx);
+    let disabled = self.disabled || state_view.disabled;
     let gap_x = self.size.component_gap();
 
-    let bg = if self.disabled {
+    let bg = if disabled {
       crate::disabled_surface(cx.theme())
     } else {
       cx.theme().background
     };
 
-    let show_clear_button =
-      self.cleanable && !self.disabled && !state_view.loading && state_view.text.len() > 0;
+    let show_clear_button = self.cleanable
+      && !disabled
+      && !state_view.read_only
+      && !state_view.loading
+      && state_view.text.len() > 0;
     let loading = state_view.loading;
     let has_suffix = loading || self.mask_toggle || show_clear_button;
     // Trailing items (spinner, mask toggle, clear button) are painted in an
@@ -206,7 +215,6 @@ impl RenderOnce for Input {
       }
       rems(width + self.size.component_gap().0 * items)
     };
-    let state_focus_handle = state_view.focus_handle.clone();
 
     let input = div()
       .id(("input", self.state.entity_id()))
@@ -214,13 +222,17 @@ impl RenderOnce for Input {
       .flex()
       .items_center()
       .text_size(self.size.text_size())
-      .key_context(crate::widgets::editor::TEXT_CONTEXT)
-      .track_focus(&state_focus_handle)
-      .tab_index(self.tab_index)
-      .map(|this| crate::CodeEditor::bind_text_actions(this, &self.state, state_view, window))
+      .when(!disabled, |this| {
+        let this = this
+          .key_context(crate::widgets::editor::TEXT_CONTEXT)
+          .track_focus(&state_view.focus_handle)
+          .tab_index(self.tab_index)
+          .cursor_text();
+        crate::CodeEditor::bind_text_actions(this, &self.state, state_view, window)
+      })
+      .when(disabled, |this| this.cursor_not_allowed())
       .size_full()
       .component_size_with_line_height(self.size, self.size.text_line_height_at(window.rem_size()))
-      .cursor_text()
       .when(self.appearance, |this| {
         this
           .bg(bg)
@@ -250,7 +262,7 @@ impl RenderOnce for Input {
           // The kernel paints the placeholder itself while the buffer is empty,
           // in the same muted colour and at the same inset as the text, so the
           // element does not draw a second copy over it.
-          .child(self.state.clone()),
+          .child(InputState::view(&self.state, disabled, window, cx)),
       )
       .when(has_suffix, |this| {
         this.pr(suffix_reserve).child(
@@ -278,6 +290,7 @@ impl RenderOnce for Input {
               this.child(Self::render_toggle_mask_button(
                 self.state.clone(),
                 self.size,
+                disabled,
               ))
             })
             .when(show_clear_button, |this| {
@@ -285,6 +298,9 @@ impl RenderOnce for Input {
                 let state = self.state.clone();
                 move |_, window, cx| {
                   state.update(cx, |state, cx| {
+                    if state.disabled || state.read_only {
+                      return;
+                    }
                     state.clean(window, cx);
                     state.focus(window, cx);
                   })
@@ -294,7 +310,7 @@ impl RenderOnce for Input {
         )
       });
 
-    if !self.context_menu_enabled {
+    if disabled || !self.context_menu_enabled {
       return input.into_any_element();
     }
 
@@ -308,66 +324,37 @@ impl RenderOnce for Input {
           state.shared_context_menu_open = true;
         });
 
-        let (is_enabled, has_selection, has_paste, focus_handle) = {
-          let state = input_state.read(cx);
-          (
-            !self.disabled,
-            !state.selected_range.is_empty(),
-            !self.disabled && cx.read_from_clipboard().is_some(),
-            state.focus_handle.clone(),
-          )
-        };
-
-        let mut menu = menu.with_size(self.size).action_context(focus_handle);
+        let state = input_state.read(cx);
+        let writable = !state.disabled && !state.read_only;
+        let has_selection = !state.selected_range.is_empty();
+        let mut menu = menu
+          .with_size(self.size)
+          .action_context(state.focus_handle.clone());
         if default_context_menu {
-          let cut_state = input_state.clone();
-          let copy_state = input_state.clone();
-          let paste_state = input_state.clone();
-          let select_all_state = input_state.clone();
           menu = menu
-            .item(
-              PopupMenuItem::new(t!("input.context_menu.cut"))
-                .icon(IconName::Cut)
-                .disabled(!(is_enabled && has_selection))
-                .action(Box::new(Cut))
-                .on_click(move |_, window, cx| {
-                  cut_state.update(cx, |state, cx| {
-                    state.cut(&Cut, window, cx);
-                  });
-                }),
+            .menu_with_icon_and_disabled(
+              t!("input.context_menu.cut"),
+              IconName::Cut,
+              Box::new(Cut),
+              !(writable && has_selection),
             )
-            .item(
-              PopupMenuItem::new(t!("input.context_menu.copy"))
-                .icon(IconName::Copy)
-                .disabled(!has_selection)
-                .action(Box::new(Copy))
-                .on_click(move |_, window, cx| {
-                  copy_state.update(cx, |state, cx| {
-                    state.copy(&Copy, window, cx);
-                  });
-                }),
+            .menu_with_icon_and_disabled(
+              t!("input.context_menu.copy"),
+              IconName::Copy,
+              Box::new(Copy),
+              !has_selection,
             )
-            .item(
-              PopupMenuItem::new(t!("input.context_menu.paste"))
-                .icon(IconName::ClipboardPaste)
-                .disabled(!has_paste)
-                .action(Box::new(Paste))
-                .on_click(move |_, window, cx| {
-                  paste_state.update(cx, |state, cx| {
-                    state.paste(&Paste, window, cx);
-                  });
-                }),
+            .menu_with_icon_and_disabled(
+              t!("input.context_menu.paste"),
+              IconName::ClipboardPaste,
+              Box::new(Paste),
+              !writable || cx.read_from_clipboard().is_none(),
             )
             .separator()
-            .item(
-              PopupMenuItem::new(t!("input.context_menu.select_all"))
-                .icon(IconName::SelectAllOn)
-                .action(Box::new(SelectAll))
-                .on_click(move |_, window, cx| {
-                  select_all_state.update(cx, |state, cx| {
-                    state.select_all(&SelectAll, window, cx);
-                  });
-                }),
+            .menu_with_icon(
+              t!("input.context_menu.select_all"),
+              IconName::SelectAllOn,
+              Box::new(SelectAll),
             );
         }
 
