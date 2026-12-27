@@ -9,7 +9,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{Pixels, Point};
+use gpui::{App, Div, ElementId, InteractiveElement as _, Pixels, Point, Stateful, div};
 
 /// Tracks the last observed scroll offset of one custom scroll region.
 #[derive(Clone)]
@@ -24,13 +24,32 @@ impl WheelRoute {
     }
   }
 
+  /// Bind a wheel boundary to an existing scroll source, without creating
+  /// another scroll handle. Read the baseline after prepaint has applied any
+  /// pending scroll-to-item or bounds corrections, not during render.
+  pub(crate) fn viewport(
+    id: impl Into<ElementId>, offset: impl Fn() -> Point<Pixels> + Clone + 'static,
+  ) -> Stateful<Div> {
+    let route = Self::new(offset());
+    div()
+      .on_children_prepainted({
+        let route = route.clone();
+        let offset = offset.clone();
+        move |_, _, _| route.sync(offset())
+      })
+      .id(id)
+      .on_scroll(move |_, _, cx| route.consume_if_moved(offset(), cx))
+  }
+
   /// Reset the remembered offset after layout/programmatic scrolling.
   pub(crate) fn sync(&self, offset: Point<Pixels>) {
     self.last.set(offset);
   }
 
-  /// Update the remembered offset and report whether this event moved it.
-  pub(crate) fn moved(&self, offset: Point<Pixels>) -> bool {
-    offset != self.last.replace(offset)
+  /// Let the enclosing region handle a wheel that hit our boundary.
+  pub(crate) fn consume_if_moved(&self, offset: Point<Pixels>, cx: &mut App) {
+    if offset != self.last.replace(offset) {
+      cx.stop_propagation();
+    }
   }
 }

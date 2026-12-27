@@ -10,22 +10,14 @@ where
   pub(super) fn load_more_if_need(
     &mut self, rows_count: usize, visible_end: usize, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    let threshold = self.delegate.load_more_threshold();
-    if visible_end >= rows_count.saturating_sub(threshold) {
-      // Skip while a previous `load_more` task is still in flight, so fast
-      // scrolling near the bottom does not spawn concurrent delegate calls.
-      if self.loading_more || !self.delegate.has_more(cx) {
-        return;
-      }
-
-      self.loading_more = true;
-      self._load_more_task = cx.spawn_in(window, async move |view, window| {
-        _ = view.update_in(window, |view, window, cx| {
-          view.delegate.load_more(window, cx);
-          view.loading_more = false;
-        });
-      });
-    }
+    self.load_more.request(
+      rows_count.saturating_sub(visible_end),
+      self.delegate.load_more_threshold(),
+      || self.delegate.has_more(cx),
+      window,
+      cx,
+      |view, window, cx| view.delegate.load_more(window, cx),
+    );
   }
 
   pub(super) fn update_visible_range_if_need(

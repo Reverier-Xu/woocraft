@@ -1,7 +1,7 @@
 //! The table render pass: headers, rows, cells, scrollbars and the [`Render`]
 //! impl.
 use super::*;
-use crate::widgets::WheelRoute;
+use crate::{ScrollbarHandle, widgets::WheelRoute};
 
 impl<D> TableState<D>
 where
@@ -41,24 +41,12 @@ where
       })
   }
 
-  /// Paints the column selection style when the column is selected and the
-  /// selection mode is Column. A cell selection suppresses it.
+  /// Paint the active column, but not the column of a selected cell.
   fn render_col_wrap(
     &self, _row_ix: Option<usize>, col_ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) -> Div {
     let el = h_flex().h_full();
-    let selectable = self.col_selectable
-      && self
-        .col_groups
-        .get(col_ix)
-        .map(|col_group| col_group.column.selectable)
-        .unwrap_or(false);
-
-    if self.selection_mode.is_cell() {
-      return el;
-    }
-
-    if selectable && self.is_active_selection(SelectionTarget::Col(col_ix)) {
+    if self.is_active_selection(SelectionTarget::Col(col_ix)) {
       el.bg(cx.theme().table_active())
     } else {
       el
@@ -268,7 +256,7 @@ where
                   .rounded_l_none()
                   .border_l_2()
                   .border_r_0()
-                  .border_color(cx.theme().drag_border)
+                  .border_color(cx.theme().focus_ring)
               })
               .on_drop(cx.listener(move |table, drag: &DragColumn, window, cx| {
                 if drag.entity_id != cx.entity_id() {
@@ -420,7 +408,7 @@ where
   ) -> Stateful<Div> {
     let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
     let is_stripe_row = self.options.stripe && !row_ix.is_multiple_of(2);
-    let is_selected = self.selected_row == Some(row_ix);
+    let is_selected = self.selected_row() == Some(row_ix);
     let view = cx.entity().clone();
     let row_height = self.options.size.table_row_height();
 
@@ -607,6 +595,7 @@ where
   D: TableDelegate,
 {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    self.validate_selection(cx);
     self.apply_auto_detect_col_widths(window, cx);
 
     // Horizontal header/body share one handle; keep y locked to avoid transient
@@ -619,17 +608,6 @@ where
 
     let vertical_wheel_handle = self.vertical_scroll_handle.clone();
     let horizontal_wheel_handle = self.horizontal_scroll_handle.clone();
-    let wheel_offset = Point::new(
-      horizontal_wheel_handle.offset().x,
-      vertical_wheel_handle.0.borrow().base_handle.offset().y,
-    );
-    let wheel_route = window
-      .use_keyed_state(("table-wheel-route", cx.entity_id()), cx, |_, _| {
-        WheelRoute::new(wheel_offset)
-      })
-      .read(cx)
-      .clone();
-    wheel_route.sync(wheel_offset);
 
     let columns_count = self.delegate.columns_count(cx);
     let left_columns_count = self
@@ -833,71 +811,66 @@ where
       })
       .at_pointer();
 
-    div()
-      .id("table")
-      .key_context("Table")
-      .track_focus(&self.focus_handle)
-      .on_scroll(move |_, _, cx| {
-        let offset = Point::new(
-          horizontal_wheel_handle.offset().x,
-          vertical_wheel_handle.0.borrow().base_handle.offset().y,
-        );
-        if wheel_route.moved(offset) {
-          cx.stop_propagation();
-        }
-      })
-      .on_action(cx.listener(Self::action_cancel))
-      .on_action(cx.listener(Self::action_select_next))
-      .on_action(cx.listener(Self::action_select_prev))
-      .on_action(cx.listener(Self::action_select_next_col))
-      .on_action(cx.listener(Self::action_select_prev_col))
-      .on_action(cx.listener(Self::action_select_first_column))
-      .on_action(cx.listener(Self::action_select_last_column))
-      .on_action(cx.listener(Self::action_select_page_up))
-      .on_action(cx.listener(Self::action_select_page_down))
-      .size_full()
-      .bg(cx.theme().table_bg())
-      .when(bordered, |this| {
-        this
-          .rounded(cx.theme().radius)
-          .border_1()
-          .border_color(cx.theme().border)
-      })
-      .children(loading_view)
-      .when(!loading, |this| {
-        this
-          .child(inner_table)
-          .when(has_right_click_target, |this| {
-            this.on_mouse_down_out(cx.listener(|this, e, window, cx| {
-              this.on_row_right_click(e, None, window, cx);
-              cx.notify();
-            }))
+    WheelRoute::viewport("table", move || {
+      Point::new(
+        horizontal_wheel_handle.offset().x,
+        vertical_wheel_handle.offset().y,
+      )
+    })
+    .key_context("Table")
+    .track_focus(&self.focus_handle)
+    .on_action(cx.listener(Self::action_cancel))
+    .on_action(cx.listener(Self::action_select_next))
+    .on_action(cx.listener(Self::action_select_prev))
+    .on_action(cx.listener(Self::action_select_next_col))
+    .on_action(cx.listener(Self::action_select_prev_col))
+    .on_action(cx.listener(Self::action_select_first_column))
+    .on_action(cx.listener(Self::action_select_last_column))
+    .on_action(cx.listener(Self::action_select_page_up))
+    .on_action(cx.listener(Self::action_select_page_down))
+    .size_full()
+    .bg(cx.theme().table_bg())
+    .when(bordered, |this| {
+      this
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+    })
+    .children(loading_view)
+    .when(!loading, |this| {
+      this
+        .child(inner_table)
+        .when(has_right_click_target, |this| {
+          this.on_mouse_down_out(cx.listener(|this, e, window, cx| {
+            this.on_row_right_click(e, None, window, cx);
+            cx.notify();
+          }))
+        })
+    })
+    .on_prepaint({
+      let state = cx.entity();
+      move |bounds, _, cx| {
+        state.update(cx, |state, _| {
+          if state.bounds != bounds {
+            state.bounds = bounds;
+          }
+        })
+      }
+    })
+    .when(!window.is_inspector_picking(cx), |this| {
+      this.child(
+        div()
+          .absolute()
+          .top_0()
+          .size_full()
+          .when(self.options.scrollbar_visible.bottom, |this| {
+            this.child(self.render_horizontal_scrollbar(window, cx))
           })
-      })
-      .on_prepaint({
-        let state = cx.entity();
-        move |bounds, _, cx| {
-          state.update(cx, |state, _| {
-            if state.bounds != bounds {
-              state.bounds = bounds;
-            }
-          })
-        }
-      })
-      .when(!window.is_inspector_picking(cx), |this| {
-        this.child(
-          div()
-            .absolute()
-            .top_0()
-            .size_full()
-            .when(self.options.scrollbar_visible.bottom, |this| {
-              this.child(self.render_horizontal_scrollbar(window, cx))
-            })
-            .when(
-              self.options.scrollbar_visible.right && rows_count > 0,
-              |this| this.children(self.render_vertical_scrollbar(window, cx)),
-            ),
-        )
-      })
+          .when(
+            self.options.scrollbar_visible.right && rows_count > 0,
+            |this| this.children(self.render_vertical_scrollbar(window, cx)),
+          ),
+      )
+    })
   }
 }

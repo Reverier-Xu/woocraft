@@ -22,7 +22,7 @@ pub trait TableDelegate: Sized + 'static {
 
   /// Returns the table column at the given index.
   ///
-  /// This only call on Table prepare or refresh.
+  /// Column keys must stay stable across refreshes, invalidation and moves.
   fn column(&self, col_ix: usize, cx: &App) -> Column;
 
   /// Perform sort on the column at the given index.
@@ -83,7 +83,9 @@ pub trait TableDelegate: Sized + 'static {
   ) -> impl IntoElement;
 
   /// Move the column at the given `col_ix` to insert before the column at the
-  /// given `to_ix`.
+  /// given `to_ix`. Both indices refer to the order before the move: after
+  /// removing the source, subtract one from `to_ix` when `col_ix < to_ix`.
+  /// The delegate owns the order; the table reads it back by column key.
   fn move_column(
     &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>,
   ) {

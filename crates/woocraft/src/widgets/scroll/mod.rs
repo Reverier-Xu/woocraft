@@ -37,11 +37,13 @@
 //! into a scroll region: wrapping re-parents the content, so styling results
 //! would depend on where in the builder chain the call sits.
 
+mod load_more;
 #[allow(clippy::module_inception)]
 mod scroll;
 mod scrollbar;
 mod wheel_route;
 
+pub(crate) use load_more::LoadMore;
 pub use scroll::*;
 pub use scrollbar::*;
 pub(crate) use wheel_route::WheelRoute;

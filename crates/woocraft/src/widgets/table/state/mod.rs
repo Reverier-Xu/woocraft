@@ -5,7 +5,7 @@ use gpui::{
   App, AppContext, Axis, Bounds, ClickEvent, Context, Div, DragMoveEvent, EventEmitter,
   FocusHandle, Focusable, InteractiveElement, IntoElement, IsZero as _, ListSizingBehavior,
   MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy,
-  SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task, TextStyle,
+  SharedString, Stateful, StatefulInteractiveElement as _, Styled, TextStyle,
   UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, rems, uniform_list,
 };
 
@@ -23,36 +23,10 @@ use crate::{
 
 const AUTO_WIDTH_SAMPLE_ROWS: usize = 3;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum SelectionMode {
-  Column,
-  Row,
-  Cell,
-}
-
 pub(crate) type TableBlankContextMenuBuilder<D> =
   Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<TableState<D>>) -> PopupMenu>;
 
-impl SelectionMode {
-  #[inline(always)]
-  fn is_row(&self) -> bool {
-    matches!(self, SelectionMode::Row)
-  }
-
-  #[inline(always)]
-  fn is_column(&self) -> bool {
-    matches!(self, SelectionMode::Column)
-  }
-
-  #[inline(always)]
-  fn is_cell(&self) -> bool {
-    matches!(self, SelectionMode::Cell)
-  }
-}
-
-/// A selection target checked against the current selection by
-/// [`TableState::is_active_selection`], so the "matching index + active
-/// selection mode" highlight logic lives in one place.
+/// The sole active selection, independent of any pending context menu.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SelectionTarget {
   Row(usize),
@@ -81,7 +55,7 @@ pub enum TableEvent {
   ///
   /// The `Vec<Pixels>` contains the new widths of all columns.
   ColumnWidthsChanged(Vec<Pixels>),
-  /// A column has been moved: from the first index to the second.
+  /// A column has been moved before the target. Both indices are pre-move.
   MoveColumn(usize, usize),
   /// A row has been right-clicked.
   ///
@@ -176,7 +150,7 @@ pub struct TableState<D: TableDelegate> {
   pub col_selectable: bool,
   /// Whether the table can select row.
   pub row_selectable: bool,
-  /// Whether the table can select cell, default is true.
+  /// Whether the table can select a cell, default is false.
   ///
   /// When enabled, individual cells are clickable, a row selector column
   /// appears on the left, keyboard navigation works at the cell level, and
@@ -194,14 +168,11 @@ pub struct TableState<D: TableDelegate> {
   pub vertical_scroll_handle: UniformListScrollHandle,
   pub horizontal_scroll_handle: VirtualListScrollHandle,
 
-  selected_row: Option<usize>,
-  selection_mode: SelectionMode,
+  selection: Option<SelectionTarget>,
   right_clicked_row: Option<usize>,
   right_clicked_cell: Option<(usize, usize)>,
   right_clicked_blank: bool,
   pub(crate) blank_context_menu_builder: Option<TableBlankContextMenuBuilder<D>>,
-  selected_col: Option<usize>,
-  selected_cell: Option<(usize, usize)>,
 
   /// The column index that is being resized.
   resizing_col: Option<usize>,
@@ -218,11 +189,7 @@ pub struct TableState<D: TableDelegate> {
   /// The rows count seen on the last render pass, used to detect shrinking
   /// data for the one-shot scroll clamp.
   last_rows_count: usize,
-  /// Whether a `load_more` task is in flight, to dedupe repeated spawns while
-  /// the visible range stays near the bottom.
-  loading_more: bool,
-
-  _load_more_task: Task<()>,
+  load_more: crate::widgets::LoadMore,
 }
 
 mod actions;

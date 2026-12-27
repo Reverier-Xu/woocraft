@@ -26,11 +26,6 @@ impl RowEntry {
       RowEntry::SectionFooter(ix) => IndexPath::default().section(*ix),
     }
   }
-
-  #[inline]
-  pub(crate) fn is_entry(&self) -> bool {
-    matches!(self, RowEntry::Entry(_))
-  }
 }
 
 #[derive(Default, Clone)]
@@ -38,6 +33,7 @@ pub(crate) struct RowsCache {
   /// Flattened rows. Only contains sections with items.
   pub(crate) entities: Rc<Vec<RowEntry>>,
   pub(crate) items_count: usize,
+  invalidated: bool,
   /// Item count for each section.
   pub(crate) sections: Rc<Vec<usize>>,
   pub(crate) entries_sizes: Rc<Vec<Size<Pixels>>>,
@@ -54,7 +50,7 @@ impl RowsCache {
   /// Call this after the underlying delegate data has changed structurally
   /// (items added/removed/reordered) to ensure the list picks up the changes.
   pub(crate) fn invalidate(&mut self) {
-    self.sections = Rc::new(vec![]);
+    self.invalidated = true;
   }
 
   pub(crate) fn get(&self, flatten_ix: usize) -> Option<RowEntry> {
@@ -75,7 +71,7 @@ impl RowsCache {
   /// counts. When this returns `true`, callers can skip re-measuring and
   /// rebuilding entirely.
   pub(crate) fn matches_sections(&self, new_sections: &[usize]) -> bool {
-    self.sections.as_slice() == new_sections
+    !self.invalidated && self.sections.as_slice() == new_sections
   }
 
   /// Index of the item with `path` in flattened rows.
@@ -83,20 +79,25 @@ impl RowsCache {
   /// Binary searches `entry_positions` instead of scanning all rows, keeping
   /// keyboard navigation O(log n) on large lists.
   pub(crate) fn position_of(&self, path: &IndexPath) -> Option<usize> {
+    self
+      .ordinal_of(path)
+      .map(|ordinal| self.entry_positions[ordinal])
+  }
+
+  fn ordinal_of(&self, path: &IndexPath) -> Option<usize> {
     // Cache entries always live at column 0, so paths with a non-zero
     // column can never match.
     if path.column != 0 {
       return None;
     }
 
-    let ordinal = self
+    self
       .entry_positions
       .binary_search_by(|&flat_ix| {
         let entry = self.entities[flat_ix].index();
         (entry.section, entry.row).cmp(&(path.section, path.row))
       })
-      .ok()?;
-    Some(self.entry_positions[ordinal])
+      .ok()
   }
 
   /// Entry row sizes with a trailing zero-width gap row appended.
@@ -118,69 +119,22 @@ impl RowsCache {
   }
 
   /// Previous item row, wrapping around and skipping empty sections.
-  pub(crate) fn prev(&self, path: Option<IndexPath>) -> IndexPath {
-    let path = path.unwrap_or_default();
-    let Some(pos) = self.position_of(&path) else {
-      return self
-        .entities
-        .iter()
-        .rfind(|entry| entry.is_entry())
-        .map(|entry| entry.index())
-        .unwrap_or_default();
-    };
-
-    if let Some(path) = self
-      .entities
-      .iter()
-      .take(pos)
-      .rev()
-      .find(|entry| entry.is_entry())
-      .map(|entry| entry.index())
-    {
-      path
-    } else {
-      self
-        .entities
-        .iter()
-        .rfind(|entry| entry.is_entry())
-        .map(|entry| entry.index())
-        .unwrap_or_default()
-    }
+  pub(crate) fn prev(&self, path: Option<IndexPath>) -> Option<IndexPath> {
+    let ordinal = path.and_then(|ix| self.ordinal_of(&ix)).unwrap_or(0);
+    let position = match ordinal.checked_sub(1) {
+      Some(prev) => self.entry_positions.get(prev),
+      None => self.entry_positions.last(),
+    }?;
+    Some(self.entities[*position].index())
   }
 
   /// Next item row, wrapping around and skipping empty sections.
-  pub(crate) fn next(&self, path: Option<IndexPath>) -> IndexPath {
-    let Some(mut path) = path else {
-      return IndexPath::default();
-    };
-
-    let Some(pos) = self.position_of(&path) else {
-      return self
-        .entities
-        .iter()
-        .find(|entry| entry.is_entry())
-        .map(|entry| entry.index())
-        .unwrap_or_default();
-    };
-
-    if let Some(next_path) = self
-      .entities
-      .iter()
-      .skip(pos + 1)
-      .find(|entry| entry.is_entry())
-      .map(|entry| entry.index())
-    {
-      path = next_path;
-    } else {
-      path = self
-        .entities
-        .iter()
-        .find(|entry| entry.is_entry())
-        .map(|entry| entry.index())
-        .unwrap_or_default();
-    }
-
-    path
+  pub(crate) fn next(&self, path: Option<IndexPath>) -> Option<IndexPath> {
+    let position = path
+      .and_then(|ix| self.ordinal_of(&ix))
+      .and_then(|ordinal| self.entry_positions.get(ordinal + 1))
+      .or_else(|| self.entry_positions.first())?;
+    Some(self.entities[*position].index())
   }
 
   /// Rebuild the flattened rows and sizes for the given per-section item
@@ -194,6 +148,7 @@ impl RowsCache {
     let mut entry_positions = vec![];
     let mut total_items_count = 0;
     let mut flat_row_count = 0;
+    self.invalidated = false;
     self.sections = Rc::new(new_sections);
     self.entities = Rc::new(
       self

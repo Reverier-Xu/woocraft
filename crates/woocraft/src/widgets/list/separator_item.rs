@@ -24,11 +24,7 @@ impl ListSeparatorItem {
   }
 }
 
-impl ParentElement for ListSeparatorItem {
-  fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-    self.children.extend(elements);
-  }
-}
+impl_parent_element!(ListSeparatorItem);
 
 impl Selectable for ListSeparatorItem {
   fn selected(self, _: bool) -> Self {

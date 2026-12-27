@@ -5,7 +5,7 @@
 //! Only visible range are rendered for performance reasons.
 //!
 //! Inspired by `gpui::uniform_list`.
-//! https://github.com/zed-industries/zed/blob/0ae1603610ab6b265bdfbee7b8dbc23c5ab06edc/crates/gpui/src/elements/uniform_list.rs
+//! <https://github.com/zed-industries/zed/blob/0ae1603610ab6b265bdfbee7b8dbc23c5ab06edc/crates/gpui/src/elements/uniform_list.rs>
 //!
 //! Unlike the `uniform_list`, the each item can have different size.
 //!
@@ -221,16 +221,10 @@ where
     })
   };
 
-  // `item_sizes` is immutable once the `VirtualList` is built, so its hash
-  // is computed once here instead of on every layout pass.
-  let size_hash = VirtualList::compute_size_hash(&item_sizes);
-  let wheel_route = WheelRoute::new(scroll_handle.offset());
-
   VirtualList {
     id: id.clone(),
     axis,
     wheel_scrollable: track_scroll,
-    wheel_route,
     base: if track_scroll {
       div()
         .id(id)
@@ -243,7 +237,6 @@ where
     scroll_handle,
     items_count: item_sizes.len(),
     item_sizes,
-    size_hash,
     render_items: Box::new(render_range),
     sizing_behavior: ListSizingBehavior::default(),
   }
@@ -259,10 +252,8 @@ pub struct VirtualList {
   /// Whether this list owns a GPUI overflow viewport (false for the table's
   /// per-row horizontal mirror driven by an external handle).
   wheel_scrollable: bool,
-  wheel_route: WheelRoute,
   items_count: usize,
   item_sizes: Rc<Vec<Size<Pixels>>>,
-  size_hash: u64,
   render_items: Box<RenderItemsCallback>,
   sizing_behavior: ListSizingBehavior,
 }
@@ -326,16 +317,6 @@ impl Styled for VirtualList {
 }
 
 impl VirtualList {
-  fn compute_size_hash(sizes: &[Size<Pixels>]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for size in sizes {
-      (size.width.as_f32().to_bits() as u64).hash(&mut hasher);
-      (size.height.as_f32().to_bits() as u64).hash(&mut hasher);
-    }
-    hasher.finish()
-  }
-
   pub fn track_scroll(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
     self.base = self.base.track_scroll(scroll_handle);
     self.scroll_handle = scroll_handle.clone();
@@ -417,7 +398,7 @@ impl VirtualList {
   }
 }
 
-/// Frame state used by the [VirtualItem].
+/// Frame state used by [`VirtualList`].
 pub struct VirtualListFrameState {
   /// Visible items to be painted.
   items: SmallVec<[AnyElement; 32]>,
@@ -429,8 +410,9 @@ pub struct VirtualListFrameState {
 /// stays O(1).
 #[derive(Default, Clone)]
 pub struct ItemSizeLayout {
-  size_hash: u64,
-  items_count: usize,
+  item_sizes: Rc<Vec<Size<Pixels>>>,
+  axis: Option<Axis>,
+  gap: Pixels,
   content_size: Size<Pixels>,
   sizes: Rc<[Pixels]>,
   origins: Rc<[Pixels]>,
@@ -469,21 +451,21 @@ impl Element for VirtualList {
           |state: Option<ItemSizeLayout>, window| {
             let mut state = state.unwrap_or_default();
 
-            // Including the gap between items for calculate the item size
             let gap = style
               .gap
               .along(self.axis)
               .to_pixels(font_size.into(), rem_size);
 
-            // `item_sizes` is immutable once the `VirtualList` is built, so
-            // its hash is computed once at construction time.
-            let current_hash = self.size_hash;
-            if state.size_hash != current_hash || state.items_count != self.items_count {
-              // Re-measure the first item only when the item data changed.
+            // Shared immutable sizes (notably table columns) are their own
+            // revision. Only compare values for a freshly allocated vector.
+            let sizes_changed = !Rc::ptr_eq(&state.item_sizes, &self.item_sizes)
+              && state.item_sizes != self.item_sizes;
+            state.item_sizes = self.item_sizes.clone();
+            if sizes_changed || state.axis != Some(self.axis) || state.gap != gap {
+              state.axis = Some(self.axis);
+              state.gap = gap;
               state.longest_item_size =
                 Self::measure_item(&self.render_items, self.items_count, None, window, cx);
-              state.items_count = self.items_count;
-              state.size_hash = current_hash;
 
               // Prepare each item's size by axis
               state.sizes = self
@@ -632,7 +614,7 @@ impl Element for VirtualList {
       self.scroll_handle.set_offset(scroll_offset);
     }
 
-    let prepaint_state = self.base.interactivity().prepaint(
+    self.base.interactivity().prepaint(
       global_id,
       inspector_id,
       bounds,
@@ -712,9 +694,7 @@ impl Element for VirtualList {
 
         hitbox
       },
-    );
-    self.wheel_route.sync(self.scroll_handle.offset());
-    prepaint_state
+    )
   }
 
   fn paint(
@@ -725,8 +705,10 @@ impl Element for VirtualList {
   ) {
     if self.wheel_scrollable {
       let wheel_hitbox = hitbox.clone();
-      let wheel_route = self.wheel_route.clone();
+      // Sample after prepaint applies any deferred scroll. Mirrored table
+      // rows have no wheel listener and need no route state.
       let scroll_handle = self.scroll_handle.clone();
+      let wheel_route = WheelRoute::new(scroll_handle.offset());
       window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble {
           return;
@@ -737,9 +719,7 @@ impl Element for VirtualList {
         if !hitbox.should_handle_scroll(window) {
           return;
         }
-        if wheel_route.moved(scroll_handle.offset()) {
-          cx.stop_propagation();
-        }
+        wheel_route.consume_if_moved(scroll_handle.offset(), cx);
       });
     }
 

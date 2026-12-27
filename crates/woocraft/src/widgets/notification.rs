@@ -1,4 +1,5 @@
 use std::{
+  cell::Cell,
   collections::VecDeque,
   rc::Rc,
   time::{Duration, Instant},
@@ -6,13 +7,14 @@ use std::{
 
 use gpui::{
   App, Context, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-  ParentElement, Pixels, Rems, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
-  StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative, rems,
+  ParentElement, Pixels, Rems, Render, RenderOnce, ScrollHandle, SharedString,
+  StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+  prelude::FluentBuilder as _, px, relative, rems,
 };
 
 use crate::{
   ActiveTheme, Button, ButtonVariants, CardStyle, ColorExt, Easing, ElementExt, Icon, IconName,
-  Presence, Size, StyleSized, StyledExt, Transition, duration, h_flex, opacity, v_flex,
+  Presence, Scroll, Size, StyleSized, StyledExt, Transition, duration, h_flex, opacity, v_flex,
 };
 
 /// Handler type invoked when a notification (or its action) is clicked.
@@ -575,7 +577,7 @@ impl RenderOnce for NotificationCenter {
     // view.
     let current_view = window.current_view();
     let observed_state = self.state.clone();
-    window.use_keyed_state::<()>(
+    let center = window.use_keyed_state(
       ElementId::named_usize(
         "notification-center-observer",
         self.state.entity_id().as_u64() as usize,
@@ -583,6 +585,7 @@ impl RenderOnce for NotificationCenter {
       cx,
       |_, cx| {
         App::observe(cx, &observed_state, move |_, cx| cx.notify(current_view)).detach();
+        (ScrollHandle::new(), Cell::new(0usize))
       },
     );
 
@@ -619,8 +622,6 @@ impl RenderOnce for NotificationCenter {
       )
       .w(self.width)
       .max_h(MAX_HEIGHT)
-      .container_gap(self.size)
-      .when(placement.is_bottom(), |this| this.flex_col_reverse())
       .refine_style(&self.style);
 
     if item_count == 0 {
@@ -645,7 +646,7 @@ impl RenderOnce for NotificationCenter {
       })
       .collect();
 
-    let cards: Vec<_> = items
+    let mut cards: Vec<_> = items
       .into_iter()
       .map(|(id, data, closing, measured_height)| {
         NotificationCard::new(
@@ -662,7 +663,33 @@ impl RenderOnce for NotificationCenter {
       })
       .collect();
 
-    container.children(cards).into_any_element()
+    // Reverse the content, not the viewport: overflow must still extend down
+    // from the origin for GPUI to reach the entire stack.
+    if placement.is_bottom() {
+      cards.reverse();
+    }
+
+    // Follow the newest card on push only, not on timer ticks or dismissals.
+    let (scroll_handle, last_next_id) = center.read(cx);
+    let next_id = self.state.read(cx).next_id;
+    if last_next_id.replace(next_id) != next_id {
+      if placement.is_bottom() {
+        scroll_handle.set_offset(Default::default());
+      } else {
+        scroll_handle.scroll_to_bottom();
+      }
+    }
+
+    container
+      .child(
+        Scroll::vertical()
+          .w_full()
+          .min_h_0()
+          .scroll_handle(scroll_handle)
+          .viewport_gap(self.size.container_gap())
+          .children(cards),
+      )
+      .into_any_element()
   }
 }
 
@@ -674,7 +701,7 @@ struct NotificationCard {
   size: Size,
   /// Cards anchored at the left edge slide in from the left.
   from_left: bool,
-  /// Cards anchored at the bottom stack upward (column-reverse), which flips
+  /// Cards anchored at the bottom stack upward (reversed order), which flips
   /// which margin reclaims the flex gap during the exit collapse.
   from_bottom: bool,
   /// Whether the card is playing its exit animation.
@@ -823,6 +850,7 @@ impl RenderOnce for NotificationCard {
     // clipped by the shrinking slot instead of reflowing mid-animation.
     div()
       .id(("notification-card", self.id as u64))
+      .flex_none()
       .w_full()
       .opacity(presence)
       .relative()

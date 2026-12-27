@@ -226,7 +226,9 @@ impl TableDelegate for TableDemoDelegate {
     }
 
     let col = self.columns.remove(col_ix);
-    self.columns.insert(to_ix, col);
+    self
+      .columns
+      .insert(to_ix - usize::from(col_ix < to_ix), col);
   }
 
   fn context_menu(

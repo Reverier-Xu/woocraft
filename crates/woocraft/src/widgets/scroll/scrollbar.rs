@@ -7,10 +7,10 @@ use std::{
 };
 
 use gpui::{
-  App, Axis, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId,
-  Hitbox, HitboxBehavior, Hsla, InspectorElementId, IsZero, LayoutId, ListState, MouseDownEvent,
-  MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, Rems, ScrollHandle, Size, Style,
-  UniformListScrollHandle, Window, fill, point, px, relative, rems, size,
+  Along, App, Axis, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId,
+  GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IsZero, LayoutId, ListState,
+  MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, Rems, ScrollHandle, Size,
+  Style, UniformListScrollHandle, Window, fill, point, px, relative, rems, size,
 };
 
 use crate::{ActiveTheme, ScrollbarShow};
@@ -112,7 +112,7 @@ struct ScrollbarStateInner {
   hovered_axis: Option<Axis>,
   hovered_on_thumb: Option<Axis>,
   dragged_axis: Option<Axis>,
-  drag_pos: Point<Pixels>,
+  drag_pos: Pixels,
   last_scroll_offset: Point<Pixels>,
   last_scroll_time: Option<Instant>,
   last_update: Instant,
@@ -125,7 +125,7 @@ impl Default for ScrollbarState {
       hovered_axis: None,
       hovered_on_thumb: None,
       dragged_axis: None,
-      drag_pos: point(px(0.), px(0.)),
+      drag_pos: px(0.),
       last_scroll_offset: point(px(0.), px(0.)),
       last_scroll_time: None,
       last_update: Instant::now(),
@@ -143,14 +143,9 @@ impl Deref for ScrollbarState {
 }
 
 impl ScrollbarStateInner {
-  fn with_drag_pos(&self, axis: Axis, pos: Point<Pixels>) -> Self {
+  fn with_drag_pos(&self, axis: Axis, pos: Pixels) -> Self {
     let mut state = *self;
-    if is_vertical(axis) {
-      state.drag_pos.y = pos.y;
-    } else {
-      state.drag_pos.x = pos.x;
-    }
-
+    state.drag_pos = pos;
     state.dragged_axis = Some(axis);
     state
   }
@@ -425,7 +420,7 @@ impl Scrollbar {
 pub struct PrepaintState {
   hitbox: Hitbox,
   scrollbar_state: ScrollbarState,
-  states: Vec<AxisPrepaintState>,
+  states: Rc<[AxisPrepaintState]>,
 }
 
 pub struct AxisPrepaintState {
@@ -436,10 +431,23 @@ pub struct AxisPrepaintState {
   thumb_bounds: Bounds<Pixels>,
   thumb_fill_bounds: Bounds<Pixels>,
   thumb_bg: Hsla,
-  scroll_size: Pixels,
-  container_size: Pixels,
-  thumb_size: Pixels,
-  margin_end: Pixels,
+  scroll_span: Pixels,
+  travel: Pixels,
+}
+
+impl AxisPrepaintState {
+  /// Invert the same logical track used for placement. The painted inset
+  /// never affects the grab position, thumb length or travel.
+  fn offset_at(
+    &self, position: Point<Pixels>, grab: Pixels, current: Point<Pixels>,
+  ) -> Point<Pixels> {
+    if self.travel.is_zero() {
+      return current;
+    }
+    let start = (position - self.bounds.origin).along(self.axis) - grab;
+    let fraction = (start / self.travel).clamp(0., 1.);
+    current.apply_along(self.axis, |_| -self.scroll_span * fraction)
+  }
 }
 
 impl Element for Scrollbar {
@@ -489,71 +497,58 @@ impl Element for Scrollbar {
       .clone();
 
     let mut states = vec![];
-    let mut has_both = self.axis.is_both();
     let scroll_size = self
       .scroll_size
-      .unwrap_or(self.scroll_handle.content_size());
+      .unwrap_or_else(|| self.scroll_handle.content_size());
+    let offset = self.scroll_handle.offset();
+    let rem_size = window.rem_size();
+    let width = WIDTH.to_pixels(rem_size);
+    let has_vertical = self.axis.is_both() && scroll_size.height > hitbox.size.height;
 
     for axis in self.axis.axes() {
       let vertical = is_vertical(axis);
-      let (scroll_area_size, container_size, scroll_position) = if vertical {
-        (
-          scroll_size.height,
-          hitbox.size.height,
-          self.scroll_handle.offset().y,
-        )
+      let viewport = hitbox.size.along(axis);
+      let content = scroll_size.along(axis);
+      let scroll_span = content - viewport;
+      // Only a visible vertical bar owns the bottom-right corner.
+      let track = if !vertical && has_vertical {
+        viewport - width
       } else {
-        (
-          scroll_size.width,
-          hitbox.size.width,
-          self.scroll_handle.offset().x,
-        )
+        viewport
       };
-
-      let rem_size = window.rem_size();
-      let width = WIDTH.to_pixels(rem_size);
-      let margin_end = if has_both && !vertical { width } else { px(0.) };
-
-      if scroll_area_size <= container_size {
-        has_both = false;
+      if scroll_span <= px(0.) || track <= px(0.) {
         continue;
       }
 
-      let safe_range = (-scroll_area_size + container_size).min(px(0.))..px(0.);
-      let scroll_position = scroll_position.clamp(safe_range.start, safe_range.end);
-      let scroll_span = (scroll_area_size - container_size).max(px(0.));
-
-      let thumb_length =
-        (container_size / scroll_area_size * container_size).max(px(MIN_THUMB_SIZE));
-      let thumb_track = (container_size - margin_end - thumb_length).max(px(0.));
-      let thumb_start = if scroll_span.is_zero() {
-        px(0.)
+      let bounds = if vertical {
+        Bounds::new(
+          hitbox.top_right() - point(width, px(0.)),
+          size(width, track),
+        )
       } else {
-        -(scroll_position / scroll_span * thumb_track)
+        Bounds::new(
+          hitbox.bottom_left() - point(px(0.), width),
+          size(track, width),
+        )
       };
-      let thumb_end = (thumb_start + thumb_length).min(container_size - margin_end);
-
-      let bounds = Bounds {
-        origin: if vertical {
-          point(hitbox.origin.x + hitbox.size.width - width, hitbox.origin.y)
-        } else {
-          point(
-            hitbox.origin.x,
-            hitbox.origin.y + hitbox.size.height - width,
-          )
-        },
-        size: gpui::Size {
-          width: if vertical { width } else { hitbox.size.width },
-          height: if vertical { hitbox.size.height } else { width },
-        },
-      };
+      let thumb_length = (viewport / content * track)
+        .max(px(MIN_THUMB_SIZE))
+        .min(track);
+      let travel = track - thumb_length;
+      let thumb_start = (-offset.along(axis) / scroll_span).clamp(0., 1.) * travel;
+      let thumb_bounds = Bounds::new(
+        bounds
+          .origin
+          .apply_along(axis, |origin| origin + thumb_start),
+        bounds.size.apply_along(axis, |_| thumb_length),
+      );
 
       let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
       let is_always_to_show = scrollbar_show.is_always();
       let is_hover_to_show = scrollbar_show.is_hover();
       let is_hovered_on_bar = state.get().hovered_axis == Some(axis);
       let is_hovered_on_thumb = state.get().hovered_on_thumb == Some(axis);
-      let is_offset_changed = state.get().last_scroll_offset != self.scroll_handle.offset();
+      let is_offset_changed = state.get().last_scroll_offset != offset;
 
       let (thumb_bg, thumb_width, inset, radius) = if state.get().dragged_axis == Some(axis) {
         Self::style_for_active(cx)
@@ -606,33 +601,17 @@ impl Element for Scrollbar {
       let inset = inset.to_pixels(rem_size);
       let radius = radius.to_pixels(rem_size);
 
-      let thumb_length = thumb_end - thumb_start - inset * 2;
-      let thumb_bounds = if vertical {
-        {
-          let size = size(width, thumb_length);
-          let anchor_point = bounds.top_right() + point(-inset, inset + thumb_start);
-          Bounds::new(anchor_point - point(size.width, px(0.)), size)
-        }
-      } else {
-        {
-          let size = size(thumb_length, width);
-          let anchor_point = bounds.bottom_left() + point(inset + thumb_start, -inset);
-          Bounds::new(anchor_point - point(px(0.), size.height), size)
-        }
-      };
-
+      let fill_length = (thumb_length - inset * 2).max(px(0.));
       let thumb_fill_bounds = if vertical {
-        {
-          let size = size(thumb_width, thumb_length);
-          let anchor_point = bounds.top_right() + point(-inset, inset + thumb_start);
-          Bounds::new(anchor_point - point(size.width, px(0.)), size)
-        }
+        Bounds::new(
+          thumb_bounds.top_right() + point(-inset - thumb_width, inset),
+          size(thumb_width, fill_length),
+        )
       } else {
-        {
-          let size = size(thumb_length, thumb_width);
-          let anchor_point = bounds.bottom_left() + point(inset + thumb_start, -inset);
-          Bounds::new(anchor_point - point(px(0.), size.height), size)
-        }
+        Bounds::new(
+          thumb_bounds.bottom_left() + point(inset, -inset - thumb_width),
+          size(fill_length, thumb_width),
+        )
       };
 
       let bar_hitbox = window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -647,16 +626,14 @@ impl Element for Scrollbar {
         thumb_bounds,
         thumb_fill_bounds,
         thumb_bg,
-        scroll_size: scroll_area_size,
-        container_size,
-        thumb_size: thumb_length,
-        margin_end,
+        scroll_span,
+        travel,
       })
     }
 
     PrepaintState {
       hitbox,
-      states,
+      states: states.into(),
       scrollbar_state: state,
     }
   }
@@ -682,49 +659,6 @@ impl Element for Scrollbar {
       cx.notify(view_id);
     }
 
-    /// Copy of the per-axis geometry needed by the mouse event handlers.
-    ///
-    /// A tiny `Copy` snapshot avoids deep-copying the full `AxisPrepaintState`
-    /// into every closure; the shared `Rc<[AxisEventData]>` is cloned per
-    /// closure by reference count only.
-    #[derive(Clone)]
-    struct AxisEventData {
-      axis: Axis,
-      bounds: Bounds<Pixels>,
-      thumb_bounds: Bounds<Pixels>,
-      /// The bar's own narrow hitbox. Press and hover handling must go
-      /// through this rather than `bounds.contains`: the bar is an absolute
-      /// overlay, so a covered bar must not keep claiming events for the
-      /// region underneath it.
-      bar_hitbox: gpui::Hitbox,
-      scroll_size: Pixels,
-      container_size: Pixels,
-      thumb_size: Pixels,
-      margin_end: Pixels,
-    }
-
-    impl AxisEventData {
-      fn vertical(&self) -> bool {
-        is_vertical(self.axis)
-      }
-    }
-
-    let axis_data: Rc<[AxisEventData]> = prepaint
-      .states
-      .iter()
-      .map(|state| AxisEventData {
-        axis: state.axis,
-        bounds: state.bounds,
-        thumb_bounds: state.thumb_bounds,
-        bar_hitbox: state.bar_hitbox.clone(),
-        scroll_size: state.scroll_size,
-        container_size: state.container_size,
-        thumb_size: state.thumb_size,
-        margin_end: state.margin_end,
-      })
-      .collect::<Vec<_>>()
-      .into();
-
     window.with_content_mask(
       Some(ContentMask {
         bounds: hitbox_bounds,
@@ -747,7 +681,7 @@ impl Element for Scrollbar {
           window.on_mouse_event({
             let scrollbar_state = scrollbar_state.clone();
             let scroll_handle = self.scroll_handle.clone();
-            let axis_data = axis_data.clone();
+            let axis_data = prepaint.states.clone();
 
             move |event: &MouseDownEvent, phase, window, cx| {
               if !phase.bubble() {
@@ -761,38 +695,20 @@ impl Element for Scrollbar {
 
                 cx.stop_propagation();
 
-                let safe_range = (-data.scroll_size + data.container_size).min(px(0.))..px(0.);
-                let scroll_span = (data.scroll_size - data.container_size).max(px(0.));
-
                 if data.thumb_bounds.contains(&event.position) {
-                  let pos = event.position - data.thumb_bounds.origin;
-
+                  let grab = (event.position - data.thumb_bounds.origin).along(data.axis);
                   scroll_handle.start_drag();
-                  scrollbar_state.set(scrollbar_state.get().with_drag_pos(data.axis, pos));
-                  cx.notify(view_id);
+                  scrollbar_state.set(scrollbar_state.get().with_drag_pos(data.axis, grab));
                 } else {
-                  let offset = scroll_handle.offset();
-                  let percentage = if data.vertical() {
-                    (event.position.y - data.thumb_size / 2. - data.bounds.origin.y)
-                      / (data.bounds.size.height - data.thumb_size)
-                  } else {
-                    (event.position.x - data.thumb_size / 2. - data.bounds.origin.x)
-                      / (data.bounds.size.width - data.thumb_size - data.margin_end)
-                  }
-                  .clamp(0., 1.);
-
-                  if data.vertical() {
-                    scroll_handle.set_offset(point(
-                      offset.x,
-                      (-scroll_span * percentage).clamp(safe_range.start, safe_range.end),
-                    ));
-                  } else {
-                    scroll_handle.set_offset(point(
-                      (-scroll_span * percentage).clamp(safe_range.start, safe_range.end),
-                      offset.y,
-                    ));
-                  }
+                  let center = data.thumb_bounds.size.along(data.axis) / 2.;
+                  scroll_handle.set_offset(data.offset_at(
+                    event.position,
+                    center,
+                    scroll_handle.offset(),
+                  ));
                 }
+                cx.notify(view_id);
+                break;
               }
             }
           });
@@ -803,7 +719,7 @@ impl Element for Scrollbar {
         window.on_mouse_event({
           let scrollbar_state = scrollbar_state.clone();
           let scroll_handle = self.scroll_handle.clone();
-          let axis_data = axis_data.clone();
+          let axis_data = prepaint.states.clone();
 
           move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
@@ -815,13 +731,9 @@ impl Element for Scrollbar {
             for data in axis_data.iter() {
               let over_bar = data.bar_hitbox.is_hovered_at(event.position, window);
               if over_bar && need_hover_to_update {
+                notify |= scrollbar_state.get().hovered_axis != Some(data.axis);
                 scrollbar_state.set(scrollbar_state.get().with_hovered(Some(data.axis)));
-                if scrollbar_state.get().hovered_axis != Some(data.axis) {
-                  notify = true;
-                }
-              } else if scrollbar_state.get().hovered_axis == Some(data.axis)
-                && scrollbar_state.get().hovered_axis.is_some()
-              {
+              } else if scrollbar_state.get().hovered_axis == Some(data.axis) {
                 scrollbar_state.set(scrollbar_state.get().with_hovered(None));
                 notify = true;
               }
@@ -839,35 +751,14 @@ impl Element for Scrollbar {
               if scrollbar_state.get().dragged_axis == Some(data.axis) && event.dragging() {
                 cx.stop_propagation();
 
-                let drag_pos = scrollbar_state.get().drag_pos;
-                let safe_range = (-data.scroll_size + data.container_size).min(px(0.))..px(0.);
-
-                let percentage = (if data.vertical() {
-                  (event.position.y - drag_pos.y - data.bounds.origin.y)
-                    / (data.bounds.size.height - data.thumb_size)
-                } else {
-                  (event.position.x - drag_pos.x - data.bounds.origin.x)
-                    / (data.bounds.size.width - data.thumb_size - data.margin_end)
-                })
-                .clamp(0., 1.);
-
-                let offset = if data.vertical() {
-                  point(
-                    scroll_handle.offset().x,
-                    (-(data.scroll_size - data.container_size) * percentage)
-                      .clamp(safe_range.start, safe_range.end),
-                  )
-                } else {
-                  point(
-                    (-(data.scroll_size - data.container_size) * percentage)
-                      .clamp(safe_range.start, safe_range.end),
-                    scroll_handle.offset().y,
-                  )
-                };
-
-                if ((scroll_handle.offset().y - offset.y).abs() > px(1.)
-                  || (scroll_handle.offset().x - offset.x).abs() > px(1.))
-                  && scrollbar_state.get().last_update.elapsed() > max_fps_duration
+                let current = scroll_handle.offset();
+                let offset =
+                  data.offset_at(event.position, scrollbar_state.get().drag_pos, current);
+                let pos = offset.along(data.axis);
+                if current != offset
+                  && (pos.is_zero()
+                    || pos == -data.scroll_span
+                    || scrollbar_state.get().last_update.elapsed() > max_fps_duration)
                 {
                   scroll_handle.set_offset(offset);
                   scrollbar_state.set(scrollbar_state.get().with_last_update(Instant::now()));

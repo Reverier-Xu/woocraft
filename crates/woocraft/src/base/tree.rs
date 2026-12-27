@@ -1,4 +1,8 @@
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{
+  cell::RefCell,
+  collections::{BTreeSet, HashSet},
+  rc::Rc,
+};
 
 use gpui::SharedString;
 
@@ -250,9 +254,8 @@ impl TreeModel {
 
   pub fn set_items(&mut self, items: impl Into<Vec<TreeItem>>) {
     self.roots = items.into();
+    self.clear_selection();
     self.rebuild_entries();
-    self.selected_ix = None;
-    self.selected_indices.clear();
   }
 
   /// Update tree items while preserving expand/collapse state and selection.
@@ -273,46 +276,12 @@ impl TreeModel {
       root.collect_expand_state(&mut expand_states);
     }
 
-    // Remember selected item IDs.
-    let selected_id = self
-      .selected_ix
-      .and_then(|ix| self.entries.get(ix))
-      .map(|entry| entry.item.id.clone());
-
-    let multi_selected_ids: Vec<SharedString> = self
-      .selected_indices
-      .iter()
-      .filter_map(|&ix| self.entries.get(ix).map(|e| e.item.id.clone()))
-      .collect();
-
     // Replace roots and apply preserved expand states.
     self.roots = items.into();
     for root in &self.roots {
       root.apply_expand_state(&expand_states);
     }
     self.rebuild_entries();
-
-    // Build an ID→index map for O(1) lookups
-    let id_to_ix: std::collections::HashMap<SharedString, usize> = self
-      .entries
-      .iter()
-      .enumerate()
-      .map(|(ix, e)| (e.item.id.clone(), ix))
-      .collect();
-
-    // Restore selection by ID.
-    self.selected_ix = selected_id
-      .as_ref()
-      .and_then(|id| id_to_ix.get(id).copied());
-
-    self.selected_indices.clear();
-    if self.multi_selectable {
-      for id in &multi_selected_ids {
-        if let Some(&ix) = id_to_ix.get(id) {
-          self.selected_indices.insert(ix);
-        }
-      }
-    }
   }
 
   pub fn entries(&self) -> &[TreeEntry] {
@@ -335,27 +304,30 @@ impl TreeModel {
     self.selected_ix
   }
 
+  pub(crate) fn is_selectable(&self, ix: usize) -> bool {
+    self.entry(ix).is_some_and(|entry| !entry.is_disabled())
+  }
+
+  /// Replace the selection, ignoring disabled or out-of-bounds indices.
   pub fn set_selected_index(&mut self, ix: Option<usize>) {
-    self.selected_ix = ix;
+    if let Some(ix) = ix {
+      self.select_only(ix);
+    } else {
+      self.clear_selection();
+    }
   }
 
   pub fn set_selected_item(&mut self, item: Option<&TreeItem>) {
     let Some(item) = item else {
-      self.selected_ix = None;
+      self.clear_selection();
       return;
     };
-
-    let id = item.id.clone();
-    self.selected_ix = self.entries.iter().position(|entry| entry.item.id == id);
-    if self.selected_ix.is_none() {
-      self.expand_ancestors(id.clone());
-      let id_to_ix: std::collections::HashMap<SharedString, usize> = self
-        .entries
-        .iter()
-        .enumerate()
-        .map(|(ix, e)| (e.item.id.clone(), ix))
-        .collect();
-      self.selected_ix = id_to_ix.get(&id).copied();
+    let index = |entry: &TreeEntry| entry.item.id == item.id;
+    if let Some(ix) = self.entries.iter().position(index) {
+      self.select_only(ix);
+    } else {
+      self.expand_ancestors(item.id.clone());
+      self.set_selected_index(self.entries.iter().position(index));
     }
   }
 
@@ -378,11 +350,11 @@ impl TreeModel {
     self.multi_selectable
   }
 
-  /// Set multi-selection mode.
+  /// Changing selection mode clears the old selection.
   pub fn set_multi_selectable(&mut self, enabled: bool) {
-    self.multi_selectable = enabled;
-    if !enabled {
-      self.selected_indices.clear();
+    if self.multi_selectable != enabled {
+      self.multi_selectable = enabled;
+      self.clear_selection();
     }
   }
 
@@ -402,22 +374,45 @@ impl TreeModel {
 
   /// Select exactly one index, replacing any multi-selection.
   pub fn select_only(&mut self, ix: usize) {
+    if !self.is_selectable(ix) {
+      return;
+    }
     self.selected_indices.clear();
-    self.selected_indices.insert(ix);
+    if self.multi_selectable {
+      self.selected_indices.insert(ix);
+    }
     self.selected_ix = Some(ix);
+  }
+
+  /// Focus a selected item without discarding the rest of a context selection.
+  pub(crate) fn select_for_context_menu(&mut self, ix: usize) {
+    if self.is_selected(ix) && self.is_selectable(ix) {
+      self.selected_ix = Some(ix);
+    } else {
+      self.select_only(ix);
+    }
   }
 
   /// Toggle an index in the multi-selection set.
   pub fn toggle_selected(&mut self, ix: usize) {
-    if !self.selected_indices.remove(&ix) {
-      self.selected_indices.insert(ix);
+    if !self.multi_selectable || !self.is_selectable(ix) {
+      return;
     }
-    // Keep primary selection in sync with the last toggled item.
-    self.selected_ix = Some(ix);
+    if self.selected_indices.remove(&ix) {
+      if self.selected_ix == Some(ix) {
+        self.selected_ix = self.selected_indices.last().copied();
+      }
+    } else {
+      self.selected_indices.insert(ix);
+      self.selected_ix = Some(ix);
+    }
   }
 
   /// Select a contiguous range from the current primary selection to `ix`.
   pub fn select_range_to(&mut self, ix: usize) {
+    if !self.multi_selectable || !self.is_selectable(ix) {
+      return;
+    }
     let anchor = self.selected_ix.unwrap_or(0);
     let (start, end) = if anchor <= ix {
       (anchor, ix)
@@ -425,7 +420,9 @@ impl TreeModel {
       (ix, anchor)
     };
     for i in start..=end {
-      self.selected_indices.insert(i);
+      if self.is_selectable(i) {
+        self.selected_indices.insert(i);
+      }
     }
     self.selected_ix = Some(ix);
   }
@@ -486,7 +483,7 @@ impl TreeModel {
     let Some(entry) = self.entries.get_mut(ix) else {
       return;
     };
-    if !entry.is_folder() || entry.is_loading() {
+    if entry.is_disabled() || !entry.is_folder() || entry.is_loading() {
       return;
     }
 
@@ -515,6 +512,14 @@ impl TreeModel {
   }
 
   fn rebuild_entries(&mut self) {
+    // Even expanding one folder can shift every following flattened index.
+    let primary = self.selected_item().map(|item| item.id.clone());
+    let selected: HashSet<_> = self
+      .selected_indices
+      .iter()
+      .filter_map(|&ix| self.entry(ix).map(|entry| entry.item.id.clone()))
+      .collect();
+    self.clear_selection();
     self.entries.clear();
     for root in &self.roots {
       Self::add_entry(&mut self.entries, root, 0);
@@ -525,14 +530,23 @@ impl TreeModel {
     self.has_next_sibling_flags = vec![false; self.entries.len()];
     self.compute_structural_cache();
 
-    if let Some(ix) = self.selected_ix
-      && ix >= self.entries.len()
-    {
-      self.selected_ix = None;
+    if primary.is_none() && selected.is_empty() {
+      return;
     }
-    // Prune out-of-range multi-selection indices.
-    let len = self.entries.len();
-    self.selected_indices.retain(|&ix| ix < len);
+    for (ix, entry) in self.entries.iter().enumerate() {
+      if !self.is_selectable(ix) {
+        continue;
+      }
+      if primary.as_ref() == Some(&entry.item.id) {
+        self.selected_ix = Some(ix);
+      }
+      if selected.contains(&entry.item.id) {
+        self.selected_indices.insert(ix);
+      }
+    }
+    if self.selected_ix.is_none() {
+      self.selected_ix = self.selected_indices.last().copied();
+    }
   }
 
   fn compute_structural_cache(&mut self) {

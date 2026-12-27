@@ -14,14 +14,11 @@ where
       col_groups: Vec::new(),
       horizontal_scroll_handle: VirtualListScrollHandle::new(),
       vertical_scroll_handle: UniformListScrollHandle::new(),
-      selection_mode: SelectionMode::Row,
-      selected_row: None,
+      selection: None,
       right_clicked_row: None,
       right_clicked_cell: None,
       right_clicked_blank: false,
       blank_context_menu_builder: None,
-      selected_col: None,
-      selected_cell: None,
       resizing_col: None,
       pending_auto_detect_col_width: false,
       manual_col_widths: HashMap::new(),
@@ -30,7 +27,7 @@ where
       visible_range: TableVisibleRange::default(),
       col_sizes: None,
       last_rows_count: 0,
-      loading_more: false,
+      load_more: Default::default(),
       loop_selection: true,
       col_selectable: true,
       row_selectable: true,
@@ -39,7 +36,6 @@ where
       col_movable: true,
       col_resizable: true,
       col_fixed: true,
-      _load_more_task: Task::ready(()),
     };
 
     this.prepare_col_groups(cx);
@@ -146,45 +142,20 @@ where
 
   /// Notify the table that delegate data has changed.
   ///
-  /// Unlike [`refresh`](Self::refresh), this preserves the current selection,
-  /// scroll position and right-click state, and only rebuilds column groups
-  /// when the column count changed. Use it after modifying delegate data (rows
-  /// added/removed/reordered) to keep open context menus and other ephemeral UI
-  /// state intact.
+  /// Retain valid selection and context targets without emitting selection
+  /// events. Track columns by key; clamp a selected row when the data shrinks.
   pub fn invalidate_data(&mut self, cx: &mut Context<Self>) {
-    let old_col_count = self.col_groups.len();
-    let new_col_count = self.delegate.columns_count(cx);
-    if old_col_count != new_col_count {
-      self.prepare_col_groups(cx);
+    let columns_changed = self.col_groups.len() != self.delegate.columns_count(cx)
+      || self.col_groups.iter().enumerate().any(|(ix, group)| {
+        let column = self.delegate.column(ix, cx);
+        group.column.key != column.key || group.column.selectable != column.selectable
+      });
+    if columns_changed {
+      self.rebuild_columns(true, cx);
+    } else {
+      self.validate_selection(cx);
+      cx.notify();
     }
-
-    let rows_count = self.delegate.rows_count(cx);
-    // Clamp selection to valid range.
-    if let Some(row) = self.selected_row
-      && row >= rows_count
-    {
-      self.selected_row = if rows_count > 0 {
-        Some(rows_count - 1)
-      } else {
-        None
-      };
-    }
-    if let Some((row, col)) = self.selected_cell
-      && (row >= rows_count || col >= new_col_count)
-    {
-      self.selected_cell = None;
-    }
-    if let Some((row, col)) = self.right_clicked_cell
-      && (row >= rows_count || col >= new_col_count)
-    {
-      self.right_clicked_cell = None;
-    }
-    if let Some(row) = self.right_clicked_row
-      && row >= rows_count
-    {
-      self.right_clicked_row = None;
-    }
-    cx.notify();
   }
 
   /// Dump table data.

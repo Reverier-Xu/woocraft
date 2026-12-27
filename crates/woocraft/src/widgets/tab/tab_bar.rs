@@ -16,7 +16,6 @@ use super::{
 };
 use crate::{
   ActiveTheme, Icon, IconName, Scroll, Selectable, Sizable, Size, StyleSized, StyledExt, h_flex,
-  v_flex,
 };
 
 type TabBarClickHandler = dyn Fn(&usize, &mut Window, &mut App);
@@ -52,7 +51,7 @@ impl TabBar {
       prefix: None,
       suffix: None,
       size: Size::default(),
-      last_empty_space: div().w_3().into_any_element(),
+      last_empty_space: div().flex_none().w_3().into_any_element(),
       selected_index: None,
       on_click: None,
       menu: false,
@@ -73,7 +72,8 @@ impl TabBar {
     self
   }
 
-  /// Track the scroll of the TabBar.
+  /// Track the scroll of the TabBar. `scroll_to_item` uses the index among
+  /// supplied tabs, excluding the prefix, suffix, and any omitted tabs.
   pub fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
     self.scroll_handle = Some(scroll_handle.clone());
     self
@@ -143,7 +143,7 @@ impl RenderOnce for TabBar {
       self.last_empty_space
     };
 
-    let tabs: Vec<Tab> = self
+    let tabs: Vec<_> = self
       .children
       .into_iter()
       .enumerate()
@@ -153,6 +153,7 @@ impl RenderOnce for TabBar {
           .ix(ix)
           .with_size(self.size)
           .set_icon_only(vertical)
+          .flex_shrink_0()
           .when_some(self.selected_index, |this, selected_ix| {
             this.selected(selected_ix == ix)
           })
@@ -160,11 +161,6 @@ impl RenderOnce for TabBar {
             this.on_click(move |_, window, cx| on_click(&ix, window, cx))
           })
       })
-      .collect();
-
-    let tabs_children: Vec<AnyElement> = tabs
-      .into_iter()
-      .map(IntoElement::into_any_element)
       .collect();
 
     let scroll_id = ElementId::NamedChild(Arc::new(self.id.clone()), "tabs".into());
@@ -181,28 +177,24 @@ impl RenderOnce for TabBar {
         .w(self.size.container_height())
         .h_full()
         .container_gap(self.size)
-        .text_color(cx.theme().tab_foreground)
+        .text_color(cx.theme().raised_body_foreground())
         .refine_style(&self.style)
         .when_some(self.prefix, |this, prefix| this.child(prefix))
         .child(
           Scroll::vertical()
             .id(scroll_id)
             .flex_1()
+            .min_h_0()
             .w_full()
             .when_some(self.scroll_handle, |this, scroll_handle| {
               this.scroll_handle(&scroll_handle)
             })
-            .child(
-              v_flex()
-                .flex_none()
-                .w_full()
-                .container_gap(self.size)
-                .items_center()
-                .children(tabs_children)
-                .when(self.suffix.is_some() || self.menu, |this| {
-                  this.child(last_empty_space)
-                }),
-            ),
+            .viewport_gap(self.size.container_gap())
+            .viewport_items_center()
+            .children(tabs)
+            .when(self.suffix.is_some() || self.menu, |this| {
+              this.child(last_empty_space)
+            }),
         )
         .when_some(self.suffix, |this, suffix| this.child(suffix))
     } else {
@@ -214,7 +206,7 @@ impl RenderOnce for TabBar {
         .items_center()
         .container_size(self.size)
         .container_gap(self.size)
-        .text_color(cx.theme().tab_foreground)
+        .text_color(cx.theme().raised_body_foreground())
         .refine_style(&self.style)
         .when_some(self.prefix, |this, prefix| this.child(prefix))
         .child(
@@ -225,14 +217,10 @@ impl RenderOnce for TabBar {
             .when_some(self.scroll_handle, |this, scroll_handle| {
               this.scroll_handle(&scroll_handle)
             })
-            .child(
-              h_flex()
-                .flex_none()
-                .container_gap(self.size)
-                .items_center()
-                .children(tabs_children)
-                .child(last_empty_space),
-            ),
+            .viewport_gap(self.size.container_gap())
+            .viewport_items_center()
+            .children(tabs)
+            .child(last_empty_space),
         )
         .when(self.menu, |this| {
           this.child(

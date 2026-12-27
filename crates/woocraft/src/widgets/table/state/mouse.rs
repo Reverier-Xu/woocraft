@@ -11,7 +11,12 @@ where
     cx.stop_propagation();
 
     if let Some(row_ix) = row_ix {
-      self.select_row(row_ix, false, cx);
+      if row_ix >= self.delegate.rows_count(cx) {
+        self.clear_right_click_target(cx, false);
+        return;
+      }
+      // A valid row has a context menu even when row selection is disabled.
+      self.select(SelectionTarget::Row(row_ix), false, cx);
       self.right_clicked_row = Some(row_ix);
       self.right_clicked_cell = None;
       self.right_clicked_blank = false;
@@ -29,12 +34,11 @@ where
     &mut self, _: &MouseDownEvent, row_ix: usize, col_ix: usize, _: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    if !self.cell_selectable {
+    cx.stop_propagation();
+    if !self.select(SelectionTarget::Cell(row_ix, col_ix), false, cx) {
+      self.clear_right_click_target(cx, false);
       return;
     }
-
-    cx.stop_propagation();
-    self.select_cell(row_ix, col_ix, false, cx);
     self.right_clicked_cell = Some((row_ix, col_ix));
     self.right_clicked_row = None;
     self.right_clicked_blank = false;
@@ -54,13 +58,7 @@ where
   pub(super) fn on_row_left_click(
     &mut self, e: &ClickEvent, row_ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    if !self.row_selectable {
-      return;
-    }
-
-    self.set_selected_row(row_ix, cx);
-
-    if e.click_count() == 2 {
+    if self.select(SelectionTarget::Row(row_ix), true, cx) && e.click_count() == 2 {
       cx.emit(TableEvent::DoubleClickedRow(row_ix));
     }
   }
@@ -68,32 +66,13 @@ where
   pub(super) fn on_col_head_click(
     &mut self, col_ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    if !self.col_selectable {
-      return;
-    }
-
-    let Some(col_group) = self.col_groups.get(col_ix) else {
-      return;
-    };
-
-    if !col_group.column.selectable {
-      return;
-    }
-
     self.set_selected_col(col_ix, cx)
   }
 
   pub(super) fn on_cell_click(
     &mut self, e: &ClickEvent, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    if !self.cell_selectable {
-      return;
-    }
-
-    cx.stop_propagation();
-    self.set_selected_cell(row_ix, col_ix, cx);
-
-    if e.click_count() == 2 {
+    if self.select(SelectionTarget::Cell(row_ix, col_ix), true, cx) && e.click_count() == 2 {
       cx.emit(TableEvent::DoubleClickedCell(row_ix, col_ix));
     }
   }

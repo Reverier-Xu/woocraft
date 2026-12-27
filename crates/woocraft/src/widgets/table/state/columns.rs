@@ -6,28 +6,49 @@ where
   D: TableDelegate,
 {
   pub(super) fn prepare_col_groups(&mut self, cx: &mut Context<Self>) {
-    self.pending_auto_detect_col_width = self.options.auto_detect_col_width;
+    self.rebuild_columns(false, cx);
+  }
+
+  pub(super) fn rebuild_columns(&mut self, preserve_runtime: bool, cx: &mut Context<Self>) {
+    let old = std::mem::take(&mut self.col_groups);
+    let mut by_key = HashMap::new();
+    if preserve_runtime {
+      by_key.extend(old.iter().map(|group| (group.column.key.clone(), group)));
+    }
+    let mut needs_measurement = !preserve_runtime || self.pending_auto_detect_col_width;
     self.col_groups = (0..self.delegate.columns_count(cx))
       .map(|col_ix| {
-        let column = self.delegate().column(col_ix, cx);
-        let width = if self.options.auto_detect_col_width {
-          self
-            .manual_col_widths
-            .get(&column.key)
-            .copied()
-            .unwrap_or(column.width)
+        let mut column = self.delegate.column(col_ix, cx);
+        let (width, bounds) = if let Some(previous) = by_key.get(&column.key) {
+          if column.sort.is_some() && previous.column.sort.is_some() {
+            column.sort = previous.column.sort;
+          }
+          (previous.width, previous.bounds)
         } else {
-          column.width
+          needs_measurement = true;
+          let width = if self.options.auto_detect_col_width {
+            self
+              .manual_col_widths
+              .get(&column.key)
+              .copied()
+              .unwrap_or(column.width)
+          } else {
+            column.width
+          };
+          (width, Bounds::default())
         };
         ColGroup {
           width,
           preview_width: None,
-          bounds: Bounds::default(),
-          group_name: SharedString::from(format!("resizable-handle:{}", col_ix)),
+          bounds,
+          group_name: SharedString::from(format!("resizable-handle:{col_ix}")),
           column,
         }
       })
       .collect();
+    self.pending_auto_detect_col_width = self.options.auto_detect_col_width && needs_measurement;
+    self.remap_columns(&old);
+    self.validate_selection(cx);
     cx.notify();
   }
 
@@ -214,16 +235,31 @@ where
   pub(super) fn move_column(
     &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    if col_ix == to_ix {
+    let count = self.delegate.columns_count(cx);
+    if !self.col_movable
+      || count != self.col_groups.len()
+      || col_ix >= count
+      || to_ix >= count
+      || !self.col_groups[col_ix].column.movable
+      || !self.col_groups[to_ix].column.movable
+      || col_ix == to_ix
+      || col_ix + 1 == to_ix
+    {
       return;
     }
 
+    // Both indices refer to the original order. The delegate may reject the
+    // move; never apply a second, independent permutation to cached widths.
+    let key = self.col_groups[col_ix].column.key.clone();
     self.delegate.move_column(col_ix, to_ix, window, cx);
-    let col_group = self.col_groups.remove(col_ix);
-    self.col_groups.insert(to_ix, col_group);
-
-    cx.emit(TableEvent::MoveColumn(col_ix, to_ix));
-    cx.notify();
+    self.rebuild_columns(true, cx);
+    if self
+      .col_groups
+      .get(col_ix)
+      .is_some_and(|group| group.column.key != key)
+    {
+      cx.emit(TableEvent::MoveColumn(col_ix, to_ix));
+    }
   }
 
   /// Returns the shared sizes of the scrolled (non-fixed) columns for the
