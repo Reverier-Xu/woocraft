@@ -29,7 +29,6 @@ impl InputState {
     !self.disabled && !self.read_only
   }
 
-  // Unmarking commits the current preedit in place, without another edit.
   pub(super) fn finish_composition(&mut self) {
     self.ime_marked_range = None;
     self.history.end_grouping();
@@ -59,6 +58,80 @@ impl InputState {
     }
 
     range
+  }
+
+  /// Validate the candidate before either storage path sees an edit. Preedit
+  /// must stay verbatim until commit: IME offsets are relative to that text.
+  fn apply_replacement(
+    &mut self, range: &Range<usize>, new_text: &str, marked: bool, window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> Option<EditorBackendEditResult> {
+    if range.start > range.end {
+      return None;
+    }
+    let mut formatted = None;
+    if self.needs_validation() {
+      let mut pending_text = self.text.to_string();
+      // Unlike Rope::replace, String::replace_range does not clip byte offsets.
+      pending_text.get(range.clone())?;
+      pending_text.replace_range(range.clone(), new_text);
+      if !self.is_valid_input(&pending_text, cx) {
+        return None;
+      }
+      if !marked && !self.mask_pattern.is_none() {
+        let masked = self.mask_pattern.mask(&pending_text);
+        if masked.as_str() != pending_text {
+          formatted = Some(masked);
+        }
+      }
+    }
+
+    // The snapshot replaces self.text on success, so retain the pre-edit
+    // rope and record exactly the splice sent to storage, including separators.
+    let old_text = self.text.clone();
+    let (edit_range, inserted) = match formatted.as_ref() {
+      Some(masked) => {
+        let (edit, text) = masked_edit(&old_text, masked.as_str());
+        if edit.is_empty() && text.is_empty() {
+          // Reinstating a deleted separator is a no-op at the caret, not EOF.
+          (range.start..range.start, "")
+        } else {
+          (edit, text)
+        }
+      }
+      None => (range.clone(), new_text),
+    };
+    let response = if let Some(response) =
+      self.apply_custom_backend_edit(&edit_range, inserted, marked, window, cx)
+    {
+      if !response.accepted {
+        return None;
+      }
+      response
+    } else {
+      self.text.replace(edit_range.clone(), inserted);
+      self.text_revision += 1;
+      self.diagnostics.reset(&self.text);
+      self
+        .text_wrapper
+        .update(&self.text, &edit_range, inserted, window, cx);
+      self.lsp.update(&self.text, window, cx);
+      self.update_search(cx);
+      self.update_auto_grow();
+      self.clamp_top_row(window.line_height());
+      EditorBackendEditResult {
+        cursor: Some((edit_range.start + inserted.len()) as u64),
+        ..Default::default()
+      }
+    };
+    if marked || self.mask_pattern.is_none() || old_text != self.text {
+      self.push_history(&old_text, &edit_range, inserted);
+    }
+    if marked || self.silent_replace_text {
+      self.hide_context_menu(cx);
+      self.clear_inline_completion(cx);
+    }
+    Some(response)
   }
 
   fn set_backend_selection(&mut self, selection: Range<u64>) {
@@ -100,6 +173,8 @@ impl EntityInputHandler for InputState {
       .map(|range| self.range_to_utf16(&range.into()))
   }
 
+  // Unmark commits the already validated preedit in place. Do not synthesize
+  // another backend edit or Change event just to apply mask separators.
   fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
     self.finish_composition();
   }
@@ -122,83 +197,21 @@ impl EntityInputHandler for InputState {
 
     let range = self.begin_replacement(range_utf16, new_text, false);
 
-    // A backend keeps the buffer itself, so the local rope is replaced by its
-    // snapshot right after the edit. Capture the pre-edit text before that
-    // happens, or the recorded change would describe the new text.
-    let old_text = self.text.clone();
-
-    if let Some(response) = self.apply_custom_backend_edit(&range, new_text, false, window, cx) {
-      if !response.accepted {
-        return;
-      }
-
-      self.push_history(&old_text, &range, new_text);
-
-      let text_len = self.text.len();
-      if let Some(selection) = response.selection {
-        self.set_backend_selection(selection);
-      } else {
-        let new_offset = response
-          .cursor
-          .map(|offset| (offset as usize).min(text_len))
-          .unwrap_or((range.start + new_text.len()).min(text_len));
-        self.selection_reversed = false;
-        self.selected_range = (new_offset..new_offset).into();
-      }
-
-      self.finish_composition();
-      self.update_preferred_column();
-      self.update_search(cx);
-      self.update_auto_grow();
-      self.clamp_top_row(window.line_height());
-      if !self.silent_replace_text {
-        self.handle_completion_trigger(&range, new_text, window, cx);
-      }
-      self.last_edit_accepted = true;
-      cx.emit(InputEvent::Change);
-      cx.notify();
+    let Some(response) = self.apply_replacement(&range, new_text, false, window, cx) else {
       return;
-    }
-
-    self.text.replace(range.clone(), new_text);
-    let mut formatted = None;
-    if self.needs_validation() {
-      let pending_text = self.text.to_string();
-      if !self.is_valid_input(&pending_text, cx) {
-        self.text = old_text;
-        return;
-      }
-
-      if !self.mask_pattern.is_none() {
-        let masked = self.mask_pattern.mask(&pending_text);
-        if masked.as_str() != pending_text {
-          self.text = Rope::from(masked.as_str());
-          formatted = Some(masked);
-        }
-      }
-    }
-    self.text_revision += 1;
-    let new_offset = self
-      .text
-      .clip_offset(range.start + new_text.len(), Bias::Right);
-    let (edit_range, inserted) = match formatted.as_ref() {
-      Some(masked) => masked_edit(&old_text, masked.as_str()),
-      None => (range.clone(), new_text),
     };
-    if self.mask_pattern.is_none() || old_text != self.text {
-      self.push_history(&old_text, &edit_range, inserted);
+    if let Some(selection) = response.selection {
+      self.set_backend_selection(selection);
+    } else {
+      let offset = response
+        .cursor
+        .map_or(range.start + new_text.len(), |offset| offset as usize);
+      let offset = self.text.clip_offset(offset, Bias::Right);
+      self.selection_reversed = false;
+      self.selected_range = (offset..offset).into();
     }
     self.finish_composition();
-    self.diagnostics.reset(&self.text);
-    self
-      .text_wrapper
-      .update(&self.text, &edit_range, inserted, window, cx);
-    self.lsp.update(&self.text, window, cx);
-    self.selected_range = (new_offset..new_offset).into();
     self.update_preferred_column();
-    self.update_search(cx);
-    self.update_auto_grow();
-    self.clamp_top_row(window.line_height());
     if !self.silent_replace_text {
       self.handle_completion_trigger(&range, new_text, window, cx);
     }
@@ -221,32 +234,9 @@ impl EntityInputHandler for InputState {
 
     let range = self.begin_replacement(range_utf16, new_text, true);
 
-    // See `replace_text_in_range`: capture the pre-edit rope before the
-    // backend snapshot replaces it.
-    let old_text = self.text.clone();
-
-    let backend_selection =
-      if let Some(response) = self.apply_custom_backend_edit(&range, new_text, true, window, cx) {
-        if !response.accepted {
-          return;
-        }
-        response.selection
-      } else {
-        self.text.replace(range.clone(), new_text);
-        if self.needs_validation() && !self.is_valid_input(&self.text.to_string(), cx) {
-          self.text = old_text;
-          return;
-        }
-        self.text_revision += 1;
-        self.diagnostics.reset(&self.text);
-        self
-          .text_wrapper
-          .update(&self.text, &range, new_text, window, cx);
-        self.lsp.update(&self.text, window, cx);
-        None
-      };
-
-    self.push_history(&old_text, &range, new_text);
+    let Some(response) = self.apply_replacement(&range, new_text, true, window, cx) else {
+      return;
+    };
     self.selection_reversed = false;
     let start = self.text.clip_offset(range.start, Bias::Left);
     let end = self.text.clip_offset(start + new_text.len(), Bias::Left);
@@ -256,7 +246,7 @@ impl EntityInputHandler for InputState {
     } else {
       self.ime_marked_range = Some((start..end).into());
       self.history.start_grouping();
-      if let Some(selection) = backend_selection {
+      if let Some(selection) = response.selection {
         self.set_backend_selection(selection);
       } else {
         // IME offsets are UTF-16 units relative to the preedit, not the
@@ -270,8 +260,6 @@ impl EntityInputHandler for InputState {
           .into();
       }
     }
-    self.update_auto_grow();
-    self.clamp_top_row(window.line_height());
     cx.notify();
   }
 

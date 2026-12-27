@@ -173,10 +173,14 @@ impl InputState {
     self
   }
 
-  /// Replace the current editor backend.
+  /// Start a new document, discarding undo history, selection and composition
+  /// even if the replacement backend initially has identical text.
   pub fn set_backend(
     &mut self, backend: impl EditorBackend + 'static, window: &mut Window, cx: &mut Context<Self>,
   ) {
+    self.invalidate_document_edits(cx);
+    self.selected_range.clear();
+    self.selection_reversed = false;
     self.backend = Some(Box::new(backend));
     self.backend_revision = 0;
     self.backend_snapshot = None;

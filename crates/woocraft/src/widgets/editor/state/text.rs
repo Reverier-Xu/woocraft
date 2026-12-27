@@ -346,6 +346,8 @@ impl InputState {
     }
     self.emit_backend_action(EditorUserAction::UndoRequested);
 
+    // An externally edited backend may have advanced since the last render.
+    self.sync_text_with_backend(false, None, window, cx);
     if let Some(changes) = self.history.undo() {
       self.replay_changes(changes, true, window, cx);
     }
@@ -357,6 +359,7 @@ impl InputState {
     }
     self.emit_backend_action(EditorUserAction::RedoRequested);
 
+    self.sync_text_with_backend(false, None, window, cx);
     if let Some(changes) = self.history.redo() {
       self.replay_changes(changes, false, window, cx);
     }

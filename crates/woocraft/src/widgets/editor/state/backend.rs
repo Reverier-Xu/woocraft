@@ -72,6 +72,24 @@ impl InputState {
     }
   }
 
+  /// Discard state tied to byte offsets in a document we can no longer edit.
+  pub(super) fn invalidate_document_edits(&mut self, cx: &mut Context<Self>) {
+    self.finish_composition();
+    self.history.clear();
+    self.selected_word_range = None;
+    self.selecting = false;
+    self.preferred_column = None;
+    self.last_layout = None;
+    self.hide_context_menu(cx);
+    self.clear_inline_completion(cx);
+    self.lsp.reset();
+    self.document_colors_revision += 1;
+    self.hover_definition = HoverDefinition::default();
+    self.hover_locations_revision += 1;
+    self.hover_popover = None;
+    self.diagnostic_popover = None;
+  }
+
   pub(super) fn sync_text_with_backend(
     &mut self, force: bool, change: Option<EditorTextChange>, window: &mut Window,
     cx: &mut Context<Self>,
@@ -85,6 +103,7 @@ impl InputState {
       return false;
     }
 
+    let external_refresh = change.is_none() && self.backend_snapshot.is_some();
     let snapshot = backend.snapshot();
     let snapshot_rope = snapshot.rope();
     self.backend_revision = revision;
@@ -108,6 +127,15 @@ impl InputState {
         cx,
       );
     } else if let Some((range, new_text)) = rope_diff_edit(&previous_text, &self.text) {
+      if external_refresh {
+        // A snapshot diff is enough to rewrap the text, not to rebase undo
+        // groups. Preserve a selection in the unchanged prefix (e.g. logs).
+        self.invalidate_document_edits(cx);
+        if self.selected_range.end > range.start {
+          self.selected_range = (range.start..range.start).into();
+          self.selection_reversed = false;
+        }
+      }
       // External mutations (e.g. a log backend appending a batch of lines)
       // arrive without an `EditorTextChange`. Diff the old and new ropes to
       // derive the changed region, so the wrapper re-wraps only that region
