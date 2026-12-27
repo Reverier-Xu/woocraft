@@ -12,7 +12,7 @@
 use std::{cell::RefCell, panic::Location, rc::Rc};
 
 use gpui::{
-  Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity, Focusable,
+  Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity,
   GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, MouseButton,
   MouseDownEvent, ParentElement, Pixels, Point, Styled, Subscription, Window, anchored, deferred,
   px,
@@ -206,9 +206,6 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
             )
             .anchored()
           };
-          if !menu.focus_handle(cx).contains_focused(window, cx) {
-            menu.focus_handle(cx).focus(window, cx);
-          }
           deferred(
             placement
               .snap_to_window_with_margin(SNAP_MARGIN)
@@ -319,20 +316,24 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
           builder(menu, window, cx)
         });
+        if menu.read(cx).is_empty() {
+          close(&shared, window);
+          return;
+        }
+        menu.update(cx, |menu, cx| menu.focus_on_open(window, cx));
         let subscription = window.subscribe(&menu, cx, {
-          let shared = shared.clone();
-          move |_, _: &DismissEvent, window, _| close(&shared, window)
+          let shared = Rc::downgrade(&shared);
+          move |_, _: &DismissEvent, window, _| {
+            if let Some(shared) = shared.upgrade() {
+              close(&shared, window);
+            }
+          }
         });
 
         {
           let mut state = shared.borrow_mut();
-          if menu.read(cx).is_empty() {
-            state.open = false;
-            state.menu = None;
-          } else {
-            state.menu = Some(menu);
-            state._subscription = Some(subscription);
-          }
+          state.menu = Some(menu);
+          state._subscription = Some(subscription);
         }
         window.refresh();
       });
