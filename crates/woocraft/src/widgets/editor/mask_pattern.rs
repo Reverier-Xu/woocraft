@@ -352,7 +352,11 @@ impl MaskPattern {
     if caret < pending.len() {
       let mut original = tokens.as_slice();
       for ch in before_suffix {
-        consume_slot(&mut original, ch, true, |_| {})?;
+        if consume_slot(&mut original, ch, true, |_| {}).is_none() {
+          // A default value or a newly installed mask can leave invalid old
+          // slots. An edit that repairs them needs no old-to-new mapping.
+          return self.is_valid(pending).then(|| self.mask(pending));
+        }
       }
       let shifted = original.len() != slots.len();
       for ch in pending[caret..].chars() {
