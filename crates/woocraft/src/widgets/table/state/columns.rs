@@ -152,10 +152,6 @@ where
       fixed,
       scrolled,
     });
-    // An empty virtual list never calls its visible-range callback.
-    if self.column_order.scrolled.is_empty() {
-      self.visible_range.cols = 0..0;
-    }
   }
 
   pub(super) fn column_order(&mut self) -> Rc<ColumnOrder> {
@@ -259,31 +255,63 @@ where
     cx.notify();
   }
 
-  pub(super) fn move_column(
-    &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<Self>,
-  ) {
-    let count = self.delegate.columns_count(cx);
+  /// Resolve both keys against the current projection for hover and drop. A
+  /// cross-strip insertion cannot be expressed by moving a delegate column.
+  pub(super) fn column_drop_indices(
+    &self, source: &SharedString, target: &SharedString, cx: &App,
+  ) -> Option<(usize, usize)> {
+    let order = &self.column_order;
     if !self.col_movable
-      || count != self.col_groups.len()
-      || col_ix >= count
-      || to_ix >= count
-      || !self.col_groups[col_ix].column.movable
-      || !self.col_groups[to_ix].column.movable
-      || col_ix == to_ix
-      || col_ix + 1 == to_ix
+      || self.col_fixed != order.fixed_enabled
+      || self.delegate.columns_count(cx) != self.col_groups.len()
     {
-      return;
+      return None;
     }
+
+    let (col_ix, to_ix) = [&order.fixed, &order.scrolled]
+      .into_iter()
+      .find_map(|strip| {
+        let position = |key: &SharedString| {
+          strip
+            .iter()
+            .position(|&ix| self.col_groups[ix].column.key == *key)
+        };
+        let from = position(source)?;
+        let to = position(target)?;
+        (from != to && from + 1 != to).then_some((strip[from], strip[to]))
+      })?;
+
+    // The delegate may have changed since these headers were rendered.
+    for ix in [col_ix, to_ix] {
+      let cached = &self.col_groups[ix].column;
+      let current = self.delegate.column(ix, cx);
+      if !cached.movable
+        || !current.movable
+        || current.key != cached.key
+        || (self.col_fixed && current.fixed != cached.fixed)
+      {
+        return None;
+      }
+    }
+    Some((col_ix, to_ix))
+  }
+
+  pub(super) fn move_column(
+    &mut self, source: &SharedString, target: &SharedString, window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let Some((col_ix, to_ix)) = self.column_drop_indices(source, target, cx) else {
+      return;
+    };
 
     // Both indices refer to the original order. The delegate may reject the
     // move; never apply a second, independent permutation to cached widths.
-    let key = self.col_groups[col_ix].column.key.clone();
     self.delegate.move_column(col_ix, to_ix, window, cx);
     self.rebuild_columns(true, cx);
     if self
       .col_groups
       .get(col_ix)
-      .is_some_and(|group| group.column.key != key)
+      .is_some_and(|group| group.column.key != *source)
     {
       cx.emit(TableEvent::MoveColumn(col_ix, to_ix));
     }

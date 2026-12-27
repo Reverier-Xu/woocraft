@@ -238,11 +238,13 @@ where
               .child(th_label),
           )
           .when(movable, |this| {
+            let view = cx.entity();
+            let key = col_group.column.key.clone();
             this
               .on_drag(
                 DragColumn {
                   entity_id,
-                  col_ix,
+                  key: key.clone(),
                   name,
                   width: col_group.current_width(),
                 },
@@ -251,19 +253,30 @@ where
                   cx.new(|_| drag.clone())
                 },
               )
-              .drag_over::<DragColumn>(|this, _, _, cx| {
-                this
-                  .rounded_l_none()
-                  .border_l_2()
-                  .border_r_0()
-                  .border_color(cx.theme().focus_ring)
+              .drag_over::<DragColumn>({
+                let key = key.clone();
+                move |this, drag, _, cx| {
+                  if drag.entity_id != entity_id
+                    || view
+                      .read(cx)
+                      .column_drop_indices(&drag.key, &key, cx)
+                      .is_none()
+                  {
+                    return this;
+                  }
+                  this
+                    .rounded_l_none()
+                    .border_l_2()
+                    .border_r_0()
+                    .border_color(cx.theme().focus_ring)
+                }
               })
               .on_drop(cx.listener(move |table, drag: &DragColumn, window, cx| {
                 if drag.entity_id != cx.entity_id() {
                   return;
                 }
 
-                table.move_column(drag.col_ix, col_ix, window, cx);
+                table.move_column(&drag.key, &key, window, cx);
               }))
           }),
       )
@@ -621,6 +634,10 @@ where
     let horizontal_wheel_handle = self.horizontal_scroll_handle.clone();
 
     let order = self.column_order();
+    // An empty virtual list never calls its visible-range callback.
+    if order.scrolled.is_empty() {
+      self.update_visible_range_if_need(0..0, Axis::Horizontal, window, cx);
+    }
     let rows_count = self.delegate.rows_count(cx);
     let loading = self.delegate.loading(cx);
     let bordered = self.options.bordered;

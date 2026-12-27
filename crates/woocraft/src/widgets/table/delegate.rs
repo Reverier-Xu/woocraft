@@ -87,7 +87,7 @@ pub trait TableDelegate: Sized + 'static {
   /// removing the source, subtract one from `to_ix` when `col_ix < to_ix`.
   /// The delegate owns the order; the table reads it back by column key.
   /// Fixed columns display first, preserving the delegate order within each
-  /// strip.
+  /// strip. Dragging can reorder columns only within the same strip.
   fn move_column(
     &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>,
   ) {

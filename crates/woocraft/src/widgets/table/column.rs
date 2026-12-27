@@ -281,7 +281,7 @@ pub(crate) struct DragColumn {
   pub(crate) entity_id: EntityId,
   pub(crate) name: SharedString,
   pub(crate) width: Pixels,
-  pub(crate) col_ix: usize,
+  pub(crate) key: SharedString,
 }
 
 /// The sorting behavior of a column.
