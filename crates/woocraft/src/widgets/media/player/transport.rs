@@ -142,7 +142,7 @@ impl Player {
   }
 
   pub(in crate::widgets::media) fn attach_surface(
-    &mut self, window: &mut Window, bounds: Bounds<Pixels>, view: Option<gpui::EntityId>,
+    &mut self, window: &mut Window, bounds: Bounds<Pixels>, lease: Option<gpui::EntityId>,
     visible: bool,
   ) -> Result<()> {
     if !self.options.video {
@@ -161,7 +161,7 @@ impl Player {
       // software return above fires first. The composition path is
       // Linux-only by design (see the platform matrix in `docs/media-gpu.md`);
       // this stub only keeps the parameters used.
-      let _ = (window, bounds, view, visible);
+      let _ = (window, bounds, lease, visible);
       Ok(())
     }
 
@@ -170,10 +170,10 @@ impl Player {
       let device = bounds.to_device_pixels(window.scale_factor());
 
       if let Some(video) = &mut self.composition {
-        if video.view != view || video.window != window.window_handle() {
+        if video.lease != lease || video.window != window.window_handle() {
           // The first stage owns the only renderer. Other stages can claim
           // it on a later paint once the owner goes away.
-          return if view.is_some() {
+          return if lease.is_some() {
             Ok(())
           } else {
             Err(anyhow!("video output already attached to another host"))
@@ -189,7 +189,7 @@ impl Player {
       // event queue: even a paused player with unchanged bounds must recover.
       let (tx, status) = async_channel::bounded(2);
       match super::super::gpu::CompositionVideo::attach(
-        &self.mpv, window, device, view, visible, tx,
+        &self.mpv, window, device, lease, visible, tx,
       ) {
         Ok(video) => {
           let id = video.thread_id();
@@ -264,25 +264,24 @@ impl Player {
     if self
       .composition
       .as_ref()
-      .is_some_and(|video| video.view.is_none())
+      .is_some_and(|video| video.lease.is_none())
     {
       self.detach_surface(None);
     }
   }
 
-  /// A release callback has no window; in that case the view ID alone
-  /// identifies its attachment and the stored window handles tree cleanup.
+  /// The next stage may already have painted while this lease was live.
+  /// Invalidate it once the output is free, even if playback is paused.
   #[cfg(target_os = "linux")]
-  pub(in crate::widgets::media) fn release_view_surface(
-    &mut self, view: gpui::EntityId, window: Option<&mut Window>, cx: &mut Context<Self>,
+  pub(in crate::widgets::media) fn release_stage_surface(
+    &mut self, lease: gpui::EntityId, cx: &mut Context<Self>,
   ) {
-    if self.composition.as_ref().is_some_and(|video| {
-      video.view == Some(view)
-        && window
-          .as_ref()
-          .is_none_or(|window| video.window == window.window_handle())
-    }) {
-      self.detach_surface(window);
+    if self
+      .composition
+      .as_ref()
+      .is_some_and(|video| video.lease == Some(lease))
+    {
+      self.detach_surface(None);
       cx.notify();
     }
   }

@@ -258,10 +258,10 @@ fn render_thread(args: RenderThreadArgs, status: &async_channel::Sender<Result<(
 /// A running GPU video pipeline for one window: the composition surface plus
 /// the render thread that presents into it.
 pub(crate) struct CompositionVideo {
-  /// Only this window's tree knows the surface ID. `None` for `view` means
-  /// an explicit host attachment, not a PlayerView.
+  /// Only this window's tree knows the surface ID.
   pub(super) window: gpui::AnyWindowHandle,
-  pub(super) view: Option<gpui::EntityId>,
+  /// The mounted stage's lease ID, or `None` for an explicit host attachment.
+  pub(super) lease: Option<gpui::EntityId>,
   visible: bool,
   /// Keeps the platform attachment — the X11 child window or the Wayland
   /// subsurface — alive. Presenting must stop (the render thread must be
@@ -292,7 +292,7 @@ impl CompositionVideo {
   /// surface is removed from the window before returning the error.
   pub(crate) fn attach(
     mpv: &Arc<Mpv>, window: &mut Window, bounds: Bounds<DevicePixels>,
-    view: Option<gpui::EntityId>, visible: bool, status: async_channel::Sender<Result<()>>,
+    lease: Option<gpui::EntityId>, visible: bool, status: async_channel::Sender<Result<()>>,
   ) -> Result<Self> {
     // --- composition surface ------------------------------------------------
     // `enable_window_composition` is a capability check plus a controller;
@@ -305,7 +305,7 @@ impl CompositionVideo {
         .create_native_surface()
         .context("create_native_surface failed")?
     };
-    match Self::build(mpv, window, &native, bounds, view, visible, status) {
+    match Self::build(mpv, window, &native, bounds, lease, visible, status) {
       Ok(video) => Ok(video),
       Err(error) => {
         // The tree keeps the platform attachment alive as long as it is
@@ -328,7 +328,7 @@ impl CompositionVideo {
   /// and the window free for its own handles.
   fn build(
     mpv: &Arc<Mpv>, window: &mut Window, native: &WindowCompositionSurface,
-    bounds: Bounds<DevicePixels>, view: Option<gpui::EntityId>, visible: bool,
+    bounds: Bounds<DevicePixels>, lease: Option<gpui::EntityId>, visible: bool,
     status: async_channel::Sender<Result<()>>,
   ) -> Result<Self> {
     // Clamp every axis to one device pixel: an EGL window surface needs a
@@ -463,7 +463,7 @@ impl CompositionVideo {
 
     Ok(Self {
       window: window.window_handle(),
-      view,
+      lease,
       visible,
       surface: native.clone(),
       _display: display,

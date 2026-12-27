@@ -41,7 +41,8 @@ type PlayerSlot = Box<dyn Fn(&PlayerSnapshot, &mut Window, &mut App) -> AnyEleme
 /// only changes what the player decodes, not which component renders it.
 ///
 /// On the composition transport, the first default stage to paint owns the
-/// player's single native surface until released. Other views can still
+/// player's single native surface until the stage leaves the render tree,
+/// even if the host keeps the view entity alive. Other views can still
 /// render controls; use software output to show the same video twice.
 ///
 /// One [`Size`] tier threads through everything the view renders itself and
@@ -113,17 +114,6 @@ impl PlayerView {
         }
       }),
     ];
-    // A release callback is the only guaranteed call after the last paint.
-    #[cfg(target_os = "linux")]
-    {
-      let view = cx.entity_id();
-      cx.on_release(move |this: &mut Self, cx: &mut App| {
-        this
-          .player
-          .update(cx, |player, cx| player.release_view_surface(view, None, cx));
-      })
-      .detach();
-    }
 
     Self {
       player: player.clone(),
@@ -210,13 +200,6 @@ impl Render for PlayerView {
     // [`Theme`] is not cloned per render.
     let background = cx.theme().background;
     let size = self.size;
-    #[cfg(target_os = "linux")]
-    if !self.show_stage || self.stage_slot.is_some() {
-      let view = cx.entity_id();
-      self.player.update(cx, |player, cx| {
-        player.release_view_surface(view, Some(window), cx)
-      });
-    }
 
     let stage = self.show_stage.then(|| {
       if let Some(build) = self.stage_slot.as_ref() {
@@ -442,11 +425,25 @@ impl Element for VideoStage {
   ) {
     // The transport decides what this stage is: a passive host for the GL
     // surface, or the gpui-image painter of the software frames.
+    #[cfg(target_os = "linux")]
     if self.player.read(cx).video_transport() == VideoTransport::Composition {
+      // Only the painted stage holds the lease, not the (possibly retained)
+      // view. Its ID is unique to this mount, including across windows.
+      let key = ("composition-surface", self.player.entity_id().as_u64());
+      let lease = window.use_keyed_state(key, cx, |_, cx| {
+        let player = self.player.downgrade();
+        let id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+          let _ = player.update(cx, |player, cx| player.release_stage_surface(id, cx));
+        })
+        .detach();
+      });
       // The live attachment owns the bounds cache. A previous paint at the
       // same geometry says nothing about who owns the output now.
       self.player.update(cx, |player, _| {
-        if let Err(error) = player.attach_surface(window, bounds, Some(self.view), self.visible) {
+        if let Err(error) =
+          player.attach_surface(window, bounds, Some(lease.entity_id()), self.visible)
+        {
           tracing::warn!(%error, "woocraft: attaching the video surface failed");
         }
       });
