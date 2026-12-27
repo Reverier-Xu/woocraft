@@ -196,7 +196,6 @@ woocraft::extend_locale(
 );
 ```
 
-
 ## Feature Flags
 
 - `resources` (enabled by default):
@@ -211,8 +210,7 @@ woocraft::extend_locale(
 - `tray`: system tray support
 - `media` (disabled by default): [`Player`]/[`PlayerView`] on top of libmpv —
   one player for audio and video, with audio filters/equalizer, subtitles and
-  hardware decoding. Enabling it links the system `libmpv`; see
-  [`docs/media.md`](docs/media.md)
+  hardware decoding. Enabling it links the system `libmpv`;
 
 Disable default features:
 
