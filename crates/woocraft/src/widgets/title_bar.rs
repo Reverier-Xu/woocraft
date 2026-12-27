@@ -872,7 +872,8 @@ impl RenderOnce for TitleBar {
                           if let Some(handler) = on_language_button_click.as_ref() {
                             handler(event, window, cx);
                           }
-                          window.refresh();
+                          // The locale is shared by all application windows.
+                          cx.refresh_windows();
                         },
                       ));
                     }
