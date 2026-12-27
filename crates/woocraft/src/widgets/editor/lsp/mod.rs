@@ -6,7 +6,9 @@ use anyhow::Result;
 use gpui::{App, Context, Hsla, MouseMoveEvent, Task, Window};
 use ropey::Rope;
 
-use crate::widgets::editor::{InputState, popovers::ContextMenu, rope_ext::lsp_range_to_bytes};
+use crate::widgets::editor::{
+  Escape, InputState, popovers::ContextMenu, rope_ext::lsp_range_to_bytes,
+};
 
 mod code_actions;
 mod completions;
@@ -93,6 +95,18 @@ fn lsp_replacement(text: &Rope, edits: &[lsp_types::TextEdit]) -> Option<(Range<
 }
 
 impl InputState {
+  // External writers can advance the backend before the next render syncs
+  // the local rope and increments text_revision.
+  fn lsp_snapshot_is_current(&self) -> bool {
+    self.backend.as_ref().is_none_or(|backend| {
+      backend.revision() == self.backend_revision
+        && self
+          .backend_snapshot
+          .as_ref()
+          .is_some_and(|snapshot| snapshot.revision() == self.backend_revision)
+    })
+  }
+
   pub(crate) fn hide_context_menu(&mut self, cx: &mut Context<Self>) {
     self.context_menu = None;
     self._context_menu_task = Task::ready(Ok(()));
@@ -121,6 +135,13 @@ impl InputState {
 
     match menu {
       ContextMenu::Completion(menu) => {
+        // A refresh retires the old items, but Escape still belongs to the
+        // active query until it finishes or is dismissed.
+        if action.partial_eq(&Escape) && menu.read(cx).trigger_start_offset.is_some() {
+          self.hide_context_menu(cx);
+          self.clear_inline_completion(cx);
+          return true;
+        }
         menu.update(cx, |menu, cx| {
           handled = menu.handle_action(action, window, cx)
         });
@@ -136,11 +157,14 @@ impl InputState {
   }
 
   /// Apply UTF-16 LSP edits relative to one snapshot in a single replacement.
-  /// Invalid or overlapping ranges leave the entire document unchanged.
+  /// Invalid or overlapping ranges and stale backend snapshots leave the
+  /// entire document unchanged.
   pub fn apply_lsp_edits(
     &mut self, text_edits: &[lsp_types::TextEdit], window: &mut Window, cx: &mut Context<Self>,
   ) {
-    if let Some((range, replacement)) = lsp_replacement(&self.text, text_edits) {
+    if let Some((range, replacement)) = lsp_replacement(&self.text, text_edits)
+      && self.lsp_snapshot_is_current()
+    {
       self.replace_text_in_range_silent(
         Some(self.range_to_utf16(&range)),
         &replacement,

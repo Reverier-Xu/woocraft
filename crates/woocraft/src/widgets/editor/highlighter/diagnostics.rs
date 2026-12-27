@@ -8,7 +8,7 @@ use gpui_sum_tree::{Bias, SeekTarget, SumTree};
 use ropey::Rope;
 
 use super::StatusColors;
-use crate::widgets::editor::{Position, rope_ext::lsp_range_to_bytes};
+use crate::widgets::editor::{Position, RopeExt, rope_ext::lsp_range_to_bytes};
 
 pub type DiagnosticRelatedInformation = lsp_types::DiagnosticRelatedInformation;
 pub type CodeDescription = lsp_types::CodeDescription;
@@ -19,7 +19,7 @@ pub type DiagnosticTag = lsp_types::DiagnosticTag;
 pub struct Diagnostic {
   /// The range [`Position`] at which the message applies.
   ///
-  /// Columns count UTF-16 code units, as in LSP diagnostics.
+  /// Native columns count Unicode scalar values, like editor cursor positions.
   pub range: Range<Position>,
 
   /// The diagnostic's severity. Can be omitted. If omitted it is up to the
@@ -53,6 +53,8 @@ pub struct Diagnostic {
   pub data: Option<serde_json::Value>,
 }
 
+/// Copies positions verbatim without a document to convert their encoding.
+/// Use [`DiagnosticSet::push_lsp`] to import UTF-16 ranges.
 impl From<lsp_types::Diagnostic> for Diagnostic {
   fn from(value: lsp_types::Diagnostic) -> Self {
     Self {
@@ -254,16 +256,32 @@ impl DiagnosticSet {
     self.clear();
   }
 
+  /// Add a diagnostic with native scalar columns. For UTF-16 input, use
+  /// [`Self::push_lsp`] instead of converting with `Into`.
   pub fn push(&mut self, diagnostic: impl Into<Diagnostic>) {
     let diagnostic = diagnostic.into();
-    let range = lsp_types::Range::new(diagnostic.range.start, diagnostic.range.end);
-    if let Some(range) = lsp_range_to_bytes(&self.text, range) {
-      self
-        .diagnostics
-        .push(DiagnosticEntry { range, diagnostic }, &());
-    }
+    let range = self.text.position_to_offset(&diagnostic.range.start)
+      ..self.text.position_to_offset(&diagnostic.range.end);
+    self
+      .diagnostics
+      .push(DiagnosticEntry { range, diagnostic }, &());
   }
 
+  /// Import an LSP diagnostic against this set's snapshot, ignoring invalid
+  /// UTF-16 ranges. Store native positions alongside the resolved byte range.
+  pub fn push_lsp(&mut self, diagnostic: lsp_types::Diagnostic) {
+    let Some(range) = lsp_range_to_bytes(&self.text, diagnostic.range) else {
+      return;
+    };
+    let mut diagnostic = Diagnostic::from(diagnostic);
+    diagnostic.range =
+      self.text.offset_to_position(range.start)..self.text.offset_to_position(range.end);
+    self
+      .diagnostics
+      .push(DiagnosticEntry { range, diagnostic }, &());
+  }
+
+  /// Add diagnostics with native scalar columns, as in [`Self::push`].
   pub fn extend<D, I>(&mut self, diagnostics: D)
   where
     D: IntoIterator<Item = I>,

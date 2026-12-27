@@ -149,7 +149,7 @@ impl ListDelegate for ContextMenuDelegate {
 /// A context menu for code completions and code actions.
 pub struct CompletionMenu {
   position: Option<CompletionPosition>,
-  editor: Entity<InputState>,
+  editor: WeakEntity<InputState>,
   list: Entity<ListState<ContextMenuDelegate>>,
 
   /// The offset of the first character that triggered the completion.
@@ -163,7 +163,9 @@ impl CompletionMenu {
   ///
   /// NOTE: This element should not call from InputState::new, unless that will
   /// stack overflow.
-  pub(crate) fn new(editor: Entity<InputState>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+  pub(crate) fn new(
+    editor: WeakEntity<InputState>, window: &mut Window, cx: &mut App,
+  ) -> Entity<Self> {
     cx.new(|cx| {
       let menu = ContextMenuDelegate {
         query: SharedString::default(),
@@ -249,8 +251,6 @@ impl CompletionMenu {
     cx.propagate();
     if action.partial_eq(&actions::Confirm { secondary: false }) {
       self.on_action_enter(window, cx);
-    } else if action.partial_eq(&input::Escape) {
-      self.on_action_escape(window, cx);
     } else if action.partial_eq(&input::MoveUp) {
       self.on_action_up(window, cx);
     } else if action.partial_eq(&input::MoveDown) {
@@ -267,10 +267,6 @@ impl CompletionMenu {
       return;
     };
     self.select_item(&item, window, cx);
-  }
-
-  fn on_action_escape(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-    self.hide(cx);
   }
 
   fn on_action_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -328,8 +324,7 @@ impl CompletionMenu {
     cx.notify();
   }
 
-  fn origin(&self, cx: &App) -> Option<Point<Pixels>> {
-    let editor = self.editor.read(cx);
+  fn origin(editor: &InputState) -> Option<Point<Pixels>> {
     let last_layout = editor.last_layout.as_ref()?;
     let cursor_origin = last_layout.cursor_bounds.map(|b| b.origin)?;
     Some(
@@ -344,16 +339,16 @@ impl Render for CompletionMenu {
     let Some(position) = self.position else {
       return Empty.into_any_element();
     };
-    if !self
-      .editor
-      .read(cx)
-      .is_current_completion(position, cx.entity_id())
-    {
+    let Some(editor) = self.editor.upgrade() else {
+      return Empty.into_any_element();
+    };
+    let editor = editor.read(cx);
+    if !editor.is_current_completion(position, cx.entity_id()) {
       self.hide(cx);
       return Empty.into_any_element();
     }
 
-    let Some(pos) = self.origin(cx) else {
+    let Some(pos) = Self::origin(editor) else {
       return Empty.into_any_element();
     };
 
@@ -368,7 +363,7 @@ impl Render for CompletionMenu {
     let menu_width = MAX_MENU_WIDTH.to_pixels(rem_size);
     let popover_gap = POPOVER_GAP.to_pixels(rem_size);
     let max_width = menu_width.min(window.bounds().size.width - pos.x);
-    let abs_pos = self.editor.read(cx).input_bounds.origin + pos;
+    let abs_pos = editor.input_bounds.origin + pos;
     let vertical_layout =
       abs_pos.x + menu_width + popover_gap + menu_width + popover_gap > window.bounds().size.width;
 

@@ -79,6 +79,7 @@ pub trait CompletionProvider {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CompletionPosition {
   revision: u64,
+  backend_revision: Option<u64>,
   pub(crate) offset: usize,
 }
 
@@ -114,7 +115,9 @@ impl InputState {
     // It will check if menu is open before showing the suggestion.
     self.schedule_inline_completion(window, cx);
 
-    let position = self.completion_position();
+    let Some(position) = self.completion_position() else {
+      return;
+    };
     let new_offset = position.offset;
     if !provider.is_completion_trigger(range.end, new_text, cx) {
       if matches!(self.context_menu, Some(ContextMenu::Completion(_))) {
@@ -126,7 +129,7 @@ impl InputState {
     let menu = match self.context_menu.as_ref() {
       Some(ContextMenu::Completion(menu)) => menu.clone(),
       _ => {
-        let menu = CompletionMenu::new(cx.entity(), window, cx);
+        let menu = CompletionMenu::new(cx.weak_entity(), window, cx);
         self.context_menu = Some(ContextMenu::Completion(menu.clone()));
         menu
       }
@@ -173,11 +176,9 @@ impl InputState {
       }
 
       editor.update_in(cx, |editor, window, cx| {
-        if !editor.is_current_completion(position, menu.entity_id()) {
-          return;
-        }
+        let current = editor.is_current_completion(position, menu.entity_id());
         menu.update(cx, |menu, cx| {
-          if completions.is_empty() || !editor.focus_handle.is_focused(window) {
+          if !current || completions.is_empty() || !editor.focus_handle.is_focused(window) {
             menu.hide(cx);
           } else {
             menu.show(position, completions, window, cx);
@@ -190,17 +191,18 @@ impl InputState {
     });
   }
 
-  fn completion_position(&self) -> CompletionPosition {
-    CompletionPosition {
+  fn completion_position(&self) -> Option<CompletionPosition> {
+    self.lsp_snapshot_is_current().then(|| CompletionPosition {
       revision: self.text_revision,
+      backend_revision: self.backend.as_ref().map(|_| self.backend_revision),
       offset: self.cursor(),
-    }
+    })
   }
 
   pub(crate) fn is_current_completion(
     &self, position: CompletionPosition, menu_id: EntityId,
   ) -> bool {
-    self.completion_position() == position
+    self.completion_position() == Some(position)
       && matches!(&self.context_menu, Some(ContextMenu::Completion(menu)) if menu.entity_id() == menu_id)
   }
 
@@ -213,7 +215,9 @@ impl InputState {
       return;
     };
 
-    let position = self.completion_position();
+    let Some(position) = self.completion_position() else {
+      return;
+    };
     let debounce = provider.inline_completion_debounce();
 
     self.inline_completion.task = cx.spawn_in(window, async move |editor, cx| {
@@ -223,7 +227,7 @@ impl InputState {
 
       // Now fetch the inline completion after the debounce period
       let task = editor.update_in(cx, |editor, window, cx| {
-        if editor.completion_position() != position {
+        if editor.completion_position() != Some(position) {
           return None;
         }
 
@@ -247,7 +251,7 @@ impl InputState {
       let response = task.await?;
 
       editor.update_in(cx, |editor, _window, cx| {
-        if editor.completion_position() != position {
+        if editor.completion_position() != Some(position) {
           return;
         }
 
@@ -276,7 +280,7 @@ impl InputState {
       .inline_completion
       .item
       .as_ref()
-      .is_some_and(|(position, _)| *position == self.completion_position())
+      .is_some_and(|(position, _)| Some(*position) == self.completion_position())
   }
 
   /// Clear the inline completion suggestion.
@@ -294,7 +298,7 @@ impl InputState {
       return false;
     };
 
-    if position != self.completion_position() {
+    if Some(position) != self.completion_position() {
       return false;
     }
     let cursor = position.offset;

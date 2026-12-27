@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
   Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
   Half as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Rems, Render,
-  RenderOnce, SharedString, Styled, StyledText, Subscription, Window, deferred, div,
+  RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window, deferred, div,
   prelude::FluentBuilder, px, relative, rems,
 };
 use lsp_types::CodeAction;
@@ -29,7 +29,7 @@ pub(crate) struct CodeActionItem {
 }
 
 struct MenuDelegate {
-  menu: Entity<CodeActionMenu>,
+  menu: WeakEntity<CodeActionMenu>,
   items: Vec<Rc<CodeActionItem>>,
   selected_ix: usize,
 }
@@ -114,16 +114,16 @@ impl ListDelegate for MenuDelegate {
       return;
     };
 
-    self.menu.update(cx, |this, cx| {
-      this.select_item(item, window, cx);
-    });
+    if let Some(menu) = self.menu.upgrade() {
+      menu.update(cx, |this, cx| this.select_item(item, window, cx));
+    }
   }
 }
 
 /// A context menu for code completions and code actions.
 pub struct CodeActionMenu {
   offset: usize,
-  state: Entity<InputState>,
+  state: WeakEntity<InputState>,
   list: Entity<ListState<MenuDelegate>>,
   open: bool,
 
@@ -135,11 +135,12 @@ impl CodeActionMenu {
   ///
   /// NOTE: This element should not call from InputState::new, unless that will
   /// stack overflow.
-  pub(crate) fn new(state: Entity<InputState>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+  pub(crate) fn new(
+    state: WeakEntity<InputState>, window: &mut Window, cx: &mut App,
+  ) -> Entity<Self> {
     cx.new(|cx| {
-      let view = cx.entity();
       let menu = MenuDelegate {
-        menu: view,
+        menu: cx.weak_entity(),
         items: vec![],
         selected_ix: 0,
       };
@@ -253,7 +254,8 @@ impl CodeActionMenu {
   }
 
   fn origin(&self, cx: &App) -> Option<Point<Pixels>> {
-    let state = self.state.read(cx);
+    let state = self.state.upgrade()?;
+    let state = state.read(cx);
     let last_layout = state.last_layout.as_ref()?;
     let cursor_origin = last_layout.cursor_bounds.map(|b| b.origin)?;
     Some(
