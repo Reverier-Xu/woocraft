@@ -14,7 +14,7 @@ use gpui::{
 };
 use woocraft_terminal::{
   Cell, CellColor, CellFlags, Content, CursorShape, DynamicColors, NamedColor, SelectionRange,
-  TerminalBounds,
+  TerminalBounds, alacritty_terminal::term::MIN_COLUMNS,
 };
 
 use super::{colors::TerminalPalette, view::TerminalView};
@@ -468,12 +468,9 @@ struct GridLayoutKey {
   content_revision: u64,
   font: gpui::Font,
   font_size: Pixels,
-  /// The theme revision the palette was resolved from, plus the application's
-  /// OSC color overrides. The palette is a pure function of these two, so the
-  /// key stores them instead of embedding the whole [`TerminalPalette`] — a
-  /// `u64` plus three optional colors compare for far less than a full palette
-  /// copy, and an unchanged theme keeps the cached layout valid.
-  theme_revision: u64,
+  /// The theme palette ID and application OSC overrides together identify
+  /// the resolved colors without embedding the entire [`TerminalPalette`].
+  palette_id: u64,
   dynamic_colors: DynamicColors,
   link_columns: std::sync::Arc<HashMap<i32, Vec<StdRange<usize>>>>,
 }
@@ -986,9 +983,10 @@ impl Element for TerminalElement {
         let lines = ((f32::from(bounds.size.height) * scale_factor).floor() as i32
           / line_height_device_px)
           .max(1) as usize;
+        // Even a narrower viewport needs room in the grid for a wide glyph.
         let columns = ((f32::from(bounds.size.width) * scale_factor).floor() as i32
           / cell_width_device_px)
-          .max(1) as usize;
+          .max(MIN_COLUMNS as i32) as usize;
         let snapped_height = px((lines as i32 * line_height_device_px) as f32 / scale_factor);
         let snapped_width = px((columns as i32 * cell_width_device_px) as f32 / scale_factor);
         let vertical_padding = (f32::from(bounds.size.height) - f32::from(snapped_height)).max(0.0);
@@ -1027,11 +1025,11 @@ impl Element for TerminalElement {
 
         // Colors the application set via OSC 10/11/12 override the theme.
         // Resolved once per frame and shared with paint via `PrepaintState`;
-        // `from_theme` is memoized per theme revision, so this is a cache hit
+        // `from_theme` is memoized per palette ID, so this is a cache hit
         // (a cheap copy) rather than a re-derivation of the palette.
         let palette =
           TerminalPalette::from_theme(cx.theme()).with_dynamic_colors(&content.dynamic_colors);
-        let theme_revision = cx.theme().revision();
+        let palette_id = cx.theme().palette_id();
 
         // Annotated links: per-line column ranges for the underline pass.
         // Computed from the snapshot content and cached on the view until the
@@ -1086,7 +1084,7 @@ impl Element for TerminalElement {
           content_revision: content.revision,
           font: font.clone(),
           font_size,
-          theme_revision,
+          palette_id,
           dynamic_colors: content.dynamic_colors,
           link_columns: link_columns.clone(),
         };

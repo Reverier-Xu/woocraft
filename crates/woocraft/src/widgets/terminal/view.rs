@@ -77,7 +77,8 @@ pub struct TerminalViewOptions {
   /// Overrides the rendered cursor shape. `None` follows the application
   /// (DECSCUSR). An application-hidden cursor always stays hidden.
   pub cursor_shape: Option<CursorShape>,
-  /// Overrides the cursor blink cadence. `None` uses the 500ms default.
+  /// Overrides the cursor blink cadence. `None` uses the 500ms default;
+  /// [`Duration::ZERO`] disables blinking.
   pub cursor_blink_interval: Option<Duration>,
   /// Whether registered providers' links are underlined at all times (the
   /// hover cursor and click behavior are always active). Default: true.
@@ -101,7 +102,7 @@ impl TerminalViewOptions {
     self
   }
 
-  /// Overrides the cursor blink cadence.
+  /// Overrides the cursor blink cadence. [`Duration::ZERO`] disables blinking.
   pub fn with_cursor_blink_interval(mut self, interval: Duration) -> Self {
     self.cursor_blink_interval = Some(interval);
     self
@@ -207,13 +208,12 @@ impl TerminalView {
 
         cx.background_executor().timer(EVENT_BATCH_INTERVAL).await;
 
+        // Limit the batch to the current backlog even if the producer keeps
+        // refilling it. Closure must not discard events already collected.
         let mut batch = Vec::new();
-        loop {
-          match events.try_recv() {
-            Ok(event) => batch.push(event),
-            Err(async_channel::TryRecvError::Empty) => break,
-            Err(async_channel::TryRecvError::Closed) => return,
-          }
+        for _ in 0..events.len() {
+          let Ok(event) = events.try_recv() else { break };
+          batch.push(event);
         }
         let mut exited = false;
         let Ok(()) = this.update(cx, |view, cx| {
@@ -259,7 +259,7 @@ impl TerminalView {
               .blink_deadline
               .is_some_and(|deadline| deadline <= Instant::now())
             {
-              view.blink_deadline = Some(Instant::now() + view.blink_interval());
+              view.blink_deadline = view.next_blink_deadline();
               view.cursor_visible = !view.cursor_visible;
               cx.notify();
             }
@@ -325,7 +325,11 @@ impl TerminalView {
     if self.view_options == options {
       return;
     }
+    let cadence_changed = self.view_options.cursor_blink_interval != options.cursor_blink_interval;
     self.view_options = options;
+    if cadence_changed {
+      self.start_blink();
+    }
     cx.notify();
   }
 
@@ -524,9 +528,7 @@ impl TerminalView {
   /// Reuses the long-lived blink task: only its deadline moves.
   fn start_blink(&mut self) {
     self.cursor_visible = true;
-    self.blink_deadline = self
-      .blinking_terminal_enabled
-      .then(|| Instant::now() + self.blink_interval());
+    self.blink_deadline = self.next_blink_deadline();
     // Bounded(1): a queued wake makes further sends redundant.
     let _ = self.blink_wake.try_send(());
   }
@@ -538,12 +540,17 @@ impl TerminalView {
     }
   }
 
-  /// The configured cursor blink cadence.
-  fn blink_interval(&self) -> Duration {
-    self
+  /// A zero interval must park the task, not schedule an immediately due
+  /// toggle.
+  fn next_blink_deadline(&self) -> Option<Instant> {
+    let interval = self
       .view_options
       .cursor_blink_interval
-      .unwrap_or(CURSOR_BLINK_INTERVAL)
+      .unwrap_or(CURSOR_BLINK_INTERVAL);
+    if !self.blinking_terminal_enabled || interval.is_zero() {
+      return None;
+    }
+    Instant::now().checked_add(interval)
   }
 
   fn focus_in(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
