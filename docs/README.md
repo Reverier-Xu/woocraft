@@ -1,6 +1,6 @@
 # Woocraft audit notebook
 
-Source snapshot `bafbfa0` · Reference conventions: adjacent Radiata `1dc6040` · **Review only. No API or implementation changes have been approved here.** Paths and line numbers refer to the snapshot.
+Source snapshot `bafbfa0` · Reference conventions: adjacent Radiata `1dc6040`. These reports describe the **pre-change baseline**; paths and line numbers refer to that snapshot. See the [first implementation pass and verification record](design-cleanup-pr.md) for changes, remaining work and rollback.
 
 ## Start with the decision, not the file
 

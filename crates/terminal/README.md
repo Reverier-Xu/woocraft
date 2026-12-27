@@ -45,6 +45,8 @@ session.kill();
 
 Events are delivered through an `async_channel` receiver, so they can be awaited from any executor (for example the one built into GPUI) or consumed synchronously via `recv_blocking`.
 
+Drain events while the session runs. Delivery is asynchronous even for `feed_display`: a snapshot can already reflect a change before the corresponding event arrives. Wakeups, bells, cursor blink changes and titles may coalesce. Clipboard and color requests are ordered and use a bounded backlog. If that backlog fills, the session requests PTY shutdown instead of blocking the emulator or growing memory indefinitely. `session.event_delivery_failed()` distinguishes this case from a normal exit. Drain already accepted events through `ChildExit` and `Exit` before discarding the receiver.
+
 ## Run Examples
 
 Run from the repository root:
