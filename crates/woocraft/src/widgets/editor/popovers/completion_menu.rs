@@ -3,8 +3,8 @@ use std::rc::Rc;
 use gpui::{
   Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
   Half as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
-  Rems, Render, RenderOnce, SharedString, Styled, StyledText, Subscription, Window, deferred, div,
-  prelude::FluentBuilder, px, relative, rems,
+  Rems, Render, RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window,
+  deferred, div, prelude::FluentBuilder, px, relative, rems,
 };
 use lsp_types::{CompletionItem, CompletionTextEdit};
 
@@ -17,7 +17,7 @@ use crate::{
   ActiveTheme, IndexPath, actions, h_flex,
   widgets::{
     editor as input,
-    editor::{InputState, RopeExt},
+    editor::{InputState, lsp::CompletionPosition, rope_ext::lsp_range_to_bytes},
     label::Label,
     list::{List, ListDelegate, ListEvent, ListState},
   },
@@ -25,7 +25,7 @@ use crate::{
 
 struct ContextMenuDelegate {
   query: SharedString,
-  menu: Entity<CompletionMenu>,
+  menu: WeakEntity<CompletionMenu>,
   items: Vec<Rc<CompletionItem>>,
   selected_ix: usize,
 }
@@ -140,18 +140,17 @@ impl ListDelegate for ContextMenuDelegate {
       return;
     };
 
-    self.menu.update(cx, |this, cx| {
-      this.select_item(item, window, cx);
-    });
+    if let Some(menu) = self.menu.upgrade() {
+      menu.update(cx, |this, cx| this.select_item(item, window, cx));
+    }
   }
 }
 
 /// A context menu for code completions and code actions.
 pub struct CompletionMenu {
-  offset: usize,
+  position: Option<CompletionPosition>,
   editor: Entity<InputState>,
   list: Entity<ListState<ContextMenuDelegate>>,
-  open: bool,
 
   /// The offset of the first character that triggered the completion.
   pub(crate) trigger_start_offset: Option<usize>,
@@ -166,10 +165,9 @@ impl CompletionMenu {
   /// stack overflow.
   pub(crate) fn new(editor: Entity<InputState>, window: &mut Window, cx: &mut App) -> Entity<Self> {
     cx.new(|cx| {
-      let view = cx.entity();
       let menu = ContextMenuDelegate {
         query: SharedString::default(),
-        menu: view,
+        menu: cx.weak_entity(),
         items: vec![],
         selected_ix: 0,
       };
@@ -186,10 +184,9 @@ impl CompletionMenu {
       ];
 
       Self {
-        offset: 0,
+        position: None,
         editor,
         list,
-        open: false,
         trigger_start_offset: None,
         query: SharedString::default(),
         _subscriptions,
@@ -198,35 +195,35 @@ impl CompletionMenu {
   }
 
   fn select_item(&mut self, item: &CompletionItem, window: &mut Window, cx: &mut Context<Self>) {
-    let offset = self.offset;
+    let Some(position) = self.position else {
+      return;
+    };
+    let offset = position.offset;
+    let start = self.trigger_start_offset.unwrap_or(offset);
     let item = item.clone();
-    let mut range = self.trigger_start_offset.unwrap_or(self.offset)..self.offset;
-
     let editor = self.editor.clone();
 
-    cx.spawn_in(window, async move |_, cx| {
+    cx.spawn_in(window, async move |menu, cx| {
       editor.update_in(cx, |editor, window, cx| {
-        editor.completion_inserting = true;
-
-        let mut new_text = item.label.clone();
-        if let Some(text_edit) = item.text_edit.as_ref() {
-          match text_edit {
-            CompletionTextEdit::Edit(edit) => {
-              new_text = edit.new_text.clone();
-              range.start = editor.text.position_to_offset(&edit.range.start);
-              range.end = editor.text.position_to_offset(&edit.range.end);
-            }
-            CompletionTextEdit::InsertAndReplace(edit) => {
-              new_text = edit.new_text.clone();
-              range.start = editor.text.position_to_offset(&edit.replace.start);
-              range.end = editor.text.position_to_offset(&edit.replace.end);
-            }
-          }
-        } else if let Some(insert_text) = item.insert_text.clone() {
-          new_text = insert_text;
-          range = offset..offset;
+        if !editor.is_current_completion(position, menu.entity_id()) {
+          return;
         }
+        let (range, new_text) = if let Some(text_edit) = item.text_edit {
+          let (range, text) = match text_edit {
+            CompletionTextEdit::Edit(edit) => (edit.range, edit.new_text),
+            CompletionTextEdit::InsertAndReplace(edit) => (edit.replace, edit.new_text),
+          };
+          let Some(range) = lsp_range_to_bytes(&editor.text, range) else {
+            return;
+          };
+          (range, text)
+        } else if let Some(insert_text) = item.insert_text {
+          (offset..offset, insert_text)
+        } else {
+          (start..offset, item.label)
+        };
 
+        editor.completion_inserting = true;
         editor.replace_text_in_range_silent(
           Some(editor.range_to_utf16(&range)),
           &new_text,
@@ -245,7 +242,7 @@ impl CompletionMenu {
   pub(crate) fn handle_action(
     &mut self, action: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
-    if !self.open {
+    if !self.is_open() {
       return false;
     }
 
@@ -289,31 +286,29 @@ impl CompletionMenu {
   }
 
   pub(crate) fn is_open(&self) -> bool {
-    self.open
+    self.position.is_some()
   }
 
   /// Hide the completion menu and reset the trigger start offset.
   pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
-    self.open = false;
+    self.position = None;
     self.trigger_start_offset = None;
     cx.notify();
   }
 
-  /// Sets the trigger start offset if it is not already set.
+  /// Retire the previous results while the next query is in flight.
   pub(crate) fn update_query(&mut self, start_offset: usize, query: impl Into<SharedString>) {
-    if self.trigger_start_offset.is_none() {
-      self.trigger_start_offset = Some(start_offset);
-    }
+    self.position = None;
+    self.trigger_start_offset = Some(start_offset);
     self.query = query.into();
   }
 
   pub(crate) fn show(
-    &mut self, offset: usize, items: impl Into<Vec<CompletionItem>>, window: &mut Window,
-    cx: &mut Context<Self>,
+    &mut self, position: CompletionPosition, items: impl Into<Vec<CompletionItem>>,
+    window: &mut Window, cx: &mut Context<Self>,
   ) {
     let items = items.into();
-    self.offset = offset;
-    self.open = true;
+    self.position = Some(position);
     self.list.update(cx, |this, cx| {
       let longest_ix = items
         .iter()
@@ -346,12 +341,15 @@ impl CompletionMenu {
 
 impl Render for CompletionMenu {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    if !self.open {
+    let Some(position) = self.position else {
       return Empty.into_any_element();
-    }
-
-    if self.list.read(cx).delegate().items.is_empty() {
-      self.open = false;
+    };
+    if !self
+      .editor
+      .read(cx)
+      .is_current_completion(position, cx.entity_id())
+    {
+      self.hide(cx);
       return Empty.into_any_element();
     }
 

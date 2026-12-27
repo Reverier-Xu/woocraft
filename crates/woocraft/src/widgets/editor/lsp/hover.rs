@@ -4,7 +4,9 @@ use anyhow::Result;
 use gpui::{App, Context, Task, Window};
 use ropey::Rope;
 
-use crate::widgets::editor::{InputState, RopeExt, popovers::HoverPopover};
+use crate::widgets::editor::{
+  InputState, RopeExt, popovers::HoverPopover, rope_ext::lsp_range_to_bytes,
+};
 
 /// Hover provider
 ///
@@ -53,10 +55,11 @@ impl InputState {
 
       editor.update(cx, |editor, cx| match result {
         Some(hover) => {
-          if let Some(range) = hover.range {
-            let start = editor.text.position_to_offset(&range.start);
-            let end = editor.text.position_to_offset(&range.end);
-            symbol_range = start..end;
+          if let Some(range) = hover
+            .range
+            .and_then(|range| lsp_range_to_bytes(&editor.text, range))
+          {
+            symbol_range = range;
           }
           let changed = editor
             .hover_popover

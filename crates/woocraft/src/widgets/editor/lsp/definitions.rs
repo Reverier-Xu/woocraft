@@ -8,7 +8,7 @@ use ropey::Rope;
 
 use super::super::{
   highlighter::HighlightTheme,
-  rope_ext::RopeExt,
+  rope_ext::{RopeExt, lsp_range_to_bytes},
   state::{GoToDefinition, InputState},
   viewport_element::ViewportElement,
 };
@@ -94,10 +94,9 @@ impl InputState {
         } else {
           if let Some(location) = locations.first()
             && let Some(range) = location.origin_selection_range
+            && let Some(range) = lsp_range_to_bytes(&editor.text, range)
           {
-            let start = editor.text.position_to_offset(&range.start);
-            let end = editor.text.position_to_offset(&range.end);
-            symbol_range = start..end;
+            symbol_range = range;
           }
 
           editor
@@ -165,14 +164,9 @@ impl InputState {
       == Some(true)
     {
       cx.open_url(&location.target_uri.to_string());
-    } else {
-      // Move to the location.
-      let target_range = location.target_range;
-      let start = self.text.position_to_offset(&target_range.start);
-      let end = self.text.position_to_offset(&target_range.end);
-
-      self.move_to(start, None, cx);
-      self.select_to(end, cx);
+    } else if let Some(range) = lsp_range_to_bytes(&self.text, location.target_range) {
+      self.move_to(range.start, None, cx);
+      self.select_to(range.end, cx);
     }
   }
 }

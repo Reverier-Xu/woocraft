@@ -1,10 +1,12 @@
-use std::rc::Rc;
+//! Provider offsets are bytes. Positions in LSP ranges use UTF-16 columns.
+
+use std::{ops::Range, rc::Rc};
 
 use anyhow::Result;
 use gpui::{App, Context, Hsla, MouseMoveEvent, Task, Window};
 use ropey::Rope;
 
-use crate::widgets::editor::{InputState, RopeExt, popovers::ContextMenu};
+use crate::widgets::editor::{InputState, popovers::ContextMenu, rope_ext::lsp_range_to_bytes};
 
 mod code_actions;
 mod completions;
@@ -67,6 +69,29 @@ impl Lsp {
   }
 }
 
+/// Build one replacement so history, validation and the backend see the batch
+/// as a single edit. All unchanged gaps come from the same original snapshot.
+fn lsp_replacement(text: &Rope, edits: &[lsp_types::TextEdit]) -> Option<(Range<usize>, String)> {
+  let mut resolved = Vec::with_capacity(edits.len());
+  for edit in edits {
+    resolved.push((lsp_range_to_bytes(text, edit.range)?, &edit.new_text));
+  }
+  // Preserve inserts before a replacement at the same position.
+  resolved.sort_by_key(|(range, _)| range.start);
+  let start = resolved.first()?.0.start;
+  let mut end = start;
+  let mut replacement = String::new();
+  for (range, new_text) in resolved {
+    if range.start < end {
+      return None;
+    }
+    replacement.extend(text.slice(end..range.start).chunks());
+    replacement.push_str(new_text);
+    end = range.end;
+  }
+  Some((start..end, replacement))
+}
+
 impl InputState {
   pub(crate) fn hide_context_menu(&mut self, cx: &mut Context<Self>) {
     self.context_menu = None;
@@ -110,16 +135,18 @@ impl InputState {
     handled
   }
 
-  /// Apply a list of [`lsp_types::TextEdit`] to mutate the text.
+  /// Apply UTF-16 LSP edits relative to one snapshot in a single replacement.
+  /// Invalid or overlapping ranges leave the entire document unchanged.
   pub fn apply_lsp_edits(
-    &mut self, text_edits: &Vec<lsp_types::TextEdit>, window: &mut Window, cx: &mut Context<Self>,
+    &mut self, text_edits: &[lsp_types::TextEdit], window: &mut Window, cx: &mut Context<Self>,
   ) {
-    for edit in text_edits {
-      let start = self.text.position_to_offset(&edit.range.start);
-      let end = self.text.position_to_offset(&edit.range.end);
-
-      let range_utf16 = self.range_to_utf16(&(start..end));
-      self.replace_text_in_range_silent(Some(range_utf16), &edit.new_text, window, cx);
+    if let Some((range, replacement)) = lsp_replacement(&self.text, text_edits) {
+      self.replace_text_in_range_silent(
+        Some(self.range_to_utf16(&range)),
+        &replacement,
+        window,
+        cx,
+      );
     }
   }
 

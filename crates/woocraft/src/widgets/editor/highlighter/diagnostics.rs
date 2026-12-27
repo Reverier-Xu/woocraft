@@ -8,7 +8,7 @@ use gpui_sum_tree::{Bias, SeekTarget, SumTree};
 use ropey::Rope;
 
 use super::StatusColors;
-use crate::widgets::editor::{Position, RopeExt as _};
+use crate::widgets::editor::{Position, rope_ext::lsp_range_to_bytes};
 
 pub type DiagnosticRelatedInformation = lsp_types::DiagnosticRelatedInformation;
 pub type CodeDescription = lsp_types::CodeDescription;
@@ -19,7 +19,7 @@ pub type DiagnosticTag = lsp_types::DiagnosticTag;
 pub struct Diagnostic {
   /// The range [`Position`] at which the message applies.
   ///
-  /// This is the column, character range within a single line.
+  /// Columns count UTF-16 code units, as in LSP diagnostics.
   pub range: Range<Position>,
 
   /// The diagnostic's severity. Can be omitted. If omitted it is up to the
@@ -256,16 +256,12 @@ impl DiagnosticSet {
 
   pub fn push(&mut self, diagnostic: impl Into<Diagnostic>) {
     let diagnostic = diagnostic.into();
-    let start = self.text.position_to_offset(&diagnostic.range.start);
-    let end = self.text.position_to_offset(&diagnostic.range.end);
-
-    self.diagnostics.push(
-      DiagnosticEntry {
-        range: start..end,
-        diagnostic,
-      },
-      &(),
-    );
+    let range = lsp_types::Range::new(diagnostic.range.start, diagnostic.range.end);
+    if let Some(range) = lsp_range_to_bytes(&self.text, range) {
+      self
+        .diagnostics
+        .push(DiagnosticEntry { range, diagnostic }, &());
+    }
   }
 
   pub fn extend<D, I>(&mut self, diagnostics: D)

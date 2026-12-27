@@ -1,7 +1,7 @@
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use anyhow::Result;
-use gpui::{Context, EntityInputHandler, Task, Window};
+use gpui::{Context, EntityId, EntityInputHandler, Task, Window};
 use lsp_types::{
   CompletionContext, CompletionItem, CompletionResponse, InlineCompletionContext,
   InlineCompletionItem, InlineCompletionResponse, InlineCompletionTriggerKind, request::Completion,
@@ -77,9 +77,9 @@ pub trait CompletionProvider {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct CompletionPosition {
+pub(crate) struct CompletionPosition {
   revision: u64,
-  offset: usize,
+  pub(crate) offset: usize,
 }
 
 pub(crate) struct InlineCompletion {
@@ -114,30 +114,31 @@ impl InputState {
     // It will check if menu is open before showing the suggestion.
     self.schedule_inline_completion(window, cx);
 
-    let start = range.end;
-    let new_offset = self.cursor();
-
-    if !provider.is_completion_trigger(start, new_text, cx) {
+    let position = self.completion_position();
+    let new_offset = position.offset;
+    if !provider.is_completion_trigger(range.end, new_text, cx) {
+      if matches!(self.context_menu, Some(ContextMenu::Completion(_))) {
+        self.hide_context_menu(cx);
+      }
       return;
     }
 
     let menu = match self.context_menu.as_ref() {
-      Some(ContextMenu::Completion(menu)) => Some(menu),
-      _ => None,
-    };
-
-    // To create or get the existing completion menu.
-    let menu = match menu {
-      Some(menu) => menu.clone(),
-      None => {
+      Some(ContextMenu::Completion(menu)) => menu.clone(),
+      _ => {
         let menu = CompletionMenu::new(cx.entity(), window, cx);
         self.context_menu = Some(ContextMenu::Completion(menu.clone()));
         menu
       }
     };
 
-    let start_offset = menu.read(cx).trigger_start_offset.unwrap_or(start);
-    if new_offset < start_offset {
+    let start_offset = menu
+      .read(cx)
+      .trigger_start_offset
+      .unwrap_or(range.start)
+      .min(range.start);
+    if new_offset < start_offset || !self.text.is_char_boundary(start_offset) {
+      self.hide_context_menu(cx);
       return;
     }
 
@@ -150,8 +151,9 @@ impl InputState {
       )
       .map(|s| s.trim().to_string())
       .unwrap_or_default();
-    menu.update(cx, |menu, _| {
+    menu.update(cx, |menu, cx| {
       menu.update_query(start_offset, query.clone());
+      cx.notify();
     });
 
     let completion_context = CompletionContext {
@@ -170,28 +172,19 @@ impl InputState {
         }
       }
 
-      if completions.is_empty() {
+      editor.update_in(cx, |editor, window, cx| {
+        if !editor.is_current_completion(position, menu.entity_id()) {
+          return;
+        }
         menu.update(cx, |menu, cx| {
-          menu.hide(cx);
-          cx.notify();
-        });
-
-        return Ok(());
-      }
-
-      editor
-        .update_in(cx, |editor, window, cx| {
-          if !editor.focus_handle.is_focused(window) {
-            return;
+          if completions.is_empty() || !editor.focus_handle.is_focused(window) {
+            menu.hide(cx);
+          } else {
+            menu.show(position, completions, window, cx);
           }
-
-          menu.update(cx, |menu, cx| {
-            menu.show(new_offset, completions, window, cx);
-          });
-
-          cx.notify();
-        })
-        .ok();
+        });
+        cx.notify();
+      })?;
 
       Ok(())
     });
@@ -202,6 +195,13 @@ impl InputState {
       revision: self.text_revision,
       offset: self.cursor(),
     }
+  }
+
+  pub(crate) fn is_current_completion(
+    &self, position: CompletionPosition, menu_id: EntityId,
+  ) -> bool {
+    self.completion_position() == position
+      && matches!(&self.context_menu, Some(ContextMenu::Completion(menu)) if menu.entity_id() == menu_id)
   }
 
   /// Schedule an inline completion request after debouncing.
