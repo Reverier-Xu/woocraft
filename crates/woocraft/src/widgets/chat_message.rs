@@ -1056,8 +1056,6 @@ pub struct ChatMessageStore {
   plugins: Vec<ChatMessagePlugin>,
   /// Markdown injection passed through to the message group's rows.
   markdown_extensions: MarkdownExtensions,
-  /// Index of the message currently being streamed, if any.
-  streaming: Option<usize>,
 }
 
 impl ChatMessageStore {
@@ -1070,7 +1068,6 @@ impl ChatMessageStore {
       messages: Vec::new(),
       plugins: Vec::new(),
       markdown_extensions: MarkdownExtensions::default(),
-      streaming: None,
     }
   }
 
@@ -1143,12 +1140,16 @@ impl ChatMessageStore {
     &self.messages
   }
 
-  /// Returns the index of the message currently being streamed, if any.
+  /// Returns the last still-streaming message in log order. Streams can
+  /// overlap and finish independently; each row owns its streaming flag.
   pub fn streaming_message(&self) -> Option<usize> {
-    self.streaming
+    self
+      .messages
+      .iter()
+      .rposition(ChatMessageData::is_streaming)
   }
 
-  /// Appends a complete message and returns its index.
+  /// Appends a message, preserving its streaming flag, and returns its index.
   pub fn push(&mut self, message: ChatMessageData, cx: &mut Context<Self>) -> usize {
     let id = self.messages.len();
     self.messages.push(message);
@@ -1164,13 +1165,7 @@ impl ChatMessageStore {
   /// [`ChatMessageStore::push_delta`] and finish with
   /// [`ChatMessageStore::end_stream`].
   pub fn start_stream(&mut self, message: ChatMessageData, cx: &mut Context<Self>) -> usize {
-    let id = self.messages.len();
-    let mut message = message;
-    message.streaming = true;
-    self.messages.push(message);
-    self.streaming = Some(id);
-    cx.notify();
-    id
+    self.push(message.streaming(true), cx)
   }
 
   /// Appends a markdown chunk to the message at `id` (typically the streaming
@@ -1217,17 +1212,12 @@ impl ChatMessageStore {
 
   /// Marks the stream at `id` as finished and re-renders.
   ///
-  /// Does nothing when `id` is out of range or is not the streaming message.
+  /// Does nothing when `id` is out of range or that stream has ended.
   pub fn end_stream(&mut self, id: usize, cx: &mut Context<Self>) {
-    let Some(message) = self.messages.get_mut(id) else {
-      return;
-    };
-    let was_streaming = message.streaming || self.streaming == Some(id);
-    message.streaming = false;
-    if self.streaming == Some(id) {
-      self.streaming = None;
-    }
-    if was_streaming {
+    if let Some(message) = self.messages.get_mut(id)
+      && message.streaming
+    {
+      message.streaming = false;
       cx.notify();
     }
   }
