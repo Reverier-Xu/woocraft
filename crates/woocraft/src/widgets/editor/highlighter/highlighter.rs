@@ -3,7 +3,7 @@ use std::{
   ops::Range,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use gpui::{HighlightStyle, SharedString};
 use gpui_sum_tree::Bias;
 use ropey::{ChunkCursor, Rope};
@@ -11,11 +11,12 @@ use tree_sitter::{InputEdit, Parser, Query, QueryCursor, StreamingIterator, Tree
 
 use crate::widgets::editor::{
   RopeExt as _,
-  highlighter::{HighlightTheme, LanguageRegistry},
+  highlighter::{HighlightTheme, LanguageConfig, LanguageRegistry},
 };
 
 /// A syntax highlighter that supports incremental parsing, multiline text,
-/// and caching of highlight results.
+/// and caching of highlight results. The default renders plain text.
+#[derive(Default)]
 #[allow(unused)]
 pub struct SyntaxHighlighter {
   language: SharedString,
@@ -191,31 +192,22 @@ impl<'a> gpui_sum_tree::Dimension<'a, HighlightSummary> for Range<usize> {
 }
 
 impl SyntaxHighlighter {
-  /// Creates a highlighter for a registered language name or alias.
+  /// Creates a highlighter for a registered language name or alias, falling
+  /// back to plain text if no grammar is available or the query is invalid.
   pub fn new(lang: &str) -> Self {
-    match Self::build_combined_injections_query(lang) {
-      Ok(result) => result,
-      Err(err) => {
-        tracing::warn!(
-          "SyntaxHighlighter init failed, fallback to use `text`, {}",
-          err
-        );
-        Self::build_combined_injections_query("text").unwrap()
-      }
-    }
+    let Some(config) = LanguageRegistry::singleton().language(lang) else {
+      return Self::default();
+    };
+    Self::build_combined_injections_query(&config).unwrap_or_else(|err| {
+      tracing::warn!("Failed to initialize highlighter for {lang:?}, using plain text: {err}");
+      Self::default()
+    })
   }
 
   /// Build the combined injections query for the given language.
   ///
   /// https://github.com/tree-sitter/tree-sitter/blob/v0.25.5/highlight/src/lib.rs#L336
-  fn build_combined_injections_query(lang: &str) -> Result<Self> {
-    let Some(config) = LanguageRegistry::singleton().language(lang) else {
-      return Err(anyhow!(
-        "language {:?} is not registered in `LanguageRegistry`",
-        lang
-      ));
-    };
-
+  fn build_combined_injections_query(config: &LanguageConfig) -> Result<Self> {
     let mut parser = Parser::new();
     parser
       .set_language(&config.language)
@@ -366,6 +358,11 @@ impl SyntaxHighlighter {
   /// Uses incremental parsing by `edit` to efficiently update the highlighter's
   /// state.
   pub fn update(&mut self, edit: Option<InputEdit>, text: &Rope) {
+    if self.query.is_none() {
+      self.text = text.clone();
+      return;
+    }
+
     if self.text.eq(text) && (self.tree.is_some() || self.is_empty()) {
       return;
     }
