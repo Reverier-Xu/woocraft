@@ -13,7 +13,7 @@ impl InputState {
   pub fn set_value(
     &mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
-    self.sync_text_with_backend(false, None, window, cx);
+    self.sync_text_with_backend(window, cx);
     self.history.ignore = true;
     self.replace_text(value, window, cx);
     self.history.ignore = false;
@@ -368,7 +368,7 @@ impl InputState {
     self.emit_backend_action(EditorUserAction::UndoRequested);
 
     // An externally edited backend may have advanced since the last render.
-    self.sync_text_with_backend(false, None, window, cx);
+    self.sync_text_with_backend(window, cx);
     if let Some(changes) = self.history.undo() {
       self.replay_changes(changes, true, window, cx);
     }
@@ -380,7 +380,7 @@ impl InputState {
     }
     self.emit_backend_action(EditorUserAction::RedoRequested);
 
-    self.sync_text_with_backend(false, None, window, cx);
+    self.sync_text_with_backend(window, cx);
     if let Some(changes) = self.history.redo() {
       self.replay_changes(changes, false, window, cx);
     }

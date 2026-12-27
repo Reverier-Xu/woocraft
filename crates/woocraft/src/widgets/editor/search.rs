@@ -384,7 +384,7 @@ impl SearchPanel {
       let accepted = editor.update(cx, |state, cx| {
         // The matcher and local rope can agree while both lag the backend.
         // Refresh before building a whole-document replacement from them.
-        if state.sync_text_with_backend(false, None, window, cx) {
+        if state.sync_text_with_backend(window, cx) {
           cx.notify();
           return false;
         }

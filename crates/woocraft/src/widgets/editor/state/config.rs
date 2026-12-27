@@ -19,7 +19,6 @@ impl InputState {
       focus_handle: focus_handle.clone(),
       text: "".into(),
       backend: None,
-      backend_revision: 0,
       backend_snapshot: None,
       highlighter: None,
       highlighter_revision: 0,
@@ -159,14 +158,11 @@ impl InputState {
   pub fn backend(mut self, backend: impl EditorBackend + 'static) -> Self {
     let snapshot = backend.snapshot();
     self.backend = Some(Box::new(backend));
-    self.text = snapshot.rope();
-    self.text_revision += 1;
-    self.backend_revision = snapshot.revision();
-    self.backend_snapshot = Some(snapshot);
-    self.diagnostics.reset(&self.text);
-    self.text_wrapper.set_default_text(&self.text);
     self.highlighter = None;
-    self.refresh_backend_highlighter(true, None);
+    self.highlighter_revision = 0;
+    let text = snapshot.rope();
+    self.install_snapshot(snapshot, text, None);
+    self.text_wrapper.set_default_text(&self.text);
     self
   }
 
@@ -177,18 +173,16 @@ impl InputState {
   ) {
     self.invalidate_document_edits(None, cx);
     self.backend = Some(Box::new(backend));
-    self.backend_revision = 0;
     self.backend_snapshot = None;
     self.highlighter = None;
     self.highlighter_revision = 0;
-    self.sync_text_with_backend(true, None, window, cx);
+    self.sync_text_with_backend(window, cx);
     cx.notify();
   }
 
   /// Remove the current editor backend and switch back to direct rope state.
   pub fn clear_backend(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
     self.backend = None;
-    self.backend_revision = 0;
     self.backend_snapshot = None;
     self.highlighter = None;
     self.highlighter_revision = 0;
@@ -201,10 +195,7 @@ impl InputState {
   }
 
   pub(crate) fn current_backend_snapshot(&self) -> Option<Arc<dyn EditorSnapshot>> {
-    self
-      .backend_snapshot
-      .clone()
-      .or_else(|| self.backend.as_ref().map(|backend| backend.snapshot()))
+    self.backend_snapshot.clone()
   }
 
   /// Set whether this input is searchable. Default is false, and true for a

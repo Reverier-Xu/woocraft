@@ -95,18 +95,6 @@ fn lsp_replacement(text: &Rope, edits: &[lsp_types::TextEdit]) -> Option<(Range<
 }
 
 impl InputState {
-  // External writers can advance the backend before the next render syncs
-  // the local rope and increments text_revision.
-  fn lsp_snapshot_is_current(&self) -> bool {
-    self.backend.as_ref().is_none_or(|backend| {
-      backend.revision() == self.backend_revision
-        && self
-          .backend_snapshot
-          .as_ref()
-          .is_some_and(|snapshot| snapshot.revision() == self.backend_revision)
-    })
-  }
-
   pub(crate) fn hide_context_menu(&mut self, cx: &mut Context<Self>) {
     self.context_menu = None;
     self._context_menu_task = Task::ready(Ok(()));
@@ -162,8 +150,8 @@ impl InputState {
   pub fn apply_lsp_edits(
     &mut self, text_edits: &[lsp_types::TextEdit], window: &mut Window, cx: &mut Context<Self>,
   ) {
-    if let Some((range, replacement)) = lsp_replacement(&self.text, text_edits)
-      && self.lsp_snapshot_is_current()
+    if self.backend_snapshot_is_current()
+      && let Some((range, replacement)) = lsp_replacement(&self.text, text_edits)
     {
       self.replace_text_in_range_silent(
         Some(self.range_to_utf16(&range)),

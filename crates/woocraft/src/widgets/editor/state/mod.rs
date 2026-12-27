@@ -489,7 +489,6 @@ pub struct InputState {
   pub(super) diagnostics: DiagnosticSet,
   pub(crate) text: Rope,
   pub(super) backend: Option<Box<dyn EditorBackend>>,
-  pub(super) backend_revision: u64,
   pub(super) backend_snapshot: Option<Arc<dyn EditorSnapshot>>,
   pub(super) highlighter: Option<Box<dyn EditorHighlighter>>,
   pub(super) highlighter_revision: u64,
@@ -766,7 +765,7 @@ impl InputState {
     &mut self, interactive: bool, window: &mut Window, cx: &mut Context<Self>,
   ) -> impl IntoElement {
     self.install_builtin_backend_if_needed();
-    self.sync_text_with_backend(false, None, window, cx);
+    self.sync_text_with_backend(window, cx);
     if interactive {
       if let Some(line_height) = self.last_layout.as_ref().map(|layout| layout.line_height) {
         self.clamp_top_row(line_height);

@@ -198,11 +198,16 @@ impl InputState {
   }
 
   fn completion_position(&self) -> Option<CompletionPosition> {
-    self.lsp_snapshot_is_current().then(|| CompletionPosition {
-      revision: self.text_revision,
-      backend_revision: self.backend.as_ref().map(|_| self.backend_revision),
-      offset: self.cursor(),
-    })
+    self
+      .backend_snapshot_is_current()
+      .then(|| CompletionPosition {
+        revision: self.text_revision,
+        backend_revision: self
+          .backend_snapshot
+          .as_ref()
+          .map(|snapshot| snapshot.revision()),
+        offset: self.cursor(),
+      })
   }
 
   pub(crate) fn is_current_completion(
