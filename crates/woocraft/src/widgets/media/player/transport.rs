@@ -66,12 +66,14 @@ impl Player {
     Ok(())
   }
 
-  /// A new render context needs a fresh video output. Only a replacement
-  /// supersedes the current entry; appends must follow its restart.
+  /// Recreate the video output unless a replacement supersedes the current
+  /// entry. A loaded audio-only stream has no video output to restart and
+  /// might not be seekable. Pending appends still need to reach mpv.
   #[cfg(target_os = "linux")]
   fn resume_after_attach(&mut self) {
     let mut pending = self.pending_loads.take();
-    if pending.iter().all(|load| load.append)
+    if (!self.file_loaded || self.state.has_video)
+      && pending.iter().all(|load| load.append)
       && let Err(error) = self.restart_current_entry()
     {
       tracing::warn!(%error, "woocraft: restarting the current video failed");
