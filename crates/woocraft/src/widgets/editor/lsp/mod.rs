@@ -20,7 +20,7 @@ pub use hover::*;
 
 /// LSP ServerCapabilities
 ///
-/// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#serverCapabilities
+/// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#serverCapabilities>
 pub struct Lsp {
   /// The completion provider.
   pub completion_provider: Option<Rc<dyn CompletionProvider>>,

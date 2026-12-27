@@ -8,7 +8,8 @@ impl InputState {
   ///
   /// The value goes through the field's constraints, like any other edit: a
   /// value the mask, the pattern or the validation callback rejects leaves the
-  /// field unchanged, and `false` is returned so the caller can tell.
+  /// field unchanged, and `false` is returned so the caller can tell. A
+  /// successful assignment clears both the undo and redo stacks.
   pub fn set_value(
     &mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
@@ -22,6 +23,8 @@ impl InputState {
     if !accepted {
       return false;
     }
+
+    self.history.clear();
 
     // Ensure cursor to start when set text; a single-line field has no lines
     // to start at, so the caret goes to the end of the value instead.
@@ -111,16 +114,12 @@ impl InputState {
       return;
     }
 
+    let cursor = self.before_crlf(self.cursor());
     let mut offset = self.start_of_line();
-    if offset == self.cursor() {
-      offset = offset.saturating_sub(1);
+    if offset == cursor {
+      offset = self.previous_boundary(offset);
     }
-    self.replace_text_in_range_silent(
-      Some(self.range_to_utf16(&(offset..self.cursor()))),
-      "",
-      window,
-      cx,
-    );
+    self.replace_text_in_range_silent(Some(self.range_to_utf16(&(offset..cursor))), "", window, cx);
     self.pause_blink_cursor(cx);
   }
 
@@ -133,16 +132,12 @@ impl InputState {
       return;
     }
 
+    let cursor = self.before_crlf(self.cursor());
     let mut offset = self.end_of_line();
-    if offset == self.cursor() {
-      offset = (offset + 1).clamp(0, self.text.len());
+    if offset == cursor {
+      offset = self.next_boundary(offset);
     }
-    self.replace_text_in_range_silent(
-      Some(self.range_to_utf16(&(self.cursor()..offset))),
-      "",
-      window,
-      cx,
-    );
+    self.replace_text_in_range_silent(Some(self.range_to_utf16(&(cursor..offset))), "", window, cx);
     self.pause_blink_cursor(cx);
   }
 
@@ -346,6 +341,9 @@ impl InputState {
   }
 
   pub fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.can_edit() {
+      return;
+    }
     self.emit_backend_action(EditorUserAction::UndoRequested);
 
     if let Some(changes) = self.history.undo() {
@@ -354,6 +352,9 @@ impl InputState {
   }
 
   pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.can_edit() {
+      return;
+    }
     self.emit_backend_action(EditorUserAction::RedoRequested);
 
     if let Some(changes) = self.history.redo() {

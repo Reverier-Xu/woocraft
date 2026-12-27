@@ -8,11 +8,11 @@ use crate::widgets::editor::{InputState, RopeExt, popovers::HoverPopover};
 
 /// Hover provider
 ///
-/// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_hover
+/// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_hover>
 pub trait HoverProvider {
   /// textDocument/hover
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_hover
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_hover>
   fn hover(
     &self, _text: &Rope, _offset: usize, _window: &mut Window, _cx: &mut App,
   ) -> Task<Result<Option<lsp_types::Hover>>>;

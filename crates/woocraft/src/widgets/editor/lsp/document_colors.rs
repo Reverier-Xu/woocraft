@@ -12,7 +12,7 @@ pub trait DocumentColorProvider {
   ///
   /// textDocument/documentColor
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_documentColor
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_documentColor>
   fn document_colors(
     &self, _text: &Rope, window: &mut Window, cx: &mut App,
   ) -> Task<Result<Vec<ColorInformation>>>;

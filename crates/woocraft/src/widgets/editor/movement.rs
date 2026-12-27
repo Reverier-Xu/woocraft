@@ -84,7 +84,7 @@ impl InputState {
     // destination row it may land inside a multi-byte character, so snap it to
     // a character boundary before it becomes a slice/copy offset.
     let target = line_start_offset + preferred_column.min(max_line_len);
-    Some(self.text.clip_offset(target, Bias::Left))
+    Some(self.before_crlf(self.text.clip_offset(target, Bias::Left)))
   }
 
   /// Move the cursor vertically by one line (up or down) while preserving the

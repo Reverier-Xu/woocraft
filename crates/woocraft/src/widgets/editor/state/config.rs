@@ -348,12 +348,18 @@ impl InputState {
   /// When read-only, write actions are disabled but navigation, selection,
   /// copy and select-all still work. The cursor is hidden.
   pub fn read_only(mut self, read_only: bool) -> Self {
+    if read_only {
+      self.finish_composition();
+    }
     self.read_only = read_only;
     self
   }
 
   /// Set the read-only state of the input field.
   pub fn set_read_only(&mut self, read_only: bool, _: &mut Window, cx: &mut Context<Self>) {
+    if read_only {
+      self.finish_composition();
+    }
     self.read_only = read_only;
     cx.notify();
   }
@@ -432,6 +438,9 @@ impl InputState {
   /// disabled. The [`crate::widgets::input::Input`] chrome has its own
   /// `disabled` flag for the visual chrome; set both for a disabled field.
   pub fn disabled(mut self, disabled: bool) -> Self {
+    if disabled {
+      self.finish_composition();
+    }
     self.disabled = disabled;
     self
   }
@@ -440,6 +449,9 @@ impl InputState {
   pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
     if self.disabled == disabled {
       return;
+    }
+    if disabled {
+      self.finish_composition();
     }
     self.disabled = disabled;
     cx.notify();

@@ -168,24 +168,17 @@ impl InputState {
     }
 
     let row = self.text.offset_to_point(self.cursor()).row;
-    self.text.line_end_offset(row)
+    self.before_crlf(self.text.line_end_offset(row))
   }
 
   /// Byte offset of the first line of the selection.
   pub(crate) fn start_of_line_of_selection(
-    &mut self, window: &mut Window, cx: &mut Context<Self>,
+    &mut self, _: &mut Window, _: &mut Context<Self>,
   ) -> usize {
-    let mut offset = self.previous_boundary(self.selected_range.start.min(self.selected_range.end));
-    if self.text.char_at(offset) == Some('\r') {
-      offset += 1;
-    }
-
+    let start = self.selected_range.start.min(self.selected_range.end);
     self
-      .text_for_range(self.range_to_utf16(&(0..offset + 1)), &mut None, window, cx)
-      .unwrap_or_default()
-      .rfind('\n')
-      .map(|i| i + 1)
-      .unwrap_or(0)
+      .text
+      .line_start_offset(self.text.offset_to_point(start).row)
   }
 
   /// Get the indent string for the next line.
@@ -402,25 +395,38 @@ impl InputState {
     self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
   }
 
-  pub(crate) fn previous_boundary(&self, offset: usize) -> usize {
-    let mut offset = self.text.clip_offset(offset.saturating_sub(1), Bias::Left);
-    if let Some(ch) = self.text.char_at(offset)
-      && ch == '\r'
-    {
-      offset -= 1;
-    }
+  fn inside_crlf(&self, offset: usize) -> bool {
+    offset > 0
+      && self.text.char_at(offset) == Some('\n')
+      && self.text.char_at(offset - 1) == Some('\r')
+  }
 
-    offset
+  /// Treat a position between CR and LF as the end of the preceding line.
+  pub(crate) fn before_crlf(&self, offset: usize) -> usize {
+    if self.inside_crlf(offset) {
+      offset - 1
+    } else {
+      offset
+    }
+  }
+
+  pub(crate) fn previous_boundary(&self, offset: usize) -> usize {
+    let offset = offset.min(self.text.len());
+    if offset == 0 {
+      return 0;
+    }
+    self.before_crlf(self.text.clip_offset(offset - 1, Bias::Left))
   }
 
   pub(crate) fn next_boundary(&self, offset: usize) -> usize {
-    let mut offset = self.text.clip_offset(offset + 1, Bias::Right);
-    if let Some(ch) = self.text.char_at(offset)
-      && ch == '\r'
-    {
-      offset += 1;
+    if offset >= self.text.len() {
+      return self.text.len();
     }
-
-    offset
+    let next = self.text.clip_offset(offset + 1, Bias::Right);
+    if self.inside_crlf(next) {
+      next + 1
+    } else {
+      next
+    }
   }
 }

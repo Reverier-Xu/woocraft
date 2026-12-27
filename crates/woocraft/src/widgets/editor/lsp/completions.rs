@@ -25,7 +25,7 @@ pub trait CompletionProvider {
   ///
   /// textDocument/completion
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_completion
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_completion>
   fn completions(
     &self, text: &Rope, offset: usize, trigger: CompletionContext, window: &mut Window,
     cx: &mut Context<InputState>,
@@ -44,7 +44,7 @@ pub trait CompletionProvider {
   ///
   /// textDocument/inlineCompletion
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlineCompletion
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlineCompletion>
   fn inline_completion(
     &self, _rope: &Rope, _offset: usize, _trigger: InlineCompletionContext, _window: &mut Window,
     _cx: &mut Context<InputState>,
@@ -76,9 +76,15 @@ pub trait CompletionProvider {
   ) -> bool;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CompletionPosition {
+  revision: u64,
+  offset: usize,
+}
+
 pub(crate) struct InlineCompletion {
   /// Completion item to display as an inline completion suggestion
-  pub(crate) item: Option<InlineCompletionItem>,
+  item: Option<(CompletionPosition, InlineCompletionItem)>,
   /// Task for debouncing inline completion requests
   pub(crate) task: Task<Result<InlineCompletionResponse>>,
 }
@@ -191,6 +197,13 @@ impl InputState {
     });
   }
 
+  fn completion_position(&self) -> CompletionPosition {
+    CompletionPosition {
+      revision: self.text_revision,
+      offset: self.cursor(),
+    }
+  }
+
   /// Schedule an inline completion request after debouncing.
   pub(crate) fn schedule_inline_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     // Clear any existing inline completion on text change
@@ -200,8 +213,7 @@ impl InputState {
       return;
     };
 
-    let offset = self.cursor();
-    let text = self.text.clone();
+    let position = self.completion_position();
     let debounce = provider.inline_completion_debounce();
 
     self.inline_completion.task = cx.spawn_in(window, async move |editor, cx| {
@@ -211,8 +223,7 @@ impl InputState {
 
       // Now fetch the inline completion after the debounce period
       let task = editor.update_in(cx, |editor, window, cx| {
-        // Check if cursor has moved during debounce
-        if editor.cursor() != offset {
+        if editor.completion_position() != position {
           return None;
         }
 
@@ -226,7 +237,7 @@ impl InputState {
           selected_completion_info: None,
         };
 
-        Some(provider.inline_completion(&text, offset, trigger, window, cx))
+        Some(provider.inline_completion(&editor.text, position.offset, trigger, window, cx))
       })?;
 
       let Some(task) = task else {
@@ -236,8 +247,7 @@ impl InputState {
       let response = task.await?;
 
       editor.update_in(cx, |editor, _window, cx| {
-        // Only apply if cursor still hasn't moved
-        if editor.cursor() != offset {
+        if editor.completion_position() != position {
           return;
         }
 
@@ -250,7 +260,7 @@ impl InputState {
           InlineCompletionResponse::Array(items) => items.into_iter().next(),
           InlineCompletionResponse::List(comp_list) => comp_list.items.into_iter().next(),
         } {
-          editor.inline_completion.item = Some(item);
+          editor.inline_completion.item = Some((position, item));
           cx.notify();
         }
       })?;
@@ -262,7 +272,11 @@ impl InputState {
   /// Check if an inline completion suggestion is currently displayed.
   #[inline]
   pub(crate) fn has_inline_completion(&self) -> bool {
-    self.inline_completion.item.is_some()
+    self
+      .inline_completion
+      .item
+      .as_ref()
+      .is_some_and(|(position, _)| *position == self.completion_position())
   }
 
   /// Clear the inline completion suggestion.
@@ -276,11 +290,14 @@ impl InputState {
   pub(crate) fn accept_inline_completion(
     &mut self, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
-    let Some(completion_item) = self.inline_completion.item.take() else {
+    let Some((position, completion_item)) = self.inline_completion.item.take() else {
       return false;
     };
 
-    let cursor = self.cursor();
+    if position != self.completion_position() {
+      return false;
+    }
+    let cursor = position.offset;
     let range_utf16 = self.range_to_utf16(&(cursor..cursor));
     let completion_text = completion_item.insert_text;
     self.replace_text_in_range_silent(Some(range_utf16), &completion_text, window, cx);

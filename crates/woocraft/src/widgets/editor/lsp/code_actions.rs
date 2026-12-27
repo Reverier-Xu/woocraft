@@ -17,7 +17,7 @@ pub trait CodeActionProvider {
   ///
   /// textDocument/codeAction
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_codeAction
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_codeAction>
   fn code_actions(
     &self, state: Entity<InputState>, range: Range<usize>, window: &mut Window, cx: &mut App,
   ) -> Task<Result<Vec<CodeAction>>>;

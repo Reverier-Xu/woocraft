@@ -47,9 +47,6 @@ pub struct SearchMatcher {
   /// Monotonic revision bumped whenever `matched_ranges` is replaced. Lets
   /// render cache keys detect match updates without comparing the ranges.
   matched_ranges_revision: u64,
-  /// Is in replacing mode, if true, the next update will not reset the current
-  /// match index.
-  replacing: bool,
 }
 
 impl SearchMatcher {
@@ -65,7 +62,6 @@ impl SearchMatcher {
       matched_ranges: Rc::new(Vec::new()),
       current_match_ix: 0,
       matched_ranges_revision: 0,
-      replacing: false,
     }
   }
 
@@ -96,10 +92,7 @@ impl SearchMatcher {
     }
     self.matched_ranges = Rc::new(new_ranges);
     self.matched_ranges_revision += 1;
-    if !self.replacing {
-      self.current_match_ix = 0;
-      self.replacing = false;
-    }
+    self.current_match_ix = 0;
   }
 
   /// Update the search query and reset the current match index.
@@ -121,10 +114,6 @@ impl SearchMatcher {
   #[inline]
   fn len(&self) -> usize {
     self.matched_ranges.len()
-  }
-
-  fn peek(&self) -> Option<Range<usize>> {
-    self.matched_ranges.get(self.current_match_ix + 1).cloned()
   }
 
   fn label(&self) -> String {
@@ -174,9 +163,7 @@ impl DoubleEndedIterator for SearchMatcher {
     }
 
     self.current_match_ix -= 1;
-    let item = self.matched_ranges[self.current_match_ix].clone();
-
-    Some(item)
+    self.matched_ranges.get(self.current_match_ix).cloned()
   }
 }
 
@@ -365,58 +352,55 @@ impl SearchPanel {
   }
 
   fn replace_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let new_text = self.replace_input.read(cx).value();
-    self.matcher.replacing = true;
-    if let Some(range) = self
-      .matcher
-      .matched_ranges
-      .get(self.matcher.current_match_ix)
-      .cloned()
-    {
-      let text_state = self.editor.clone();
-
-      let next_range = self.matcher.peek().unwrap_or(range.clone());
-      cx.spawn_in(window, async move |_, cx| {
-        cx.update(|window, cx| {
-          text_state.update(cx, |state, cx| {
-            let range_utf16 = state.range_to_utf16(&range);
-            state.scroll_to(next_range.end, Some(MoveDirection::Down), cx);
-            state.replace_text_in_range_silent(Some(range_utf16), new_text.as_str(), window, cx);
-          });
-        })
-      })
-      .detach();
-    }
+    self.replace_matches(false, window, cx);
   }
 
   fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let new_text = self.replace_input.read(cx).value();
-    self.matcher.replacing = true;
-    let ranges = self.matcher.matched_ranges.clone();
-    if ranges.is_empty() {
-      return;
-    }
+    self.replace_matches(true, window, cx);
+  }
 
+  fn replace_matches(&self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let index = self.matcher.current_match_ix;
+    let ranges = self.matcher.matched_ranges.clone();
+    let Some(range) = ranges.get(index).cloned() else {
+      return;
+    };
+    let next_end = ranges.get(index + 1).unwrap_or(&range).end;
+    let new_text = self.replace_input.read(cx).value();
+    let panel = cx.entity();
     let editor = self.editor.clone();
-    cx.spawn_in(window, async move |_, cx| {
-      cx.update(|window, cx| {
-        editor.update(cx, |state, cx| {
-          // Replace from the end to avoid messing up the ranges.
+    // Editing synchronously updates this panel. Release its borrow first and
+    // discard the request if its match set is no longer current.
+    window.defer(cx, move |window, cx| {
+      let matcher = &panel.read(cx).matcher;
+      if !Rc::ptr_eq(&ranges, &matcher.matched_ranges) || matcher.text != editor.read(cx).text {
+        return;
+      }
+      editor.update(cx, |state, cx| {
+        if all {
           let mut rope = state.text.clone();
           for range in ranges.iter().rev() {
             rope.replace(range.clone(), new_text.as_str());
           }
           state.replace_text_in_range_silent(
-            Some(0..state.text.len()),
+            Some(0..state.text.len_utf16()),
             &rope.to_string(),
             window,
             cx,
           );
           state.scroll_to(0, Some(MoveDirection::Down), cx);
-        });
-      })
-    })
-    .detach();
+        } else {
+          let range_utf16 = state.range_to_utf16(&range);
+          state.scroll_to(next_end, Some(MoveDirection::Down), cx);
+          state.replace_text_in_range_silent(Some(range_utf16), new_text.as_str(), window, cx);
+        }
+      });
+      // Retain the index only for this replacement, never for a later edit.
+      panel.update(cx, |panel, cx| {
+        panel.matcher.current_match_ix = index.min(panel.matcher.len().saturating_sub(1));
+        cx.notify();
+      });
+    });
   }
 }
 
@@ -446,7 +430,7 @@ impl Render for SearchPanel {
       .container_padding(Size::Medium)
       .w_full()
       .container_gap_y(Size::Medium)
-      .bg(cx.theme().popover)
+      .bg(cx.theme().card)
       .border_b_1()
       .rounded(cx.theme().radius.half())
       .border_color(cx.theme().border)
