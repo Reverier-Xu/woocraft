@@ -356,13 +356,33 @@ impl PopupMenu {
     cx.new(|cx| f(Self::new(cx), window, cx))
   }
 
-  // Only the root observes focus leaving the whole menu tree. Unlike Escape,
-  // losing focus must not restore the action target over the new focus owner.
+  // Only the root observes focus leaving the whole menu tree.
   pub(super) fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self._focus_out = Some(cx.on_focus_out(&self.focus_handle, window, |_, _, _, cx| {
-      cx.emit(DismissEvent);
-    }));
+    self._focus_out = Some(
+      cx.on_focus_out(&self.focus_handle, window, |menu, _, window, cx| {
+        // GPUI also reports focus-out on deactivation. Restore the target only
+        // if the menu still owns focus, never over a dialog or another control.
+        if !window.is_window_active()
+          && let Some(target) = menu.focused_action_target(window, cx)
+        {
+          target.focus(window, cx);
+        }
+        cx.emit(DismissEvent);
+      }),
+    );
     self.focus_handle.focus(window, cx);
+  }
+
+  // Follow the focused branch, not a submenu merely opened by hovering.
+  // A nearer explicit action context overrides the one inherited from above.
+  fn focused_action_target(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+    if !self.focus_handle.contains_focused(window, cx) {
+      return None;
+    }
+    self
+      .active_submenu()
+      .and_then(|child| child.read(cx).focused_action_target(window, cx))
+      .or_else(|| self.action_context.clone())
   }
 
   /// Set the focus handle of the entity that handles actions.
