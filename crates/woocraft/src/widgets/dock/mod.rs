@@ -425,7 +425,7 @@ impl DockArea {
   fn handle_drag_move(
     &mut self, drag: &gpui::DragMoveEvent<DragPanel>, _window: &mut Window, cx: &mut Context<Self>,
   ) {
-    if !drag.drag(cx).belongs_to(cx.entity_id(), cx) {
+    if !drag.drag(cx).belongs_to(self, cx.entity_id(), cx) {
       return;
     }
     let position = drag.event.position;
@@ -473,16 +473,7 @@ impl DockArea {
     }
 
     if self.last_drag_hover != hovered {
-      if let Some((last_panel, last_zone)) = self.last_drag_hover.take()
-        && let Some(last_panel) = last_panel.upgrade()
-      {
-        last_panel.update(cx, |panel, cx| match last_zone {
-          TabPanelDropZone::TabBar | TabPanelDropZone::VerticalTabBar => {
-            panel.set_tab_drop_active(false, cx);
-          }
-          TabPanelDropZone::PanelContent => panel.clear_split_preview(cx),
-        });
-      }
+      self.clear_drag_hover(cx);
       self.last_drag_hover = hovered.clone();
     }
 
@@ -515,6 +506,19 @@ impl DockArea {
             }
           }
         }
+      });
+    }
+  }
+
+  fn clear_drag_hover(&mut self, cx: &mut App) {
+    if let Some((last_panel, last_zone)) = self.last_drag_hover.take()
+      && let Some(last_panel) = last_panel.upgrade()
+    {
+      last_panel.update(cx, |panel, cx| match last_zone {
+        TabPanelDropZone::TabBar | TabPanelDropZone::VerticalTabBar => {
+          panel.set_tab_drop_active(false, cx);
+        }
+        TabPanelDropZone::PanelContent => panel.clear_split_preview(cx),
       });
     }
   }
@@ -614,6 +618,8 @@ impl DockArea {
   /// See also [DockArea::dump].
   pub fn load(&mut self, state: DockAreaState, window: &mut Window, cx: &mut Context<Self>) {
     self.layout_generation += 1;
+    self.pending_drag_position = None;
+    self.clear_drag_hover(cx);
     self.pending_layout_change = false;
     self._subscriptions.clear();
     self.subscribed_panel_ids.clear();
@@ -820,11 +826,15 @@ impl DockArea {
     }
   }
 
-  fn region_tree<'a>(&'a self, region: RegionKind, cx: &'a App) -> &'a PaneTree {
+  fn region<'a>(&'a self, region: RegionKind, cx: &'a App) -> &'a DockRegion {
     match region {
-      RegionKind::Center => &self.center_region.tree,
-      _ => &self.dock(region).read(cx).region.tree,
+      RegionKind::Center => &self.center_region,
+      _ => &self.dock(region).read(cx).region,
     }
+  }
+
+  fn region_tree<'a>(&'a self, region: RegionKind, cx: &'a App) -> &'a PaneTree {
+    &self.region(region, cx).tree
   }
 
   /// Inserts `panel` into the region at `target`. If the panel lives in

@@ -17,8 +17,19 @@ impl TabInsertion {
 }
 
 impl DragPanel {
-  pub(crate) fn belongs_to(&self, area: gpui::EntityId, cx: &App) -> bool {
-    self.tab_panel.read(cx).dock_area.entity_id() == area
+  /// A drag holds its source alive even after `load` replaces the mirrors.
+  pub(crate) fn belongs_to(&self, area: &DockArea, area_id: gpui::EntityId, cx: &App) -> bool {
+    let source = self.tab_panel.read(cx);
+    if source.dock_area.entity_id() != area_id {
+      return false;
+    }
+    if let Some(node) = source.node_id {
+      let region = area.region(DockArea::region_of(source, cx), cx);
+      if region.tab_mirrors.get(&node) != Some(&self.tab_panel) {
+        return false;
+      }
+    }
+    source.panels.contains(&self.panel)
   }
 }
 
@@ -28,11 +39,14 @@ impl TabPanel {
   pub(super) fn can_drop_panel(
     &self,
   ) -> impl Fn(&dyn std::any::Any, &mut Window, &mut App) -> bool + use<> {
-    let area = self.dock_area.entity_id();
+    let area = self.dock_area.clone();
     move |item, _, cx| {
-      item
-        .downcast_ref::<DragPanel>()
-        .is_some_and(|drag| drag.belongs_to(area, cx))
+      let Some(drag) = item.downcast_ref::<DragPanel>() else {
+        return false;
+      };
+      area
+        .upgrade()
+        .is_some_and(|area| drag.belongs_to(area.read(cx), area.entity_id(), cx))
     }
   }
 
@@ -141,8 +155,7 @@ impl TabPanel {
     &mut self, drag: &DragPanel, insertion: Option<TabInsertion>, active: bool,
     window: &mut Window, cx: &mut Context<Self>,
   ) {
-    let panel = drag.panel.clone();
-    let panel_id = PanelId::from(panel.entity_id(cx));
+    let panel_id = PanelId::from(drag.panel.entity_id(cx));
     let is_same_tab = drag.tab_panel == cx.entity();
     let split_placement = if self.allows_split_drop() {
       self.will_split_placement
@@ -159,31 +172,25 @@ impl TabPanel {
       return;
     }
 
-    // Save source dock reference before detach for auto-collapse check later.
-    let source_dock = if !is_same_tab {
-      drag
-        .tab_panel
-        .read(cx)
-        .dock
-        .as_ref()
-        .and_then(|d| d.upgrade())
-    } else {
-      None
-    };
-
-    // Tree-driven target: the drop is a single `place_panel` command — the
-    // command detaches the panel from whatever region currently holds it and
-    // inserts it at the target zone. A panel dragged from a non-tree
-    // container (tiles) detaches locally first.
     if let Some(target_node) = self.node_id {
+      let Some(area) = self.dock_area.upgrade() else {
+        return;
+      };
+      let generation = area.read(cx).layout_generation;
       let region = DockArea::region_of(self, cx);
-      let source_tree_attached = is_same_tab || drag.tab_panel.read(cx).node_id.is_some();
-      if !source_tree_attached {
-        drag.tab_panel.update(cx, |view, cx| {
-          view.detach_panel(panel.clone(), window, cx);
-        });
-      }
+      let drag = drag.clone();
       self.edit_tree_later(window, cx, move |dock, window, cx| {
+        // Between release and execution the layout may be replaced, or the
+        // source panel may move or close. Check before detaching anything.
+        if dock.layout_generation != generation || !drag.belongs_to(dock, cx.entity_id(), cx) {
+          return;
+        }
+        if drag.tab_panel.read(cx).node_id.is_none() {
+          // Standalone groups aren't detached by `place_panel`.
+          drag.tab_panel.update(cx, |view, cx| {
+            view.detach_panel(drag.panel.clone(), window, cx);
+          });
+        }
         let target = match split_placement {
           Some(placement) => InsertTarget::Split {
             node: target_node,
@@ -199,10 +206,23 @@ impl TabPanel {
             activate: active,
           },
         };
-        dock.place_panel(panel, region, target, window, cx);
+        dock.place_panel(drag.panel, region, target, window, cx);
       });
       return;
     }
+
+    // Save source dock reference before detach for auto-collapse check later.
+    let panel = drag.panel.clone();
+    let source_dock = if !is_same_tab {
+      drag
+        .tab_panel
+        .read(cx)
+        .dock
+        .as_ref()
+        .and_then(|d| d.upgrade())
+    } else {
+      None
+    };
 
     // Avoid re-entering this TabPanel when reordering its own tabs.
     if is_same_tab {
