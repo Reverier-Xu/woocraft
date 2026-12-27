@@ -582,16 +582,27 @@ impl TreeState {
 }
 
 impl Render for TreeState {
-  fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let render_item = self.render_item.clone();
     let entries_len = self.model.len();
     let draggable = self.draggable;
     let entity_id = cx.entity_id();
     let bottom_gap = self.view_bottom_gap.or(self.bottom_gap);
-    let list_len = if bottom_gap.is_some() {
-      entries_len + 1
+    let row_height = self
+      .scroll_handle
+      .0
+      .borrow()
+      .base_handle
+      .bounds_for_item(0)
+      .map_or_else(
+        || Size::Medium.component_height().to_pixels(window.rem_size()),
+        |bounds| bounds.size.height,
+      );
+    let (tail_rows, padding) = crate::widgets::uniform_list_tail(bottom_gap, row_height);
+    let list_len = if entries_len == 0 {
+      0
     } else {
-      entries_len
+      entries_len.saturating_add(tail_rows)
     };
 
     uniform_list("entries", list_len, {
@@ -600,9 +611,7 @@ impl Render for TreeState {
         for ix in visible_range {
           // Render bottom gap placeholder
           if ix >= entries_len {
-            if let Some(gap) = bottom_gap {
-              items.push(div().h(gap).into_any_element());
-            }
+            items.push(div().h(row_height).into_any_element());
             continue;
           }
 
@@ -672,6 +681,7 @@ impl Render for TreeState {
     )
     .flex_grow(1.)
     .size_full()
+    .pb(padding)
     .track_scroll(&self.scroll_handle.clone())
     .with_sizing_behavior(ListSizingBehavior::Auto)
   }

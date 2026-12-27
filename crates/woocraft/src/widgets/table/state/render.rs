@@ -606,8 +606,9 @@ where
     } else {
       rows_count
     };
-    let bottom_gap = self.options.bottom_gap;
-    let render_rows_count = striped_rows_count + usize::from(bottom_gap.is_some());
+    let (tail_rows, padding) =
+      crate::widgets::uniform_list_tail(self.options.bottom_gap, row_height);
+    let render_rows_count = striped_rows_count.saturating_add(tail_rows);
     let has_right_click_target = self.right_clicked_row.is_some()
       || self.right_clicked_cell.is_some()
       || self.right_clicked_blank;
@@ -680,9 +681,7 @@ where
                     visible_range.for_each(|row_ix| {
                       // Bottom gap placeholder.
                       if row_ix >= striped_rows_count {
-                        if let Some(gap) = bottom_gap {
-                          items.push(div().h(gap).into_any_element());
-                        }
+                        items.push(div().h(row_height).into_any_element());
                         return;
                       }
 
@@ -704,6 +703,7 @@ where
                   }),
                 )
                 .size_full()
+                .pb(padding)
                 .with_decoration(scroll::VisibleRows {
                   table: cx.entity(),
                   rows_count,
