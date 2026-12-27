@@ -327,7 +327,7 @@ impl Icon {
     }
   }
 
-  /// Creates a new Entity<Icon> for use as a stateful component in views.
+  /// Creates a new `Entity<Icon>` for use as a stateful component in views.
   ///
   /// Useful when icon state needs to be managed within the app context.
   pub fn view(self, cx: &mut App) -> Entity<Icon> {

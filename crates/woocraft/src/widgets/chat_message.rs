@@ -311,7 +311,7 @@ impl ChatMessage {
   /// datetime.
   ///
   /// The header stretches to the full width of the message: a `0.125em`
-  /// [`Divider`] with `flex_1` fills the space between the name (and any
+  /// [`crate::Divider`] with `flex_1` fills the space between the name (and any
   /// labels) and the timestamp. The component formats the compact `HH:MM`
   /// display and, while the row is hovered, animates to the full ISO
   /// timestamp (`YYYY-MM-DDTHH:MM:SS±HH:MM`).

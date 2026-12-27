@@ -43,8 +43,8 @@ impl Spring {
   /// Builds a spring that reaches its target in about `response` without
   /// overshooting it.
   ///
-  /// `response` is not a duration in the sense [`Transition::new`] means one.
-  /// A spring has no end to schedule: this is the period one full oscillation
+  /// Unlike the duration passed to [`crate::Transition::new`], `response`
+  /// does not set an end time. It is the period one full oscillation
   /// would take without damping, which is the scale the motion is felt at
   /// rather than the moment it stops. The remaining fraction of a percent
   /// keeps settling past it, until it is within the tolerance
@@ -163,10 +163,10 @@ struct SpringTransition {
 
 /// Returns the current value for a spring travelling toward `target`.
 ///
-/// State is keyed by `id` exactly as [`transition`] keys its own. The first
-/// value is adopted immediately; later target changes preserve both the current
-/// position and the current velocity, so an interrupted spring is redirected
-/// rather than restarted.
+/// State is keyed by `id` exactly as [`crate::transition()`] keys its own. The
+/// first value is adopted immediately; later target changes preserve both the
+/// current position and the current velocity, so an interrupted spring is
+/// redirected rather than restarted.
 ///
 /// Call this while rendering an element, where GPUI keyed element state is
 /// available. A channel id must identify one value within that element.

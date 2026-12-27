@@ -41,7 +41,7 @@ use crate::{Size, duration};
 /// Radio renders a clickable, keyboard-accessible indicator that users
 /// interact with to make a choice. Can display an optional label and supports
 /// both click and keyboard (`Space`/`Enter`) interaction. Visually identical
-/// to [`Checkbox`] minus the center icon. Selection is the caller's
+/// to [`crate::Checkbox`] minus the center icon. Selection is the caller's
 /// responsibility: wire `checked` and `on_click` (or use [`crate::RadioGroup`])
 /// to enforce mutual exclusion.
 pub struct Radio {
