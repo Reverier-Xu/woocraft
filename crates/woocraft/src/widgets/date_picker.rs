@@ -437,17 +437,6 @@ impl DatePicker {
 
 impl RenderOnce for DatePicker {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    self.state.update(cx, |state, _| {
-      // Write back only on change to avoid a redundant state update every
-      // frame. An explicit element override wins; otherwise keep the state's
-      // value so `DatePickerState::number_of_months` is not overwritten.
-      if let Some(number_of_months) = self.number_of_months
-        && state.number_of_months != number_of_months
-      {
-        state.number_of_months = number_of_months;
-      }
-    });
-
     let state_view = self.state.read(cx);
     let show_clean = self.cleanable && state_view.date.is_some() && !self.disabled;
     let placeholder = self.placeholder.clone().unwrap_or_else(placeholder_text);

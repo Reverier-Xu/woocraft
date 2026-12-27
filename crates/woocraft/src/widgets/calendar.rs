@@ -313,10 +313,10 @@ impl CalendarState {
   }
 
   /// Stop the visible window at December of Jiff's last year.
-  fn visible_months(&self) -> usize {
+  fn visible_months(&self, override_count: Option<usize>) -> usize {
     let years = (i32::from(CivilDate::MAX.year()) - self.current_year) as usize;
-    self
-      .number_of_months
+    override_count
+      .unwrap_or(self.number_of_months)
       .clamp(1, years * 12 + 13 - usize::from(self.current_month))
   }
 
@@ -336,11 +336,9 @@ impl CalendarState {
 
   /// Rebuilds the cached day grids when the visible month window changed.
   ///
-  /// Called from `Calendar::render`; the key comparison picks up every mutation
-  /// of `current_year`/`current_month`/`number_of_months`, including direct
-  /// field writes from click handlers. Never notifies.
-  fn sync_days_cache(&mut self) {
-    let count = self.visible_months();
+  /// Key the grids by the effective count, leaving the state default intact.
+  fn sync_days_cache(&mut self, override_count: Option<usize>) {
+    let count = self.visible_months(override_count);
     let key = (self.current_year, self.current_month, count);
     if self.days_cache.key == key {
       return;
@@ -532,7 +530,7 @@ impl Calendar {
     let current_year = state.current_year;
     let view_mode = state.view_mode;
     let disable_month_nav = view_mode.is_month();
-    let number_of_months = state.visible_months();
+    let number_of_months = state.days().len();
     let multiple_months = number_of_months > 1;
 
     h_flex()
@@ -850,14 +848,7 @@ impl RenderOnce for Calendar {
     let view_mode = self.state.read(cx).view_mode;
     let spacing = cx.theme().spacing;
     self.state.update(cx, |state, _| {
-      // An explicit element override wins; otherwise keep the state's value so
-      // `set_number_of_months` is not overwritten by the element default.
-      if let Some(number_of_months) = self.number_of_months
-        && state.number_of_months != number_of_months
-      {
-        state.number_of_months = number_of_months;
-      }
-      state.sync_days_cache();
+      state.sync_days_cache(self.number_of_months);
     });
 
     v_flex()

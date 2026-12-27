@@ -137,8 +137,11 @@ pub struct TreeState {
   pub multi_selectable: bool,
   /// Whether drag-to-reorder is enabled.
   pub draggable: bool,
-  /// Optional bottom gap for scrolling past the last element.
+  /// Default gap for scrolling past the last element.
   bottom_gap: Option<Pixels>,
+  /// Supplied by `Tree` on each render, including `None` to restore the
+  /// default.
+  view_bottom_gap: Option<Pixels>,
 }
 
 impl Focusable for TreeState {
@@ -163,6 +166,7 @@ impl TreeState {
       multi_selectable: false,
       draggable: false,
       bottom_gap: None,
+      view_bottom_gap: None,
     }
   }
 
@@ -583,7 +587,7 @@ impl Render for TreeState {
     let entries_len = self.model.len();
     let draggable = self.draggable;
     let entity_id = cx.entity_id();
-    let bottom_gap = self.bottom_gap;
+    let bottom_gap = self.view_bottom_gap.or(self.bottom_gap);
     let list_len = if bottom_gap.is_some() {
       entries_len + 1
     } else {
@@ -734,8 +738,7 @@ impl Tree {
     self
   }
 
-  /// Set a bottom gap (in pixels) so the user can scroll past the last
-  /// element.
+  /// Override the state's bottom gap (in pixels) for this view.
   pub fn bottom_gap(mut self, gap: impl Into<Pixels>) -> Self {
     self.bottom_gap = Some(gap.into());
     self
@@ -770,9 +773,7 @@ impl RenderOnce for Tree {
       ) {
         state.blank_context_menu_builder = blank_context_menu_builder;
       }
-      if bottom_gap.is_some() && state.bottom_gap != bottom_gap {
-        state.bottom_gap = bottom_gap;
-      }
+      state.view_bottom_gap = bottom_gap;
     });
 
     let tree_view = self.state.clone();

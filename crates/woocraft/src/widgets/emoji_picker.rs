@@ -69,7 +69,7 @@ pub struct EmojiPicker {
   on_select: Option<EmojiSelectHandler>,
   on_open_change: Option<OpenChangeHandler>,
   columns: usize,
-  emojis: Option<Rc<Vec<FluentEmoji>>>,
+  emojis: Option<Vec<FluentEmoji>>,
 }
 
 impl EmojiPicker {
@@ -168,7 +168,7 @@ impl EmojiPicker {
   /// compared by value when synced, so rebuilding the same collection across
   /// renders does not reset the grid.
   pub fn emojis(mut self, emojis: impl IntoIterator<Item = FluentEmoji>) -> Self {
-    self.emojis = Some(Rc::new(emojis.into_iter().collect()));
+    self.emojis = Some(emojis.into_iter().collect());
     self
   }
 }
@@ -252,7 +252,7 @@ struct EmojiPickerBody {
   id: SharedString,
   size: Size,
   columns: usize,
-  all: Rc<Vec<FluentEmoji>>,
+  custom_emojis: Option<Vec<FluentEmoji>>,
   categories: Rc<Vec<EmojiCategory>>,
   active_category: EmojiCategory,
   query: String,
@@ -278,7 +278,7 @@ impl EmojiPickerBody {
         cx.notify();
       }
     });
-    let all = Rc::new(FluentEmoji::all().to_vec());
+    let all = FluentEmoji::all();
     let categories = Rc::new(
       EmojiCategory::all()
         .iter()
@@ -302,7 +302,7 @@ impl EmojiPickerBody {
       id,
       size: Size::Medium,
       columns: DEFAULT_COLUMNS,
-      all,
+      custom_emojis: None,
       categories,
       active_category,
       query: String::new(),
@@ -319,7 +319,7 @@ impl EmojiPickerBody {
   /// Syncs the options supplied by the owning [`EmojiPicker`]. Returns `true`
   /// when anything affecting the visible grid changed.
   fn sync(
-    &mut self, size: Size, columns: usize, emojis: Option<Rc<Vec<FluentEmoji>>>, rem_size: Pixels,
+    &mut self, size: Size, columns: usize, emojis: Option<Vec<FluentEmoji>>, rem_size: Pixels,
     cx: &mut Context<Self>,
   ) -> bool {
     let mut changed = false;
@@ -333,11 +333,8 @@ impl EmojiPickerBody {
       self.columns = columns;
       changed = true;
     }
-    if let Some(emojis) = emojis
-      && !Rc::ptr_eq(&self.all, &emojis)
-      && self.all.as_slice() != emojis.as_slice()
-    {
-      self.all = emojis;
+    if self.custom_emojis != emojis {
+      self.custom_emojis = emojis;
       self.rebuild_categories();
       changed = true;
     }
@@ -351,14 +348,19 @@ impl EmojiPickerBody {
     changed
   }
 
+  fn emojis(&self) -> &[FluentEmoji] {
+    self.custom_emojis.as_deref().unwrap_or(FluentEmoji::all())
+  }
+
   /// Recomputes which categories have any emoji in the current source set and
   /// keeps the active category valid.
   fn rebuild_categories(&mut self) {
+    let emojis = self.emojis();
     self.categories = Rc::new(
       EmojiCategory::all()
         .iter()
         .copied()
-        .filter(|category| self.all.iter().any(|emoji| emoji.category() == *category))
+        .filter(|category| emojis.iter().any(|emoji| emoji.category() == *category))
         .collect(),
     );
     if !self.categories.contains(&self.active_category) {
@@ -373,7 +375,7 @@ impl EmojiPickerBody {
     let query = self.input.read(cx).value().trim().to_lowercase();
     let filtered: Vec<FluentEmoji> = if query.is_empty() {
       self
-        .all
+        .emojis()
         .iter()
         .copied()
         .filter(|emoji| emoji.category() == self.active_category)
@@ -381,7 +383,7 @@ impl EmojiPickerBody {
     } else {
       let spaced = query.replace('-', " ");
       self
-        .all
+        .emojis()
         .iter()
         .copied()
         .filter(|emoji| {

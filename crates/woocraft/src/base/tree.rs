@@ -8,7 +8,7 @@ use gpui::SharedString;
 
 use crate::IconName;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct TreeItemState {
   expanded: bool,
   disabled: bool,
@@ -163,6 +163,17 @@ impl TreeItem {
     self.state.borrow().expanded
   }
 
+  /// Copy the whole subtree without sharing mutable state between models.
+  fn clone_for_model(&self) -> Self {
+    Self {
+      id: self.id.clone(),
+      label: self.label.clone(),
+      icon: self.icon,
+      children: self.children.iter().map(Self::clone_for_model).collect(),
+      state: Rc::new(self.state.as_ref().clone()),
+    }
+  }
+
   /// Shallow copy used for flattened [`TreeEntry`] values: clones scalars,
   /// shares the `Rc`-held state, and drops children so a rebuild stays O(1)
   /// per entry instead of deep-cloning subtrees.
@@ -216,7 +227,8 @@ impl TreeItem {
 }
 
 /// Tree model for flattening, expansion and selection state.
-#[derive(Clone, Default)]
+/// Clones have independent item state and visible entries.
+#[derive(Default)]
 pub struct TreeModel {
   roots: Vec<TreeItem>,
   entries: Vec<TreeEntry>,
@@ -240,6 +252,22 @@ pub struct TreeModel {
   ancestor_guide_flags: Vec<bool>,
   /// Start/end offsets of each entry's slice in `ancestor_guide_flags`.
   ancestor_guide_ranges: Vec<(usize, usize)>,
+}
+
+impl Clone for TreeModel {
+  fn clone(&self) -> Self {
+    let mut model = Self {
+      roots: self.roots.iter().map(TreeItem::clone_for_model).collect(),
+      multi_selectable: self.multi_selectable,
+      ..Self::default()
+    };
+    // Bind the flattened entries to the new roots, then restore the selection
+    // at the same indices in the identical projection.
+    model.rebuild_entries();
+    model.selected_ix = self.selected_ix;
+    model.selected_indices = self.selected_indices.clone();
+    model
+  }
 }
 
 impl TreeModel {
