@@ -234,15 +234,8 @@ impl SyntaxColors {
   /// fraction of the chroma — so a comment recedes instead of occupying a hue
   /// of its own.
   pub fn from_tokens(tokens: &ThemeTokens, is_dark: bool) -> Self {
-    // The chroma ceiling is shared by all forty tokens and depends only on the
-    // syntax hue set and the two mode tones; solve it once and reuse it, so
-    // `from_tokens` does not run the gamut solver forty times.
-    let text_chroma = tokens.text_chroma(is_dark);
-    Self::from_token_colors(
-      &tokens.syntax,
-      |hue| tokens.syntax_color_with_chroma(hue, text_chroma, is_dark),
-      |hue| tokens.comment_color_with_chroma(hue, text_chroma, is_dark),
-    )
+    let (syntax, comment) = tokens.syntax_inks(is_dark, None);
+    Self::from_token_colors(&tokens.syntax, syntax, comment)
   }
 
   /// Builds the token styles for one mode on a decorated surface (a diff line
@@ -250,12 +243,8 @@ impl SyntaxColors {
   /// glyph's tone for [`woocraft_colors::Contrast::BODY_TEXT`] against
   /// `surface` rather than against the page.
   pub fn from_tokens_on_surface(tokens: &ThemeTokens, is_dark: bool, surface: Hsla) -> Self {
-    let text_chroma = tokens.text_chroma(is_dark);
-    Self::from_token_colors(
-      &tokens.syntax,
-      |hue| tokens.syntax_color_on_surface(hue, text_chroma, surface),
-      |hue| tokens.comment_color_on_surface(hue, text_chroma, surface),
-    )
+    let (syntax, comment) = tokens.syntax_inks(is_dark, Some(surface));
+    Self::from_token_colors(&tokens.syntax, syntax, comment)
   }
 
   fn from_token_colors(

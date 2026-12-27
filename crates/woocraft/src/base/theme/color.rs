@@ -493,10 +493,7 @@ impl ThemeTokens {
   /// A syntax color for `hue` at a *precomputed* text chroma.
   ///
   /// [`Self::syntax_color_in_mode`] recomputes [`Self::text_chroma`] on every
-  /// call, which runs the gamut solver once per syntax token. Building all
-  /// forty tokens (see [`crate::SyntaxColors`]) hoists that one chroma ceiling
-  /// computation and passes it here instead, so the solver runs once per theme
-  /// construction rather than forty times.
+  /// call. Use this method when the chroma ceiling is already available.
   pub fn syntax_color_with_chroma(&self, hue: f32, chroma: f64, is_dark: bool) -> Hsla {
     self.text_color_in_mode(hue, chroma, is_dark)
   }
@@ -536,17 +533,17 @@ impl ThemeTokens {
     text_color_on(hct_of_hsla(surface), hue, f64::from(self.chroma))
   }
 
-  /// A syntax color for `hue` on an arbitrary surface, keeping the token's
-  /// hue/chroma and solving the tone for [`Contrast::BODY_TEXT`] against
-  /// `surface`. Used by diff views, where decorated rows sit on their own wash
-  /// rather than on the page.
-  pub(crate) fn syntax_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
-    text_color_on(hct_of_hsla(surface), hue, chroma)
-  }
-
-  /// The comment derivation of [`Self::syntax_color_on_surface`].
-  pub(crate) fn comment_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
-    self.syntax_color_on_surface(hue, chroma * COMMENT_CHROMA, surface)
+  /// Resolve the surface and chroma budget once for a full palette. Diff
+  /// washes override the page but share its budget for code and comments.
+  pub(crate) fn syntax_inks(
+    &self, is_dark: bool, surface: Option<Hsla>,
+  ) -> (impl Fn(f32) -> Hsla, impl Fn(f32) -> Hsla) {
+    let surface = surface.map_or_else(|| self.page(is_dark), hct_of_hsla);
+    let chroma = self.text_chroma(is_dark);
+    (
+      move |hue| text_color_on(surface, hue, chroma),
+      move |hue| text_color_on(surface, hue, chroma * COMMENT_CHROMA),
+    )
   }
 
   /// The tone semantic fills use in the given mode.
@@ -2260,12 +2257,13 @@ mod tests {
     let page = ThemeColors::from_tokens(tokens, true).editor_background;
     let hue = tokens.syntax.keyword;
     let chroma = tokens.text_chroma(true);
+    let (syntax, comment) = tokens.syntax_inks(true, Some(page));
     // The uncorrected continuous solve rounds to #747474, only 4.493:1.
     for ink in [
       tokens.syntax_color_with_chroma(hue, chroma, true),
       tokens.comment_color_with_chroma(hue, chroma, true),
-      tokens.syntax_color_on_surface(hue, chroma, page),
-      tokens.comment_color_on_surface(hue, chroma, page),
+      syntax(hue),
+      comment(hue),
     ] {
       assert!(ratio(ink, page) >= Contrast::BODY_TEXT);
     }
