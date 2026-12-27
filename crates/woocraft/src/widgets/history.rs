@@ -151,33 +151,26 @@ where
     self.redos.clear();
   }
 
+  // A group is contiguous at the top of either stack. Transfer in pop order
+  // so the inverse operation replays the same group in reverse.
+  fn transfer_group(from: &mut Vec<I>, to: &mut Vec<I>) -> Option<Vec<I>> {
+    let first = from.pop()?;
+    let version = first.version();
+    let mut changes = vec![first];
+    while let Some(change) = from.pop_if(|change| change.version() == version) {
+      changes.push(change);
+    }
+    to.extend_from_slice(&changes);
+    Some(changes)
+  }
+
   /// Undo the last change and return the changes that were undone.
   pub fn undo(&mut self) -> Option<Vec<I>> {
-    let first_change = self.undos.pop()?;
-    let version = first_change.version();
-    let mut changes = vec![first_change.clone()];
-    // Versions are pushed in non-decreasing order (and `retain` in `push`
-    // preserves that), so all entries sharing a version are contiguous at the
-    // top of the stack: pop while the top entry still matches instead of
-    // rescanning the whole stack per popped entry.
-    while self.undos.last().is_some_and(|c| c.version() == version) {
-      changes.push(self.undos.pop().unwrap());
-    }
-
-    self.redos.extend(changes.clone());
-    Some(changes)
+    Self::transfer_group(&mut self.undos, &mut self.redos)
   }
 
   /// Redo the last undone change and return the changes that were redone.
   pub fn redo(&mut self) -> Option<Vec<I>> {
-    let first_change = self.redos.pop()?;
-    let version = first_change.version();
-    let mut changes = vec![first_change.clone()];
-    // See `undo`: same-version entries are contiguous at the top.
-    while self.redos.last().is_some_and(|c| c.version() == version) {
-      changes.push(self.redos.pop().unwrap());
-    }
-    self.undos.extend(changes.clone());
-    Some(changes)
+    Self::transfer_group(&mut self.redos, &mut self.undos)
   }
 }
