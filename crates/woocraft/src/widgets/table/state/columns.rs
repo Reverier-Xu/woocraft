@@ -56,11 +56,19 @@ where
           width,
           preview_width: None,
           bounds,
-          group_name: SharedString::from(format!("resizable-handle:{col_ix}")),
+          group_name: SharedString::from(format!("resizable-handle:{}", column.key)),
           column,
         }
       })
       .collect();
+    // Reattach the preview only if the same column is still resizable.
+    if let Some(group) = self.resizing_group(cx) {
+      group.preview_width = old
+        .iter()
+        .find(|previous| previous.column.key == group.column.key)
+        .and_then(|previous| previous.preview_width)
+        .map(|width| width.clamp(group.column.min_width, group.column.max_width));
+    }
     self.pending_auto_detect_col_width = self.options.auto_detect_col_width && needs_measurement;
     self.rebuild_column_order();
     self.remap_columns(&old);
@@ -128,16 +136,13 @@ where
       let column = self.col_groups[col_ix].column.clone();
       if let Some(width) = self.manual_col_widths.get(&column.key).copied() {
         self.col_groups[col_ix].width = width;
-        self.col_groups[col_ix].preview_width = None;
         continue;
       }
       if let Some(width) = column.auto_width {
         self.col_groups[col_ix].width = width;
-        self.col_groups[col_ix].preview_width = None;
         continue;
       }
       self.col_groups[col_ix].width = self.estimate_column_width(col_ix, &column, window, cx);
-      self.col_groups[col_ix].preview_width = None;
     }
 
     self.pending_auto_detect_col_width = false;
@@ -173,45 +178,46 @@ where
     count.saturating_sub(1).max(1)
   }
 
-  /// Resizes column `ix` to `size`, clamped to the column's min/max width.
-  pub(super) fn resize_cols(
-    &mut self, ix: usize, size: Pixels, _: &mut Window, cx: &mut Context<Self>,
-  ) {
-    if !self.col_resizable {
-      return;
+  /// Resolve the drag against both the projection and the live delegate. Once
+  /// canceled, a drag cannot resume if a removed key later reappears.
+  pub(super) fn resizing_group(&mut self, cx: &App) -> Option<&mut ColGroup> {
+    let key = self.resizing_col.as_ref()?;
+    let count = self.col_groups.len();
+    if let Some((ix, group)) = self
+      .col_groups
+      .iter_mut()
+      .enumerate()
+      .find(|(_, group)| group.column.key == *key)
+    {
+      if self.col_resizable && group.is_resizable() && self.delegate.columns_count(cx) == count {
+        let current = self.delegate.column(ix, cx);
+        if current.key == *key && current.resizable {
+          return Some(group);
+        }
+      }
+      group.preview_width = None;
     }
-
-    let Some(col_group) = self.col_groups.get_mut(ix) else {
-      return;
-    };
-
-    if !col_group.is_resizable() {
-      return;
-    }
-
-    let new_width = size.clamp(col_group.column.min_width, col_group.column.max_width);
-
-    if col_group.current_width() != new_width {
-      col_group.preview_width = Some(new_width);
-      cx.notify();
-    }
+    self.resizing_col = None;
+    None
   }
 
-  pub(super) fn commit_resized_columns(&mut self, cx: &mut Context<Self>) {
-    let mut changed = false;
-    for col_group in &mut self.col_groups {
-      if col_group.commit_preview_width() {
-        if self.options.auto_detect_col_width {
-          self
-            .manual_col_widths
-            .insert(col_group.column.key.clone(), col_group.width);
-        }
-        changed = true;
-      }
+  pub(super) fn finish_resize(&mut self, cx: &mut Context<Self>) {
+    if self.resizing_col.is_none() {
+      return;
     }
-
+    cx.notify();
+    let Some(group) = self.resizing_group(cx) else {
+      return;
+    };
+    let changed = group.commit_preview_width();
+    let key = group.column.key.clone();
+    let width = group.width;
+    self.resizing_col = None;
     if !changed {
       return;
+    }
+    if self.options.auto_detect_col_width {
+      self.manual_col_widths.insert(key, width);
     }
 
     let new_widths = self
@@ -220,7 +226,6 @@ where
       .map(ColGroup::current_width)
       .collect();
     cx.emit(TableEvent::ColumnWidthsChanged(new_widths));
-    cx.notify();
   }
 
   pub(super) fn perform_sort(

@@ -3,6 +3,8 @@
 use super::*;
 use crate::{ScrollbarHandle, widgets::WheelRoute};
 
+const RESIZE_HANDLE_SIZE: Pixels = px(2.);
+
 impl<D> TableState<D>
 where
   D: TableDelegate,
@@ -56,35 +58,29 @@ where
   fn render_resize_handle(
     &self, ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) -> impl IntoElement {
-    const HANDLE_SIZE: Pixels = px(2.);
-
-    let resizable = self.col_resizable
-      && self
-        .col_groups
-        .get(ix)
-        .map(|col| col.is_resizable())
-        .unwrap_or(false);
-    if !resizable {
-      return div().into_any_element();
-    }
-
-    let Some(group_id) = self.col_groups.get(ix).map(|col| col.group_name.clone()) else {
+    let Some(group) = self
+      .col_groups
+      .get(ix)
+      .filter(|group| self.col_resizable && group.is_resizable())
+    else {
       return div().into_any_element();
     };
-    let handle_color = if self.resizing_col == Some(ix) {
+    let group_id = group.group_name.clone();
+    let view = cx.entity();
+    let handle_color = if self.resizing_col.as_ref() == Some(&group.column.key) {
       cx.theme().primary
     } else {
       cx.theme().border
     };
 
     h_flex()
-      .id(("resizable-handle", ix))
+      .id(group_id.clone())
       .group(group_id.clone())
       .occlude()
       .cursor_col_resize()
       .h_full()
-      .w(HANDLE_SIZE)
-      .ml(-(HANDLE_SIZE))
+      .w(RESIZE_HANDLE_SIZE)
+      .ml(-RESIZE_HANDLE_SIZE)
       .justify_end()
       .items_center()
       .child(
@@ -95,50 +91,19 @@ where
           .group_hover(&group_id, |this| this.bg(handle_color).h_full())
           .w(px(1.)),
       )
-      .on_drag_move(
-        cx.listener(move |view, e: &DragMoveEvent<ResizeColumn>, window, cx| {
-          match e.drag(cx) {
-            ResizeColumn((entity_id, ix)) => {
-              if cx.entity_id() != *entity_id {
-                return;
-              }
-
-              let ix = *ix;
-              view.resizing_col = Some(ix);
-
-              let col_group = view
-                .col_groups
-                .get(ix)
-                .expect("BUG: invalid col index")
-                .clone();
-
-              view.resize_cols(
-                ix,
-                e.event.position.x - HANDLE_SIZE - col_group.bounds.left(),
-                window,
-                cx,
-              );
-
-              // scroll the table if the drag is near the edge
-              view.scroll_table_by_col_resizing(e.event.position, &col_group);
-            }
-          };
-        }),
-      )
-      .on_drag(ResizeColumn((cx.entity_id(), ix)), |drag, _, _, cx| {
-        cx.stop_propagation();
-        cx.new(|_| drag.clone())
-      })
-      .on_mouse_up_out(
-        MouseButton::Left,
-        cx.listener(|view, _, _, cx| {
-          if view.resizing_col.is_none() {
-            return;
-          }
-
-          view.resizing_col = None;
-          view.commit_resized_columns(cx);
-        }),
+      .on_drag(
+        ResizeColumn {
+          entity_id: cx.entity_id(),
+          key: group.column.key.clone(),
+        },
+        move |drag, _, _, cx| {
+          cx.stop_propagation();
+          view.update(cx, |table, cx| {
+            table.resizing_col = Some(drag.key.clone());
+            cx.notify();
+          });
+          cx.new(|_| drag.clone())
+        },
       )
       .into_any_element()
   }
@@ -286,10 +251,14 @@ where
       // anchoring.
       .on_prepaint({
         let view = cx.entity().clone();
+        let key = col_group.column.key.clone();
         move |bounds, _, cx| {
           view.update(cx, |r, _| {
-            if r.col_groups[col_ix].bounds != bounds {
-              r.col_groups[col_ix].bounds = bounds;
+            if let Some(group) = r.col_groups.get_mut(col_ix)
+              && group.column.key == key
+              && group.bounds != bounds
+            {
+              group.bounds = bounds;
             }
           })
         }
@@ -420,7 +389,6 @@ where
     &mut self, row_ix: usize, rows_count: usize, order: Rc<columns::ColumnOrder>,
     col_sizes: Rc<Vec<gpui::Size<Pixels>>>, window: &mut Window, cx: &mut Context<Self>,
   ) -> Stateful<Div> {
-    let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
     let is_stripe_row = self.options.stripe && !row_ix.is_multiple_of(2);
     let is_selected = self.selected_row() == Some(row_ix);
     let view = cx.entity().clone();
@@ -522,41 +490,12 @@ where
           this.on_row_left_click(e, row_ix, window, cx);
         }))
     } else {
-      // Fake rows fill the rest of the table space.
-      self
-        .delegate
-        .render_tr(row_ix, window, cx)
+      // Stripe padding has no delegate row or cells.
+      div()
+        .id(("table-stripe", row_ix))
         .w_full()
         .h(row_height)
         .when(is_stripe_row, |this| this.bg(cx.theme().table_even()))
-        .when(self.cell_selectable, |this| {
-          // Empty row selector cell for fake rows.
-          this.child(
-            div()
-              .w_3()
-              .h_full()
-              .flex_shrink_0()
-              .component_size(self.options.size),
-          )
-        })
-        .children(
-          order
-            .fixed
-            .iter()
-            .map(|&col_ix| self.render_cell(None, col_ix, window, cx)),
-        )
-        .child(
-          h_flex()
-            .flex_1()
-            .h_full()
-            .overflow_hidden()
-            .children(order.scrolled.iter().map(|&col_ix| {
-              self
-                .render_cell(None, col_ix, window, cx)
-                .left(horizontal_scroll_handle.offset().x)
-            })),
-        )
-        .child(self.delegate.render_last_empty_col(window, cx))
     }
   }
 
@@ -640,6 +579,10 @@ where
     }
     let rows_count = self.delegate.rows_count(cx);
     let loading = self.delegate.loading(cx);
+    if rows_count == 0 || loading {
+      self.last_rows_count = rows_count;
+      self.update_visible_range_if_need(0..0, Axis::Vertical, window, cx);
+    }
     let bordered = self.options.bordered;
 
     let row_height = self
@@ -658,17 +601,13 @@ where
     let actual_height = row_height * rows_count as f32;
     let extra_rows_count =
       self.calculate_extra_rows_needed(total_height, actual_height, row_height);
-    let render_rows_count = if self.options.stripe {
+    let striped_rows_count = if self.options.stripe {
       rows_count + extra_rows_count
     } else {
       rows_count
     };
     let bottom_gap = self.options.bottom_gap;
-    let render_rows_count = if bottom_gap.is_some() {
-      render_rows_count + 1
-    } else {
-      render_rows_count
-    };
+    let render_rows_count = striped_rows_count + usize::from(bottom_gap.is_some());
     let has_right_click_target = self.right_clicked_row.is_some()
       || self.right_clicked_cell.is_some()
       || self.right_clicked_blank;
@@ -735,33 +674,12 @@ where
                   cx.processor(move |table, visible_range: Range<usize>, window, cx| {
                     let col_sizes = table.scrolled_col_sizes(&order.scrolled);
 
-                    table.load_more_if_need(rows_count, visible_range.end, window, cx);
-                    table.update_visible_range_if_need(
-                      visible_range.clone(),
-                      Axis::Vertical,
-                      window,
-                      cx,
-                    );
-
-                    // Clamp the scroll position only when the data has shrunk:
-                    // the uniform list row count includes stripe/gap padding
-                    // rows, so `visible_range.end > rows_count` is the common
-                    // case and must not re-trigger scrolling every frame.
-                    let data_shrunk = rows_count < table.last_rows_count;
-                    table.last_rows_count = rows_count;
-                    if data_shrunk && visible_range.end > rows_count {
-                      table.scroll_to_row(
-                        std::cmp::min(visible_range.start, rows_count.saturating_sub(1)),
-                        cx,
-                      );
-                    }
-
                     let mut items =
                       Vec::with_capacity(visible_range.end.saturating_sub(visible_range.start));
 
                     visible_range.for_each(|row_ix| {
                       // Bottom gap placeholder.
-                      if row_ix >= rows_count + extra_rows_count {
+                      if row_ix >= striped_rows_count {
                         if let Some(gap) = bottom_gap {
                           items.push(div().h(gap).into_any_element());
                         }
@@ -786,6 +704,10 @@ where
                   }),
                 )
                 .size_full()
+                .with_decoration(scroll::VisibleRows {
+                  table: cx.entity(),
+                  rows_count,
+                })
                 .with_sizing_behavior(ListSizingBehavior::Auto)
                 .track_scroll(&self.vertical_scroll_handle.clone()),
               ),
@@ -839,6 +761,40 @@ where
         vertical_wheel_handle.offset().y,
       )
     })
+    // Listen once on the table: a rebuild can remove every resize handle.
+    .on_drag_move(
+      cx.listener(|table, event: &DragMoveEvent<ResizeColumn>, window, cx| {
+        let drag = event.drag(cx);
+        if drag.entity_id != cx.entity_id() {
+          return;
+        }
+        let Some(group) = table
+          .resizing_group(cx)
+          .filter(|group| group.column.key == drag.key)
+        else {
+          cx.stop_active_drag(window);
+          cx.notify();
+          return;
+        };
+        let bounds = group.bounds;
+        let width = (event.event.position.x - RESIZE_HANDLE_SIZE - bounds.left())
+          .clamp(group.column.min_width, group.column.max_width);
+        if group.current_width() != width {
+          group.preview_width = Some(width);
+          cx.notify();
+        }
+        table.scroll_table_by_col_resizing(event.event.position, bounds);
+      }),
+    )
+    .capture_any_mouse_up(cx.listener(|table, event: &gpui::MouseUpEvent, _, cx| {
+      if event.button == MouseButton::Left {
+        table.finish_resize(cx);
+      }
+    }))
+    .on_mouse_up_out(
+      MouseButton::Left,
+      cx.listener(|table, _, _, cx| table.finish_resize(cx)),
+    )
     .key_context("Table")
     .track_focus(&self.focus_handle)
     .on_action(cx.listener(Self::action_cancel))

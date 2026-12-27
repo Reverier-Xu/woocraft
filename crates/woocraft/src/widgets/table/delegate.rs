@@ -155,7 +155,8 @@ pub trait TableDelegate: Sized + 'static {
     h_flex().w(cx.theme().spacing.sm).h_full().flex_shrink_0()
   }
 
-  /// Called when the visible range of the rows changed.
+  /// Called when the visible range of data rows changes. Stripe padding and
+  /// the bottom gap are excluded; the range may be empty.
   ///
   /// NOTE: Make sure this method is fast, because it will be called frequently.
   ///

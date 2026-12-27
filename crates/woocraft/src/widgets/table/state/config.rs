@@ -150,6 +150,7 @@ where
       || self.col_groups.iter().enumerate().any(|(ix, group)| {
         let column = self.delegate.column(ix, cx);
         group.column.key != column.key
+          || group.column.resizable != column.resizable
           || group.column.selectable != column.selectable
           || group.column.fixed != column.fixed
       });

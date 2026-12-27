@@ -175,8 +175,8 @@ pub struct TableState<D: TableDelegate> {
   right_clicked_blank: bool,
   pub(crate) blank_context_menu_builder: Option<TableBlankContextMenuBuilder<D>>,
 
-  /// The column index that is being resized.
-  resizing_col: Option<usize>,
+  /// The stable key of the column being resized.
+  resizing_col: Option<SharedString>,
   pending_auto_detect_col_width: bool,
   manual_col_widths: HashMap<SharedString, Pixels>,
 

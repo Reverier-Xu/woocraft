@@ -105,7 +105,7 @@ where
 
   /// Scroll table when mouse position is near the edge of the table bounds.
   pub(super) fn scroll_table_by_col_resizing(
-    &mut self, mouse_position: Point<Pixels>, col_group: &ColGroup,
+    &mut self, mouse_position: Point<Pixels>, col_bounds: Bounds<Pixels>,
   ) {
     // Past the right edge there is nothing to scroll towards.
     if mouse_position.x > self.bounds.right() {
@@ -113,7 +113,6 @@ where
     }
 
     let mut offset = self.horizontal_scroll_handle.offset();
-    let col_bounds = col_group.bounds;
 
     if mouse_position.x < self.bounds.left() && col_bounds.right() < self.bounds.left() + px(20.) {
       offset.x += px(1.);
