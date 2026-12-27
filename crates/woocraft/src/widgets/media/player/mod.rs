@@ -312,6 +312,10 @@ pub struct Player {
   /// negotiation can only *succeed* on Linux, where the GL path exists.
   #[cfg(target_os = "linux")]
   negotiated_logged: bool,
+  /// The public attach API only receives a window. Keep weak UI handles so
+  /// each attachment can deliver its own asynchronous render-thread status.
+  #[cfg(target_os = "linux")]
+  composition_ui: (gpui::WeakEntity<Self>, gpui::AsyncApp),
   /// The attached GL pipeline, on platforms that carry it (Linux). `None`
   /// while unattached.
   #[cfg(target_os = "linux")]
@@ -323,7 +327,7 @@ pub struct Player {
   /// never come; these are replayed on the first successful attach. Only the
   /// composition transport defers loads, so this is Linux-only.
   #[cfg(target_os = "linux")]
-  pending_loads: Vec<PendingLoad>,
+  pending_loads: std::cell::Cell<Vec<PendingLoad>>,
   /// A surface detached without its window, waiting to be removed from the
   /// composition tree at the next window-having call — or by the window's own
   /// destruction, which frees it regardless. At most one entry; see

@@ -4,7 +4,7 @@ use super::*;
 
 impl Player {
   /// The tracks of the current entry, from the cached snapshot. The snapshot
-  /// is refreshed on mpv track/selection events (see [`Self::refresh_tracks`]),
+  /// is refreshed on mpv track and selection events,
   /// so a render clones the `Arc` instead of reading mpv synchronously.
   pub fn tracks(&self) -> Arc<Vec<Track>> {
     Arc::clone(&self.tracks)

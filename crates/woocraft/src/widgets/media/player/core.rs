@@ -42,9 +42,11 @@ impl Player {
       #[cfg(target_os = "linux")]
       negotiated_logged: false,
       #[cfg(target_os = "linux")]
+      composition_ui: (cx.weak_entity(), cx.to_async()),
+      #[cfg(target_os = "linux")]
       composition: None,
       #[cfg(target_os = "linux")]
-      pending_loads: Vec::new(),
+      pending_loads: Default::default(),
       #[cfg(target_os = "linux")]
       stale_surface: None,
       shutdown: Arc::new(AtomicBool::new(false)),
@@ -63,7 +65,7 @@ impl Player {
       // The composition transport starts its output at the first surface
       // attach instead; software starts here.
       if player.transport == VideoTransport::Software {
-        player.start_video();
+        player.start_video()?;
       }
     }
 
@@ -75,7 +77,8 @@ impl Player {
     &self.state
   }
 
-  /// The raw mpv handle, for anything this wrapper does not cover.
+  /// The raw mpv handle, for anything this wrapper does not cover. Raw
+  /// commands bypass video readiness; use `load` and `enqueue` for media.
   pub fn mpv(&self) -> &Mpv {
     &self.mpv
   }
@@ -155,7 +158,7 @@ impl Player {
     }
   }
 
-  /// Stops playback and unloads the current entry.
+  /// Stops playback, clears the playlist and cancels deferred loads.
   pub fn stop(&self) -> Result<()> {
     self.command("stop", &[])
   }
@@ -187,17 +190,28 @@ impl Player {
 
   /// Runs any mpv command by name, with its arguments.
   pub fn command(&self, name: &str, args: &[&str]) -> Result<()> {
+    if name == "loadfile" {
+      self.require_video_ready()?;
+    }
     self
       .mpv
       .command(name, args)
-      .map_err(|error| anyhow!("mpv command `{name}` failed: {error}"))
+      .map_err(|error| anyhow!("mpv command `{name}` failed: {error}"))?;
+    #[cfg(target_os = "linux")]
+    if name == "stop" {
+      self.pending_loads.take();
+    }
+    Ok(())
   }
 
   /// Runs a command from a single string, exactly as mpv's input configuration
   /// would (`"seek 10 absolute+exact"`). This is the escape hatch for commands
-  /// whose arguments do not fit the `&[&str]` form.
+  /// whose arguments do not fit the `&[&str]` form. Like `mpv()`, it
+  /// bypasses load deferral; use `load` and `enqueue` for media.
   pub fn command_string(&self, command: &str) -> Result<()> {
     let command = std::ffi::CString::new(command)?;
+    // SAFETY: the player owns a live mpv handle and the NUL-terminated
+    // command remains allocated throughout this synchronous call.
     let status =
       unsafe { libmpv2_sys::mpv_command_string(self.mpv.ctx.as_ptr(), command.as_ptr()) };
     if status < 0 {

@@ -127,21 +127,19 @@ impl Player {
   /// already run one. Deliberately context-free: the fallback from the
   /// composition transport needs it from `attach_video_surface`, which has no
   /// entity context.
-  pub(super) fn start_video(&mut self) {
+  pub(super) fn start_video(&mut self) -> Result<()> {
     if self.video.is_some() || !self.options.video {
-      return;
+      return Ok(());
     }
     let (width, height) = self.options.video_size;
-    match VideoOutput::start(
+    self.video = Some(VideoOutput::start(
       self.mpv.clone(),
       width,
       height,
       self.frame_tx.clone(),
       self.event_tx.clone(),
-    ) {
-      Ok(video) => self.video = Some(video),
-      Err(error) => self.state.error = Some(error.to_string()),
-    }
+    )?);
+    Ok(())
   }
 
   fn apply(&mut self, event: PlayerEvent, cx: &mut Context<Self>) {

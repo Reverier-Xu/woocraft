@@ -176,8 +176,8 @@ impl PlayerView {
 
   /// Appends caller-provided controls below the transport, keeping the
   /// transport itself. Repeated calls append in order. This is the slot the
-  /// standalone [`PlayerTrackMenu`] or [`PlayerPlaylist`] go into; the view
-  /// itself never renders those on its own.
+  /// standalone [`crate::PlayerTrackMenu`] or [`crate::PlayerPlaylist`] go
+  /// into; the view itself never renders those on its own.
   pub fn controls(
     mut self, f: impl Fn(&PlayerSnapshot, &mut Window, &mut App) -> AnyElement + 'static,
   ) -> Self {
