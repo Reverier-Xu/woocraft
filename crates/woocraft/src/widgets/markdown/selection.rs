@@ -310,15 +310,13 @@ impl MarkdownSelection {
 
   /// Appending a closing delimiter can remove markup from earlier runs. The
   /// rendered bytes through the selection must still match, regardless of how
-  /// runs were split. During a drag protect the whole old projection, since a
-  /// collapsed anchor alone may have no selected bytes to compare.
+  /// runs were split. The normalized end includes the drag anchor even for
+  /// a collapsed or reversed gesture. Reparsing later blocks is harmless.
   pub(super) fn finish_frame(&self, previous: Vec<RegisteredRun>, cx: &mut App) {
-    let Some(last) = previous.last() else { return };
-    let end = if self.drag_anchor().is_some() {
-      last.start + last.len()
-    } else {
-      self.range_state.borrow().1
-    };
+    if previous.is_empty() {
+      return;
+    }
+    let end = self.range_state.borrow().1;
     fn prefix(runs: &[RegisteredRun], end: usize) -> impl Iterator<Item = u8> {
       runs.iter().flat_map(|run| run.text.bytes()).take(end)
     }
