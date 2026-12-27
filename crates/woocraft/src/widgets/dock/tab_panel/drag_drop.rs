@@ -153,7 +153,6 @@ impl TabPanel {
       if !source_tree_attached {
         drag.tab_panel.update(cx, |view, cx| {
           view.detach_panel(panel.clone(), window, cx);
-          view.remove_self_if_empty(window, cx);
         });
       }
       let target = match split_placement {
@@ -174,17 +173,12 @@ impl TabPanel {
       return;
     }
 
-    // Here is looks like remove_panel on a same item, but it difference.
-    //
-    // We must to split it to remove_panel, unless it will be crash by error:
-    // Cannot update ui::dock::tab_panel::TabPanel while it is already being
-    // updated
+    // Avoid re-entering this TabPanel when reordering its own tabs.
     if is_same_tab {
       self.detach_panel(panel.clone(), window, cx);
     } else {
       drag.tab_panel.update(cx, |view, cx| {
         view.detach_panel(panel.clone(), window, cx);
-        view.remove_self_if_empty(window, cx);
       });
     }
 
@@ -214,11 +208,6 @@ impl TabPanel {
         dock.set_collapsed(true, window, cx);
       });
     }
-
-    // No `remove_self_if_empty` for `self` here: the target always ends up
-    // holding at least one panel (the dropped panel is inserted above, or is
-    // already kept when the insert dedupes). The emptied source panel was
-    // already removed by its own check above.
   }
 
   /// Add panel with split placement

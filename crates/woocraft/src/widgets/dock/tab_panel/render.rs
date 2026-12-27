@@ -283,7 +283,7 @@ impl TabPanel {
                       .rounded_l_none()
                       .border_l_2()
                       .border_r_0()
-                      .border_color(cx.theme().drag_border)
+                      .border_color(cx.theme().focus_ring)
                   })
                   .on_drop(cx.listener(|this, drag: &DragPanel, window, cx| {
                     this.clear_split_preview(cx);
@@ -342,7 +342,7 @@ impl TabPanel {
                     .rounded_l_none()
                     .border_l_2()
                     .border_r_0()
-                    .border_color(cx.theme().drag_border)
+                    .border_color(cx.theme().focus_ring)
                 })
                 .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
                   this.clear_split_preview(cx);
@@ -388,52 +388,41 @@ impl TabPanel {
           .when_some(bottom_dock_button, |this, btn| {
             this.prefix(h_flex().items_center().top_0().right_0().child(btn))
           })
-          .children(self.panels.iter().enumerate().filter_map(|(ix, panel)| {
-            let mut active = state.active_panel.as_ref() == Some(panel);
+          .children(self.visible_panel_indices(cx).map(|panel_ix| {
+            let panel = &self.panels[panel_ix];
+            let active = !is_collapsed && state.active_panel.as_ref() == Some(panel);
 
-            if !panel.visible(cx) {
-              return None;
-            }
-
-            // Always not show active tab style, if the panel is collapsed
-            if is_collapsed {
-              active = false;
-            }
-
-            Some(
-              Tab::new()
-                .ix(ix)
-                .map(|this| {
-                  if let Some(tab_name) = panel.tab_name(cx) {
-                    this.icon(panel.icon(cx)).label(tab_name)
-                  } else {
-                    this.icon(panel.icon(cx)).label(panel.title(cx))
-                  }
-                })
-                .selected(active)
-                .when(panel.closable(cx), |this| {
-                  let panel = panel.clone();
-                  this.closable(true).on_close(cx.listener({
-                    move |this, _, window, cx| {
-                      this.remove_panel(panel.clone(), window, cx);
-                    }
-                  }))
-                })
-                .on_click(cx.listener({
-                  move |view, _, window, cx| {
-                    view.handle_tab_click(ix, window, cx);
+            Tab::new()
+              .map(|this| {
+                if let Some(tab_name) = panel.tab_name(cx) {
+                  this.icon(panel.icon(cx)).label(tab_name)
+                } else {
+                  this.icon(panel.icon(cx)).label(panel.title(cx))
+                }
+              })
+              .selected(active)
+              .when(panel.closable(cx), |this| {
+                let panel = panel.clone();
+                this.closable(true).on_close(cx.listener({
+                  move |this, _, window, cx| {
+                    this.remove_panel(panel.clone(), window, cx);
                   }
                 }))
-                .when(state.draggable, |this| {
-                  this.on_drag(
-                    DragPanel::new(panel.clone(), view.clone()),
-                    |drag, _, _, cx| {
-                      cx.stop_propagation();
-                      cx.new(|_| drag.clone())
-                    },
-                  )
-                }),
-            )
+              })
+              .on_click(cx.listener({
+                move |view, _, window, cx| {
+                  view.handle_tab_click(panel_ix, window, cx);
+                }
+              }))
+              .when(state.draggable, |this| {
+                this.on_drag(
+                  DragPanel::new(panel.clone(), view.clone()),
+                  |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                  },
+                )
+              })
           }))
           .last_empty_space(
             // empty space to allow move to last tab right
@@ -477,38 +466,31 @@ impl TabPanel {
 
     let tab_bar = TabBar::new("vertical-tab-bar")
       .vertical(true)
+      .track_scroll(&self.tab_bar_scroll_handle)
       .h_full()
       .when_some(collapse_button, |this, btn| this.suffix(btn))
-      .children(self.panels.iter().enumerate().filter_map(|(ix, panel)| {
-        if !panel.visible(cx) {
-          return None;
-        }
+      .children(self.visible_panel_indices(cx).map(|panel_ix| {
+        let panel = &self.panels[panel_ix];
+        let is_active = !is_dock_collapsed && state.active_panel.as_ref() == Some(panel);
 
-        let active = state.active_panel.as_ref() == Some(panel);
-
-        let is_active = if is_dock_collapsed { false } else { active };
-
-        Some(
-          Tab::new()
-            .ix(ix)
-            .icon(panel.icon(cx))
-            .label(panel.tab_name(cx).unwrap_or_else(|| panel.title(cx)))
-            .selected(is_active)
-            .on_click(cx.listener({
-              move |view, _, window, cx| {
-                view.handle_tab_click(ix, window, cx);
-              }
-            }))
-            .when(state.draggable, |this| {
-              this.on_drag(
-                DragPanel::new(panel.clone(), view.clone()),
-                |drag, _, _, cx| {
-                  cx.stop_propagation();
-                  cx.new(|_| drag.clone())
-                },
-              )
-            }),
-        )
+        Tab::new()
+          .icon(panel.icon(cx))
+          .label(panel.tab_name(cx).unwrap_or_else(|| panel.title(cx)))
+          .selected(is_active)
+          .on_click(cx.listener({
+            move |view, _, window, cx| {
+              view.handle_tab_click(panel_ix, window, cx);
+            }
+          }))
+          .when(state.draggable, |this| {
+            this.on_drag(
+              DragPanel::new(panel.clone(), view.clone()),
+              |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+              },
+            )
+          })
       }))
       .last_empty_space(
         div()

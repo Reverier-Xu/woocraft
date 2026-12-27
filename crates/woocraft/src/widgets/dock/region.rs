@@ -85,6 +85,23 @@ impl DockRegion {
   pub(crate) fn sync(
     &mut self, dock_area: &WeakEntity<DockArea>, window: &mut Window, cx: &mut App,
   ) -> Vec<CreatedMirror> {
+    // Deactivate before syncing any destination, including when normalization
+    // removed the source group. A moved panel may be activated earlier in tree
+    // order than its old group, so doing this during sync_node would race it.
+    for (node, mirror) in &self.tab_mirrors {
+      let group = mirror.read(cx);
+      let Some(previous) = group.panels.get(group.active_ix).cloned() else {
+        continue;
+      };
+      let next = self
+        .tree
+        .tabs_of(*node)
+        .and_then(|(panels, ix)| panels.get(ix));
+      if next.copied() != Some(PanelId::from(previous.view().entity_id())) {
+        previous.set_active(false, window, cx);
+      }
+    }
+
     let tree = self.tree.clone();
     let mut created = Vec::new();
     let mut seen_tabs = HashSet::new();
@@ -162,12 +179,7 @@ impl DockRegion {
         let stack_panel = match self.split_mirrors.get(&node) {
           Some(sp) => sp.clone(),
           None => {
-            let sp = cx.new(|cx| {
-              let mut sp = StackPanel::new(axis, window, cx);
-              sp.set_dock_area(dock_area.clone());
-              sp.node_id = Some(node);
-              sp
-            });
+            let sp = cx.new(|cx| StackPanel::new(axis, window, cx));
             self.split_mirrors.insert(node, sp.clone());
             created.push(CreatedMirror::Split(sp.clone()));
             sp

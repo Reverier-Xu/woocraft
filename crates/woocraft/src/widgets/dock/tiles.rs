@@ -731,7 +731,7 @@ impl Tiles {
         .justify_center()
         .items_center()
         .gap(cx.theme().spacing.xs)
-        .bg(cx.theme().tiles)
+        .bg(cx.theme().card)
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(icon).size_5())
         .child(title)
@@ -1042,7 +1042,7 @@ impl Render for Tiles {
 
     div()
       .relative()
-      .bg(cx.theme().tiles)
+      .bg(cx.theme().card)
       .child(
         Scroll::both()
           .id("tiles")

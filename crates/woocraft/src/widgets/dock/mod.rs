@@ -16,7 +16,7 @@ use gpui::{
   AnyElement, AnyView, App, AppContext, Bounds, Context, Edges, Empty, Entity, EntityId,
   EventEmitter, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
   Point, Render, SharedString, Styled, Subscription, WeakEntity, Window, actions, div,
-  prelude::FluentBuilder, px,
+  prelude::FluentBuilder,
 };
 pub(crate) use layout::{
   DockLayout, EditResult, InsertTarget, NodeId, PaneRef, PaneTree, PanelId, RootKind,
@@ -28,7 +28,7 @@ pub use state::*;
 pub use tab_panel::*;
 pub use tiles::{AnyDrag, DragDrop, DragMoving, DragResizing, TileItem, Tiles};
 
-use crate::{ActiveTheme as _, ElementExt, Placement};
+use crate::{ActiveTheme as _, Divider, ElementExt, Placement};
 
 pub(crate) fn init(cx: &mut App) {
   PanelRegistry::init(cx);
@@ -406,19 +406,7 @@ impl DockArea {
     cx: &mut Context<Self>,
   ) {
     let region = Self::region_of_placement(placement);
-    let panel_id = PanelId::from(panel.view().entity_id());
-    let holds = match region {
-      RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-      _ => self
-        .dock(region)
-        .read(cx)
-        .region
-        .tree
-        .contains_panel(panel_id),
-    };
-    if holds {
-      self.close_panel(region, panel, window, cx);
-    }
+    self.close_panel(region, panel, window, cx);
     cx.notify();
   }
 
@@ -426,25 +414,13 @@ impl DockArea {
   pub fn remove_panel_from_all_docks(
     &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    let panel_id = PanelId::from(panel.view().entity_id());
     for region in [
       RegionKind::Center,
       RegionKind::Left,
       RegionKind::Right,
       RegionKind::Bottom,
     ] {
-      let holds = match region {
-        RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-        _ => self
-          .dock(region)
-          .read(cx)
-          .region
-          .tree
-          .contains_panel(panel_id),
-      };
-      if holds {
-        self.close_panel(region, panel.clone(), window, cx);
-      }
+      self.close_panel(region, panel.clone(), window, cx);
     }
   }
 
@@ -930,18 +906,20 @@ impl DockArea {
     &mut self, region: RegionKind, panel: Arc<dyn PanelView>, window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    panel.on_removed(window, cx);
+    // A deferred close may arrive after another close or a move.
     let panel_id = PanelId::from(panel.view().entity_id());
-    self.edit_region(region, window, cx, |tree| tree.remove_panel(panel_id));
-    // Dock regions collapse once empty; the center keeps its placeholder.
-    if region != RegionKind::Center {
-      let dock = self.dock(region).clone();
-      let empty = !dock.read(cx).region.has_real_panels();
-      if empty {
-        dock.update(cx, |dock, cx| {
-          dock.set_collapsed(true, window, cx);
-        });
-      }
+    let holds = match region {
+      RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
+      _ => self
+        .dock(region)
+        .read(cx)
+        .region
+        .tree
+        .contains_panel(panel_id),
+    };
+    if holds {
+      panel.on_removed(window, cx);
+      self.detach_panel(region, panel, window, cx);
     }
   }
 
@@ -1059,7 +1037,7 @@ impl Render for DockArea {
                 } else {
                   cx.theme().border
                 };
-                this.child(div().flex_none().w(px(1.)).h_full().bg(color))
+                this.child(Divider::vertical().flex_none().color(color))
               })
               // Center column
               .child(
@@ -1085,7 +1063,7 @@ impl Render for DockArea {
                     } else {
                       cx.theme().border
                     };
-                    this.child(div().flex_none().h(px(1.)).w_full().bg(color))
+                    this.child(Divider::horizontal().flex_none().color(color))
                   })
                   // Bottom Dock (always present)
                   .child(bottom_dock.clone()),
@@ -1098,7 +1076,7 @@ impl Render for DockArea {
                 } else {
                   cx.theme().border
                 };
-                this.child(div().flex_none().w(px(1.)).h_full().bg(color))
+                this.child(Divider::vertical().flex_none().color(color))
               })
               // Right Dock (always present)
               .child(div().flex().flex_none().child(right_dock.clone())),

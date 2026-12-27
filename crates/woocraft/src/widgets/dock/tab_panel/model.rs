@@ -158,7 +158,7 @@ impl TabPanel {
   /// Sync this panel from its `Tabs` node after a tree edit: replaces the
   /// panel list and active index, and performs the same side effects a tab
   /// switch would (scroll-into-view, focus, active-state propagation). Only
-  /// called by [`DockArea::sync_center`] on tree-driven regions.
+  /// called by the owning dock region.
   pub(crate) fn sync_from_tree(
     &mut self, panels: Vec<Arc<dyn PanelView>>, active_ix: usize, window: &mut Window,
     cx: &mut Context<Self>,
@@ -177,22 +177,44 @@ impl TabPanel {
       panel.on_added_to(cx.entity().downgrade(), window, cx);
     }
 
-    let last_active_ix = self.active_ix;
+    let previous = self.panels.get(self.active_ix).cloned();
     self.panels = panels;
-    self.active_ix = active_ix;
-    if self.active_ix != last_active_ix {
-      self.tab_bar_scroll_handle.scroll_to_item(active_ix);
-      self.focus_active_panel(window, cx);
-      // Panels are distinct entities (never this TabPanel), so updating them
-      // here cannot re-enter this update.
-      if let Some(last_active) = self.panels.get(last_active_ix) {
-        last_active.set_active(false, window, cx);
-      }
-      if let Some(active) = self.panels.get(self.active_ix) {
-        active.set_active(true, window, cx);
-      }
-    }
+    self.apply_active_ix(active_ix, previous, window, cx);
     cx.notify();
+  }
+
+  /// Compare views, not slots: removing a preceding tab shifts the index,
+  /// while closing the active tab can replace the view at the same index.
+  pub(super) fn apply_active_ix(
+    &mut self, ix: usize, previous: Option<Arc<dyn PanelView>>, window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let index_changed = self.active_ix != ix;
+    self.active_ix = ix;
+    let active = self.panels.get(ix);
+    let changed = previous.as_ref() != active;
+    // TabBar scrolls by visible tab ordinal, while click handlers use panel
+    // indices.
+    if (index_changed || changed)
+      && let Some(tab_ix) = self
+        .visible_panel_indices(cx)
+        .position(|panel_ix| panel_ix == ix)
+    {
+      self.tab_bar_scroll_handle.scroll_to_item(tab_ix);
+    }
+    if !changed {
+      return;
+    }
+    // Tree groups deactivate together before DockRegion syncs their mirrors.
+    if self.node_id.is_none()
+      && let Some(previous) = previous
+    {
+      previous.set_active(false, window, cx);
+    }
+    if let Some(active) = active {
+      self.focus_active_panel(window, cx);
+      active.set_active(true, window, cx);
+    }
   }
 
   pub(super) fn set_active_ix(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -210,22 +232,8 @@ impl TabPanel {
       return;
     }
 
-    let last_active_ix = self.active_ix;
-
-    self.active_ix = ix;
-    self.tab_bar_scroll_handle.scroll_to_item(ix);
-    self.focus_active_panel(window, cx);
-
-    // Sync the active state to all panels. This is safe to do synchronously:
-    // the panels are distinct entities (never this TabPanel itself), so
-    // updating them here cannot re-enter this update.
-    if let Some(last_active) = self.panels.get(last_active_ix) {
-      last_active.set_active(false, window, cx);
-    }
-    if let Some(active) = self.panels.get(self.active_ix) {
-      active.set_active(true, window, cx);
-    }
-
+    let previous = self.panels.get(self.active_ix).cloned();
+    self.apply_active_ix(ix, previous, window, cx);
     cx.notify();
   }
 

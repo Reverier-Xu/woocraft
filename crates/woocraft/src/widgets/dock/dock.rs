@@ -309,8 +309,11 @@ impl Dock {
   pub fn remove_panel(
     &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    panel.on_removed(window, cx);
     let panel_id = PanelId::from(panel.view().entity_id());
+    if !self.region.tree.contains_panel(panel_id) {
+      return;
+    }
+    panel.on_removed(window, cx);
     self.edit_tree(|tree| tree.remove_panel(panel_id), window, cx);
     cx.notify();
   }

@@ -2,25 +2,18 @@ use std::sync::Arc;
 
 use gpui::{
   App, AppContext as _, Axis, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-  IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, WeakEntity,
-  Window,
+  IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window,
 };
 use smallvec::SmallVec;
 
 use super::{
   super::resizable::{ResizablePanelEvent, ResizablePanelGroup, ResizableState, resizable_panel},
-  DockArea, NodeId, Panel, PanelEvent, PanelInfo, PanelState, PanelView,
+  Panel, PanelEvent, PanelInfo, PanelState, PanelView,
 };
 use crate::{ActiveTheme, IconName, h_flex};
 
 pub struct StackPanel {
-  pub(super) parent: Option<WeakEntity<StackPanel>>,
   pub(super) axis: Axis,
-  pub(super) dock_area: Option<WeakEntity<DockArea>>,
-  /// The `Split` node of the region's layout tree this stack mirrors, when
-  /// the region is tree-driven. Side docks are still entity-driven, so `None`
-  /// selects the legacy path.
-  pub(crate) node_id: Option<NodeId>,
   focus_handle: FocusHandle,
   pub(crate) panels: SmallVec<[Arc<dyn PanelView>; 2]>,
   state: Entity<ResizableState>,
@@ -77,9 +70,6 @@ impl StackPanel {
 
     Self {
       axis,
-      parent: None,
-      dock_area: None,
-      node_id: None,
       focus_handle: cx.focus_handle(),
       panels: SmallVec::new(),
       state,
@@ -87,29 +77,10 @@ impl StackPanel {
     }
   }
 
-  /// Set the dock_area reference. Used so root StackPanel can create
-  /// placeholder TabPanels when it becomes empty.
-  pub(super) fn set_dock_area(&mut self, dock_area: WeakEntity<DockArea>) {
-    self.dock_area = Some(dock_area);
+  pub(super) fn is_last_panel(&self) -> bool {
+    self.panels.len() <= 1
   }
 
-  /// Return true if self or parent only have last panel.
-  pub(super) fn is_last_panel(&self, cx: &App) -> bool {
-    if self.panels.len() > 1 {
-      return false;
-    }
-
-    if let Some(parent) = &self.parent
-      && let Some(parent) = parent.upgrade()
-    {
-      return parent.read(cx).is_last_panel(cx);
-    }
-
-    true
-  }
-}
-
-impl StackPanel {
   /// The current divider sizes (used when adopting this stack into a layout
   /// tree, e.g. `DockArea::load`).
   pub(crate) fn sizes(&self, cx: &App) -> Vec<Pixels> {
@@ -125,10 +96,15 @@ impl StackPanel {
   ) {
     // Split nodes hold children in order; the resizable state mirrors that
     // order with one slot per child.
+    let children_changed = self.panels.as_slice() != children.as_slice();
     self.panels = children.into_iter().collect();
     self.axis = axis;
     let panels_len = self.panels.len();
     self.state.update(cx, |state, cx| {
+      // A replacement can invalidate a drag even with the same slot count.
+      if children_changed {
+        state.cancel_resize();
+      }
       state.sync_layout(axis, panels_len, Some(sizes.to_vec()), cx);
     });
     cx.notify();
@@ -147,7 +123,7 @@ impl Render for StackPanel {
     h_flex()
       .size_full()
       .overflow_hidden()
-      .bg(cx.theme().tab_bar)
+      .bg(cx.theme().card)
       .child(
         ResizablePanelGroup::new("stack-panel-group")
           .with_state(&self.state)

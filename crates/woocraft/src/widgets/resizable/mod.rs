@@ -96,7 +96,10 @@ impl ResizableState {
     &mut self, axis: Axis, panels_count: usize, sizes: Option<Vec<Option<Pixels>>>,
     cx: &mut Context<Self>,
   ) {
-    let mut changed = self.axis != axis;
+    let changed = self.axis != axis || panels_count != self.panels.len();
+    if changed {
+      self.cancel_resize();
+    }
     self.axis = axis;
 
     match panels_count.cmp(&self.panels.len()) {
@@ -106,12 +109,10 @@ impl ResizableState {
           .panels
           .extend(vec![ResizablePanelState::default(); diff]);
         self.sizes.extend(vec![self.min_panel_size(); diff]);
-        changed = true;
       }
       std::cmp::Ordering::Less => {
         self.panels.truncate(panels_count);
         self.sizes.truncate(panels_count);
-        changed = true;
       }
       std::cmp::Ordering::Equal => {}
     }
@@ -169,6 +170,9 @@ impl ResizableState {
     &mut self, panel_ix: usize, bounds: Bounds<Pixels>, size_range: Range<Pixels>,
     cx: &mut Context<Self>,
   ) {
+    if panel_ix >= self.panels.len() {
+      return;
+    }
     let size = bounds.size.along(self.axis);
     if self.sizes[panel_ix].as_f32() == self.min_panel_size().as_f32() {
       self.sizes[panel_ix] = size;
@@ -190,7 +194,18 @@ impl ResizableState {
     self.bounds.size.along(self.axis)
   }
 
+  pub(crate) fn cancel_resize(&mut self) {
+    self.resizing_panel_ix = None;
+    self.pending_resize = None;
+  }
+
+  fn has_divider(&self, ix: usize) -> bool {
+    ix < self.panels.len().saturating_sub(1)
+  }
+
   pub(crate) fn done_resizing(&mut self, cx: &mut Context<Self>) {
+    // Mouse-up can precede the frame that would consume the last move.
+    self.apply_pending_resize(cx);
     for (ix, panel) in self.panels.iter().enumerate() {
       if let Some(size) = panel.size {
         self.sizes[ix] = size;
@@ -222,7 +237,7 @@ impl ResizableState {
   fn resize_panel(
     &mut self, ix: usize, size: Pixels, _window: &mut Window, _cx: &mut Context<Self>,
   ) {
-    if ix >= self.panels.len().saturating_sub(1) {
+    if !self.has_divider(ix) {
       return;
     }
 
@@ -246,11 +261,10 @@ impl ResizableState {
       return;
     };
 
-    let old_sizes = self.display_sizes();
-    if ix >= old_sizes.len() - 1 {
+    if !self.has_divider(ix) {
       return;
     }
-
+    let old_sizes = self.display_sizes();
     let container_size = self.container_size();
     let move_changed = size - old_sizes[ix];
     if move_changed == px(0.) {
@@ -268,7 +282,7 @@ impl ResizableState {
       let mut changed = new_size - old_sizes[ix];
       new_sizes[ix] = new_size;
 
-      while changed > px(0.) && ix < old_sizes.len() - 1 {
+      while changed > px(0.) && self.has_divider(ix) {
         ix += 1;
         let size_range = self.panel_size_range(ix);
         let available_size = (new_sizes[ix] - size_range.start).max(px(0.));

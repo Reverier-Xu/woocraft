@@ -88,8 +88,8 @@ impl Render for DragPanel {
       .border_1()
       .border_color(cx.theme().border)
       .rounded(cx.theme().radius)
-      .text_color(cx.theme().tab_foreground)
-      .bg(cx.theme().tab_active)
+      .text_color(cx.theme().foreground)
+      .bg(cx.theme().background)
       .opacity(crate::opacity::DRAG_PANEL)
       .child(
         IconLabel::new("drag-panel-label")
@@ -110,8 +110,7 @@ pub struct TabPanel {
   /// The `Tabs` node of the region's [`PaneTree`] this panel mirrors, when
   /// the region is tree-driven. While attached, all structural mutations go
   /// through the tree and this panel's `panels`/`active_ix` are synced back
-  /// from it. Side docks are still entity-driven, so `None` selects the
-  /// legacy path.
+  /// from it. Standalone groups (e.g. tiles) have no node.
   pub(crate) node_id: Option<NodeId>,
   pub(crate) panels: Vec<Arc<dyn PanelView>>,
   pub(crate) active_ix: usize,
