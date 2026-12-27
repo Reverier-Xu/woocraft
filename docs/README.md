@@ -1,6 +1,6 @@
 # Woocraft audit notebook
 
-Source snapshot `bafbfa0` · Reference conventions: adjacent Radiata `1dc6040`. These reports describe the **pre-change baseline**; paths and line numbers refer to that snapshot. See the [first implementation pass and verification record](design-cleanup-pr.md) for changes, remaining work and rollback.
+Source snapshot `bafbfa0` · Reference conventions: adjacent Radiata `1dc6040`. These reports describe the **pre-change baseline**; paths and line numbers refer to that snapshot. For implementation decisions, compatibility, verification and rollback, see the [first cleanup pass](design-cleanup-pr.md) and the [second pass on state ownership](state-ownership-pr.md).
 
 ## Start with the decision, not the file
 
