@@ -150,7 +150,7 @@ use super::{
   parser::{MarkdownBlockQuoteKind, MarkdownInline},
   processor::MarkdownCustomInline,
 };
-use crate::{HighlightTheme, Theme, ThemeSpacing, default_font, step, toward_surface};
+use crate::{HighlightTheme, Theme, ThemeSpacing, step, toward_surface};
 
 pub(super) struct MarkdownPalette {
   pub(super) foreground: Hsla,
@@ -170,7 +170,6 @@ pub(super) struct MarkdownPalette {
   pub(super) warning: Hsla,
   pub(super) danger: Hsla,
   pub(super) syntax: Arc<HighlightTheme>,
-  pub(super) mono_family: SharedString,
   /// Container radius for code blocks, quotes, tables and image surfaces.
   pub(super) radius: Rems,
   /// Component radius for inline code boxes, which are inline components
@@ -232,7 +231,6 @@ impl MarkdownPalette {
       warning: theme.warning,
       danger: theme.danger,
       syntax: HighlightTheme::from_theme(theme),
-      mono_family: default_font().family,
       radius: theme.radius_container,
       inline_code_radius: theme.radius,
       input_border: theme.border,

@@ -89,7 +89,7 @@ use super::{
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Checkbox, Disableable as _, Divider, HighlightTheme,
   Icon, IconLabel, IconName, MenuExt as _, PopupMenu, PopupMenuItem, Scroll, Sizable as _, Size,
-  StyleSized as _, StyledExt as _, SyntaxHighlighter, Tooltip, h_flex, t, v_flex,
+  StyleSized as _, StyledExt as _, SyntaxHighlighter, Tooltip, default_font, h_flex, t, v_flex,
 };
 
 /// Callback type used by [`Markdown::on_link_click`].
@@ -128,6 +128,7 @@ pub type MarkdownImageHandler =
 #[derive(Clone)]
 pub(super) struct RenderContext<'a> {
   pub(super) palette: &'a MarkdownPalette,
+  mono_family: SharedString,
   pub(super) on_link_click: Option<&'a LinkClickHandler>,
   pub(super) image_handler: Option<&'a MarkdownImageHandler>,
   pub(super) custom_blocks:
@@ -138,7 +139,7 @@ pub(super) struct RenderContext<'a> {
   /// Whether blocks emit their own trailing margin. Disabled inside a block
   /// quote, where the quote's padding and `gap` provide the spacing instead.
   pub(super) block_spacing: bool,
-  /// Namespace for element ids, unique per parsed document.
+  /// Namespace for element ids, unique per displayed document.
   pub(super) id_prefix: SharedString,
   /// Shared text selection for this document, if selection is enabled.
   pub(super) selection: Option<MarkdownSelection>,
@@ -284,7 +285,7 @@ fn render_inline_text(
   // (wrapping, alignment and font fallback included). This replaces the canvas
   // overlay that had to recompute those positions by hand.
   let selection_highlights =
-    with_selection_highlight(&run.highlights, next_run_start(ctx), run.text.len(), ctx);
+    with_selection_highlight(&run.highlights, next_run_start(ctx), &run.text, ctx);
 
   let mut styled = StyledText::new(built_text.clone());
   let styled_layout = styled.layout().clone();
@@ -298,7 +299,7 @@ fn render_inline_text(
         .code_ranges
         .iter()
         .cloned()
-        .map(|range| (range, ctx.palette.mono_family.clone())),
+        .map(|range| (range, ctx.mono_family.clone())),
     );
   }
 
@@ -601,7 +602,7 @@ pub(super) fn render_code_block(
   // common no-selection render shares the cached `Arc` and does not deep-clone
   // the style-run vector.
   let selection_highlights =
-    with_selection_highlight(runs.as_ref(), next_run_start(ctx), block.code.len(), ctx);
+    with_selection_highlight(runs.as_ref(), next_run_start(ctx), &block.code, ctx);
 
   let mut styled = StyledText::new(block.code.clone());
   match selection_highlights {
@@ -613,8 +614,7 @@ pub(super) fn render_code_block(
   }
   let code_layout = styled.layout().clone();
   if !block.code.is_empty() {
-    styled =
-      styled.with_font_family_overrides([(0..block.code.len(), ctx.palette.mono_family.clone())]);
+    styled = styled.with_font_family_overrides([(0..block.code.len(), ctx.mono_family.clone())]);
   }
 
   let copy_button = ctx.copy_code_button.then(|| {
@@ -1386,7 +1386,9 @@ impl Markdown {
   /// The default prefix is derived from the source text, which keeps two
   /// different documents apart. Rendering the *same* document twice in one
   /// window (two panels showing one preview, a diff of itself, …) needs
-  /// distinct prefixes, otherwise link and scroll state is shared:
+  /// distinct prefixes, otherwise selection, focus, link and scroll state are
+  /// shared. A stable prefix keeps focus and selection while streaming more
+  /// text; replacing the source rather than appending clears the selection.
   ///
   /// ```no_run
   /// use std::rc::Rc;
@@ -1478,33 +1480,22 @@ impl RenderOnce for Markdown {
     let mut ids = 0usize;
     let id_prefix = self
       .id_prefix
-      .clone()
       .unwrap_or_else(|| SharedString::from(format!("md-{}", self.parsed.seed())));
-    // The selection must survive across frames: pointer handlers run later than
-    // render, so a fresh `default()` per frame would discard every drag. It is
-    // kept in window keyed state, keyed by the document's id prefix.
+    let root_id = ElementId::Name(format!("md-root-{id_prefix}").into());
+    // Pointer handlers run after render. Keep the selection with the displayed
+    // instance, not the parse result (which can be shared or replaced).
     let selection = self.selectable.then(|| {
-      window
-        .use_keyed_state(
-          ElementId::NamedInteger(SharedString::from("md-selection"), self.parsed.seed()),
-          cx,
-          |_, _| MarkdownSelection::default(),
-        )
-        .read(cx)
-        .clone()
+      let state = window.use_keyed_state((root_id.clone(), "selection"), cx, |_, _| {
+        MarkdownSelection::default()
+      });
+      let selection = state.read(cx);
+      selection.begin_frame(&self.parsed.source, self.on_selection_change);
+      selection.clone()
     });
-    // The document text and run registry are rebuilt every frame: they mirror
-    // the current render, so they must start empty. The selected range is kept
-    // as-is.
-    if let Some(selection) = selection.as_ref() {
-      selection.runs.borrow_mut().clear();
-      if let Some(handler) = self.on_selection_change.clone() {
-        *selection.on_change.borrow_mut() = Some(handler);
-      }
-    }
 
     let ctx = RenderContext {
       palette: palette.as_ref(),
+      mono_family: default_font().family,
       on_link_click: self.on_link_click.as_ref(),
       image_handler: self.image_handler.as_ref(),
       custom_blocks: &self.extensions.custom_blocks,
@@ -1528,11 +1519,7 @@ impl RenderOnce for Markdown {
     // `MARKDOWN_CONTEXT` actions never dispatch, so copy and select-all would
     // silently do nothing.
     let focus_handle = window
-      .use_keyed_state(
-        ElementId::NamedInteger(SharedString::from("md-focus"), self.parsed.seed()),
-        cx,
-        |_, cx| cx.focus_handle(),
-      )
+      .use_keyed_state((root_id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
       .read(cx)
       .clone();
 
@@ -1595,10 +1582,7 @@ impl RenderOnce for Markdown {
     .size_0();
 
     v_flex()
-      .id(ElementId::NamedInteger(
-        SharedString::from(format!("md-root-{}", self.parsed.seed())),
-        0,
-      ))
+      .id(root_id)
       .relative()
       .child(drag_root)
       .w_full()

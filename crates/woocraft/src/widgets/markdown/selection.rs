@@ -27,23 +27,27 @@ use gpui::{
 use super::element::{RenderContext, SelectionChangeHandler};
 
 pub(super) fn with_selection_highlight(
-  highlights: &[(Range<usize>, HighlightStyle)], run_start: usize, run_len: usize,
+  highlights: &[(Range<usize>, HighlightStyle)], run_start: usize, text: &str,
   ctx: &RenderContext<'_>,
 ) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
   let selection = ctx.selection.as_ref()?;
   let range = selection.range()?;
 
   let from = range.start.max(run_start);
-  let to = range.end.min(run_start + run_len);
+  let to = range.end.min(run_start + text.len());
   if from >= to {
     return None;
   }
 
+  // Appending a closing delimiter can reparse earlier text and shift byte
+  // offsets. Match the character boundaries used by `selected_text`.
+  let from = text.floor_char_boundary(from - run_start);
+  let to = text.ceil_char_boundary(to - run_start);
   Some(
     gpui::combine_highlights(
       highlights.iter().cloned(),
       [(
-        from - run_start..to - run_start,
+        from..to,
         HighlightStyle {
           background_color: Some(ctx.palette.selection),
           ..Default::default()
@@ -241,13 +245,10 @@ pub(super) fn line_range(text: &str, offset: usize) -> (usize, usize) {
   (start, end)
 }
 
-/// Maps a pointer position to a document offset inside one text run.
-///
-/// Falls back to the run's start/end when the pointer is outside the run, so a
-/// drag that leaves the text still extends the selection in a sensible
-/// direction.
+/// Interaction state shared by the text runs of one displayed document.
 #[derive(Default, Clone)]
 pub(crate) struct MarkdownSelection {
+  source: Rc<RefCell<SharedString>>,
   /// The committed selection as a normalised `(start, end)` pair; an empty
   /// pair (`start == end`) means no selection.
   pub(super) range_state: Rc<RefCell<(usize, usize)>>,
@@ -259,9 +260,9 @@ pub(crate) struct MarkdownSelection {
   /// Registered runs, in render order: document offset, layout and length.
   /// The root uses these to map a pointer anywhere in the document to an
   /// offset, instead of every run guessing from its own bounds.
-  pub(super) runs: Rc<RefCell<Vec<RegisteredRun>>>,
+  runs: Rc<RefCell<Vec<RegisteredRun>>>,
   /// Invoked with the new selection text whenever the range changes.
-  pub(super) on_change: Rc<RefCell<Option<SelectionChangeHandler>>>,
+  on_change: Rc<RefCell<Option<SelectionChangeHandler>>>,
   /// URL of the link under the pointer, if any. Drives the "copy link" menu
   /// item, which is only meaningful while a link is hovered.
   pub(super) hovered_link: Rc<RefCell<Option<SharedString>>>,
@@ -286,6 +287,21 @@ impl RegisteredRun {
 }
 
 impl MarkdownSelection {
+  /// Layouts and the handler belong to this frame. Only an unchanged or
+  /// extended source can reuse the previous selection and drag anchor.
+  pub(super) fn begin_frame(&self, source: &SharedString, handler: Option<SelectionChangeHandler>) {
+    self.runs.borrow_mut().clear();
+    *self.on_change.borrow_mut() = handler;
+    let previous = self.source.replace(source.clone());
+    if source != &previous && !source.starts_with(previous.as_str()) {
+      self.cancel_drag();
+      self.set_hovered_link(None);
+      if !self.is_empty() {
+        self.set(0, 0);
+      }
+    }
+  }
+
   /// Document offset at which the next run will start.
   ///
   /// Runs are laid out in render order, so this is simply the end of the last
@@ -462,18 +478,8 @@ impl MarkdownSelection {
     // Rebuilt from the runs, not the `text` buffer, which is cleared at the
     // start of every render and therefore empty inside event callbacks.
     let text = self.document_text()?;
-    let start = range.start.min(text.len());
-    let end = range.end.min(text.len());
-
-    // Snap to char boundaries: offsets come from glyph indices.
-    let mut start = start;
-    while start > 0 && !text.is_char_boundary(start) {
-      start -= 1;
-    }
-    let mut end = end;
-    while end < text.len() && !text.is_char_boundary(end) {
-      end += 1;
-    }
+    let start = text.floor_char_boundary(range.start);
+    let end = text.ceil_char_boundary(range.end);
 
     (start < end).then(|| text[start..end].to_string())
   }
