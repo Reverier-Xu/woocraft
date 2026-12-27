@@ -4,13 +4,14 @@ use anyhow::Result;
 use gpui::{Context, EntityId, EntityInputHandler, Task, Window};
 use lsp_types::{
   CompletionContext, CompletionItem, CompletionResponse, InlineCompletionContext,
-  InlineCompletionItem, InlineCompletionResponse, InlineCompletionTriggerKind, request::Completion,
+  InlineCompletionResponse, InlineCompletionTriggerKind, request::Completion,
 };
 use ropey::Rope;
 
 use crate::widgets::editor::{
   InputState,
   popovers::{CompletionMenu, ContextMenu},
+  rope_ext::lsp_range_to_bytes,
 };
 
 /// Default debounce duration for inline completions.
@@ -35,8 +36,9 @@ pub trait CompletionProvider {
   ///
   /// This is called after a debounce period when the user stops typing.
   /// The provider can analyze the text and cursor position to determine
-  /// what inline completion suggestion to show.
-  ///
+  /// what inline completion suggestion to show. An explicit replacement
+  /// range uses UTF-16 columns on a single line. Without a range, the text
+  /// is inserted at the requested cursor position.
   ///
   /// # Arguments
   /// * `rope` - The current text content
@@ -83,18 +85,22 @@ pub(crate) struct CompletionPosition {
   pub(crate) offset: usize,
 }
 
+struct InlineEdit {
+  position: CompletionPosition,
+  bytes: Range<usize>,
+  text: String,
+}
+
 pub(crate) struct InlineCompletion {
-  /// Completion item to display as an inline completion suggestion
-  item: Option<(CompletionPosition, InlineCompletionItem)>,
-  /// Task for debouncing inline completion requests
-  pub(crate) task: Task<Result<InlineCompletionResponse>>,
+  item: Option<InlineEdit>,
+  task: Task<Result<()>>,
 }
 
 impl Default for InlineCompletion {
   fn default() -> Self {
     Self {
       item: None,
-      task: Task::ready(Ok(InlineCompletionResponse::Array(vec![]))),
+      task: Task::ready(Ok(())),
     }
   }
 }
@@ -245,10 +251,13 @@ impl InputState {
       })?;
 
       let Some(task) = task else {
-        return Ok(InlineCompletionResponse::Array(vec![]));
+        return Ok(());
       };
 
-      let response = task.await?;
+      let items = match task.await? {
+        InlineCompletionResponse::Array(items) => items,
+        InlineCompletionResponse::List(list) => list.items,
+      };
 
       editor.update_in(cx, |editor, _window, cx| {
         if editor.completion_position() != Some(position) {
@@ -260,16 +269,26 @@ impl InputState {
           return;
         }
 
-        if let Some(item) = match response.clone() {
-          InlineCompletionResponse::Array(items) => items.into_iter().next(),
-          InlineCompletionResponse::List(comp_list) => comp_list.items.into_iter().next(),
-        } {
-          editor.inline_completion.item = Some((position, item));
+        // Resolve against the request snapshot. A malformed range is not an
+        // invitation to insert the entire replacement at the cursor.
+        editor.inline_completion.item = items.into_iter().find_map(|item| {
+          let bytes = match item.range {
+            Some(range) if range.start.line != range.end.line => return None,
+            Some(range) => lsp_range_to_bytes(&editor.text, range)?,
+            None => position.offset..position.offset,
+          };
+          Some(InlineEdit {
+            position,
+            bytes,
+            text: item.insert_text,
+          })
+        });
+        if editor.inline_completion.item.is_some() {
           cx.notify();
         }
       })?;
 
-      Ok(response)
+      Ok(())
     });
   }
 
@@ -280,7 +299,7 @@ impl InputState {
       .inline_completion
       .item
       .as_ref()
-      .is_some_and(|(position, _)| Some(*position) == self.completion_position())
+      .is_some_and(|edit| Some(edit.position) == self.completion_position())
   }
 
   /// Clear the inline completion suggestion.
@@ -289,22 +308,23 @@ impl InputState {
     cx.notify();
   }
 
-  /// Accept the inline completion, inserting it at the cursor position.
-  /// Returns true if a completion was accepted, false if there was none.
+  /// Consume the key only for a current suggestion, even if a field
+  /// constraint rejects the edit (do not insert an unrelated tab).
   pub(crate) fn accept_inline_completion(
     &mut self, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
-    let Some((position, completion_item)) = self.inline_completion.item.take() else {
+    let Some(edit) = self.inline_completion.item.take() else {
       return false;
     };
-
-    if Some(position) != self.completion_position() {
+    if Some(edit.position) != self.completion_position() {
       return false;
     }
-    let cursor = position.offset;
-    let range_utf16 = self.range_to_utf16(&(cursor..cursor));
-    let completion_text = completion_item.insert_text;
-    self.replace_text_in_range_silent(Some(range_utf16), &completion_text, window, cx);
+    self.replace_text_in_range_silent(
+      Some(self.range_to_utf16(&edit.bytes)),
+      &edit.text,
+      window,
+      cx,
+    );
     true
   }
 }
