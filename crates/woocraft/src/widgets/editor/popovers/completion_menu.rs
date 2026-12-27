@@ -14,7 +14,7 @@ const POPOVER_GAP: Rems = rems(0.25);
 
 use super::{editor_popover, render_markdown};
 use crate::{
-  ActiveTheme, IndexPath, Selectable, actions, h_flex,
+  ActiveTheme, IndexPath, actions, h_flex,
   widgets::{
     editor as input,
     editor::{InputState, RopeExt},
@@ -66,25 +66,14 @@ impl CompletionMenuItem {
     self
   }
 }
-impl Selectable for CompletionMenuItem {
-  fn selected(mut self, selected: bool) -> Self {
-    self.selected = selected;
-    self
-  }
 
-  fn is_selected(&self) -> bool {
-    self.selected
-  }
-}
+impl_selectable!(CompletionMenuItem);
+impl_parent_element!(CompletionMenuItem);
 
-impl ParentElement for CompletionMenuItem {
-  fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-    self.children.extend(elements);
-  }
-}
 impl RenderOnce for CompletionMenuItem {
   fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
     let item = self.item;
+    let theme = cx.theme();
 
     let deprecated = item.deprecated.unwrap_or(false);
     let matched_len = item
@@ -97,31 +86,24 @@ impl RenderOnce for CompletionMenuItem {
     let highlights = vec![(
       0..matched_len,
       HighlightStyle {
-        color: Some(cx.theme().blue),
+        color: Some(theme.emphasis_on(theme.card)),
         ..Default::default()
       },
     )];
 
     h_flex()
       .id(self.ix)
-      .gap(cx.theme().spacing.xs)
-      .p(cx.theme().spacing.x2s)
+      .gap(theme.spacing.xs)
+      .p(theme.spacing.x2s)
       .line_height(relative(1.))
-      .rounded(cx.theme().radius.half())
-      .when(item.deprecated.unwrap_or(false), |this| this.line_through())
-      // A popover is painted on the card, and the theme solves the hover state
-      // against the card.
-      .hover(|this| this.bg(cx.theme().state.hover))
-      .when(self.selected, |this| {
-        this
-          .bg(cx.theme().state.selected)
-          .text_color(cx.theme().state.selected_foreground)
-      })
+      .rounded(theme.radius.half())
+      .when(deprecated, |this| this.line_through())
+      .map(|row| crate::base::selectable_row(row, self.selected, theme))
       .child(div().child(StyledText::new(item.label.clone()).with_highlights(highlights)))
       .when(item.detail.is_some(), |this| {
         this.child(
           Label::new(item.detail.as_deref().unwrap_or("").to_string())
-            .text_color(cx.theme().muted_foreground)
+            .text_color(theme.muted_foreground)
             .when(deprecated, |this| this.line_through())
             .italic(),
         )

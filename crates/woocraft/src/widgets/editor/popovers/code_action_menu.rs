@@ -13,7 +13,7 @@ const MAX_MENU_HEIGHT: Rems = rems(30.);
 
 use super::editor_popover;
 use crate::{
-  ActiveTheme, IndexPath, Selectable, actions, h_flex,
+  ActiveTheme, IndexPath, actions, h_flex,
   widgets::{
     editor as input,
     editor::InputState,
@@ -63,42 +63,24 @@ impl MenuItem {
     }
   }
 }
-impl Selectable for MenuItem {
-  fn selected(mut self, selected: bool) -> Self {
-    self.selected = selected;
-    self
-  }
 
-  fn is_selected(&self) -> bool {
-    self.selected
-  }
-}
+impl_selectable!(MenuItem);
+impl_parent_element!(MenuItem);
 
-impl ParentElement for MenuItem {
-  fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-    self.children.extend(elements);
-  }
-}
 impl RenderOnce for MenuItem {
   fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
     let item = self.item;
+    let theme = cx.theme();
 
     let highlights = vec![];
 
     h_flex()
       .id(self.ix)
-      .gap(cx.theme().spacing.xs)
-      .p(cx.theme().spacing.x2s)
+      .gap(theme.spacing.xs)
+      .p(theme.spacing.x2s)
       .line_height(relative(1.))
-      .rounded(cx.theme().radius.half())
-      // A popover is painted on the card, and the theme solves the hover state
-      // against the card.
-      .hover(|this| this.bg(cx.theme().state.hover))
-      .when(self.selected, |this| {
-        this
-          .bg(cx.theme().state.selected)
-          .text_color(cx.theme().state.selected_foreground)
-      })
+      .rounded(theme.radius.half())
+      .map(|row| crate::base::selectable_row(row, self.selected, theme))
       .child(div().child(StyledText::new(item.action.title.clone()).with_highlights(highlights)))
       .children(self.children)
   }

@@ -56,7 +56,7 @@ impl RenderOnce for Link {
     let base_color = if self.disabled {
       cx.theme().muted_foreground
     } else {
-      cx.theme().primary
+      cx.theme().emphasis_foreground()
     };
 
     div()
@@ -67,8 +67,8 @@ impl RenderOnce for Link {
       .when(!self.disabled, |this| {
         this
           .cursor_pointer()
-          .hover(|this| this.opacity(crate::opacity::QUIET))
-          .active(|this| this.opacity(crate::opacity::QUIET))
+          .hover(|this| this.text_color(cx.theme().foreground))
+          .active(|this| this.text_color(cx.theme().foreground))
           .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
           })

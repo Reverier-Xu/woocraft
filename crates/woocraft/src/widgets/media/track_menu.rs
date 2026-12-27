@@ -8,8 +8,8 @@ use gpui::{
 
 use super::player::{Player, Track, TrackKind};
 use crate::{
-  ActiveTheme as _, Icon, IconLabel, IconName, Label, Sizable, Size, StyleSized, StyledExt,
-  TableThemeExt, Theme, h_flex, t, v_flex,
+  ActiveTheme as _, Icon, IconLabel, IconName, Label, Sizable, Size, StyleSized, StyledExt, Theme,
+  h_flex, t, v_flex,
 };
 
 /// Width of the reserved leading marker slot of each row, in ems of the
@@ -207,7 +207,7 @@ fn section_header(
 }
 
 /// One selectable row: `list_size` metrics, the hover/selected treatment
-/// shared with `ListItem` and table rows (`table_hover`/`table_active`), and
+/// shared with other selectable rows, and
 /// a reserved leading slot for the selected marker so the label never shifts.
 fn track_row(
   element_id: impl Into<ElementId>, size: Size, theme: &Theme, selected: bool, label: SharedString,
@@ -222,12 +222,7 @@ fn track_row(
     .component_gap(size)
     .component_rounded(size)
     .cursor_pointer()
-    .when(selected, |this| this.bg(theme.table_active()))
-    .when(!selected, |this| {
-      this
-        .hover(|row| row.bg(theme.table_hover()))
-        .active(|row| row.bg(theme.table_active()))
-    })
+    .map(|row| crate::base::selectable_row(row, selected, theme))
     .on_click(on_click)
     .child(
       div()

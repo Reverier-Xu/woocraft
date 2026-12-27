@@ -8,8 +8,8 @@ use gpui::{
 
 use super::player::{Player, PlaylistEntry};
 use crate::{
-  ActiveTheme as _, Icon, IconName, Label, Scroll, Sizable, Size, StyleSized, StyledExt,
-  TableThemeExt, Theme, h_flex, v_flex,
+  ActiveTheme as _, Icon, IconName, Label, Scroll, Sizable, Size, StyleSized, StyledExt, Theme,
+  h_flex, v_flex,
 };
 
 /// Width of the reserved leading marker slot of each row, in ems of the
@@ -109,12 +109,7 @@ fn playlist_row(
     .component_gap(size)
     .component_rounded(size)
     .cursor_pointer()
-    .when(entry.current, |this| this.bg(theme.table_active()))
-    .when(!entry.current, |this| {
-      this
-        .hover(|row| row.bg(theme.table_hover()))
-        .active(|row| row.bg(theme.table_active()))
-    })
+    .map(|row| crate::base::selectable_row(row, entry.current, theme))
     .on_click(move |_, _, cx| {
       let _ = player.read(cx).set_playlist_position(index);
     })
@@ -130,7 +125,7 @@ fn playlist_row(
               .with_size(size)
               // The row is already marked by the icon's presence, so the
               // colour takes the selected foreground rather than the brand fill.
-              .text_color(theme.state.selected_foreground),
+              .text_color(theme.foreground),
           )
         }),
     )
