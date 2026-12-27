@@ -13,6 +13,7 @@ impl InputState {
   pub fn set_value(
     &mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
+    self.sync_text_with_backend(false, None, window, cx);
     self.history.ignore = true;
     self.replace_text(value, window, cx);
     self.history.ignore = false;
@@ -312,7 +313,7 @@ impl InputState {
   fn replay_changes(
     &mut self, changes: Vec<Change>, undo: bool, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.history.ignore = true;
+    self.silent_replace_text = true;
 
     let mut cursor = None;
     for change in changes {
@@ -322,7 +323,13 @@ impl InputState {
         (change.old_range, change.new_text.clone())
       };
       let range_utf16 = self.range_to_utf16(&range.into());
-      self.replace_text_in_range_silent(Some(range_utf16), &text, window, cx);
+      self.commit_replacement(
+        Some(range_utf16),
+        &text,
+        input::Replacement::Replay,
+        window,
+        cx,
+      );
       if !self.last_edit_accepted {
         // History transfers the entire group before replay. If nothing was
         // applied, transfer it back. A backend can also reject a later edit;
@@ -342,7 +349,7 @@ impl InputState {
         range.start + text.len()
       });
     }
-    self.history.ignore = false;
+    self.silent_replace_text = false;
 
     if let Some(offset) = cursor {
       let offset = offset.min(self.text.len());
@@ -383,7 +390,9 @@ impl InputState {
     self.validate.is_some() || !self.mask_pattern.is_none() || self.pattern.is_some()
   }
 
-  pub(super) fn is_valid_input(&self, new_text: &str, cx: &mut Context<Self>) -> bool {
+  /// Validate the raw candidate. Mask slots are checked separately because
+  /// their separators may move when the edit shifts the suffix.
+  pub(super) fn passes_field_rules(&self, new_text: &str, cx: &mut Context<Self>) -> bool {
     if new_text.is_empty() {
       return true;
     }
@@ -391,10 +400,6 @@ impl InputState {
     if let Some(validate) = &self.validate
       && !validate(new_text, cx)
     {
-      return false;
-    }
-
-    if !self.mask_pattern.is_valid(new_text) {
       return false;
     }
 

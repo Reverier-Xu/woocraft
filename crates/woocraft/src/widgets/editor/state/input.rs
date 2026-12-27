@@ -49,6 +49,13 @@ fn masked_caret(mask: &MaskPattern, prefix: &str, formatted: &str) -> usize {
   }
 }
 
+#[derive(PartialEq)]
+pub(super) enum Replacement {
+  Input,
+  Preedit,
+  Replay,
+}
+
 impl InputState {
   pub(super) fn can_edit(&self) -> bool {
     !self.disabled && !self.read_only
@@ -88,28 +95,37 @@ impl InputState {
   /// Validate the candidate before either storage path sees an edit. Preedit
   /// must stay verbatim until commit: IME offsets are relative to that text.
   fn apply_replacement(
-    &mut self, range: &Range<usize>, new_text: &str, marked: bool, window: &mut Window,
+    &mut self, range: &Range<usize>, new_text: &str, kind: Replacement, window: &mut Window,
     cx: &mut Context<Self>,
   ) -> Option<EditorBackendEditResult> {
     if range.start > range.end {
       return None;
     }
+    let marked = kind == Replacement::Preedit;
     let mut formatted = None;
     if self.needs_validation() {
       let mut pending_text = self.text.to_string();
       // Unlike Rope::replace, String::replace_range does not clip byte offsets.
       pending_text.get(range.clone())?;
       pending_text.replace_range(range.clone(), new_text);
-      if !self.is_valid_input(&pending_text, cx) {
+      if !self.passes_field_rules(&pending_text, cx) {
         return None;
       }
-      if !marked && !self.mask_pattern.is_none() {
-        let masked = self.mask_pattern.mask(&pending_text);
+      if kind == Replacement::Input && !self.mask_pattern.is_none() {
+        let caret = range.start + new_text.len();
+        let masked = self.mask_pattern.mask_edit(
+          self.text.slice(..range.end).chars(),
+          &pending_text,
+          caret,
+        )?;
         if masked.as_str() != pending_text {
-          let prefix = &pending_text[..range.start + new_text.len()];
-          let caret = masked_caret(&self.mask_pattern, prefix, masked.as_str());
+          let caret = masked_caret(&self.mask_pattern, &pending_text[..caret], masked.as_str());
           formatted = Some((masked, caret));
         }
+      } else if !self.mask_pattern.is_valid(&pending_text) {
+        // Both preedit and history splices must remain byte-exact. Validate
+        // against current constraints, but never reinsert mask separators.
+        return None;
       }
     }
 
@@ -157,7 +173,9 @@ impl InputState {
     {
       response.cursor = Some(*caret as u64);
     }
-    if marked || self.mask_pattern.is_none() || old_text != self.text {
+    if kind != Replacement::Replay
+      && (marked || self.mask_pattern.is_none() || old_text != self.text)
+    {
       self.push_history(&old_text, &edit_range, inserted);
     }
     if marked || self.silent_replace_text {
@@ -165,6 +183,42 @@ impl InputState {
       self.clear_inline_completion(cx);
     }
     Some(response)
+  }
+
+  pub(super) fn commit_replacement(
+    &mut self, range_utf16: Option<Range<usize>>, new_text: &str, kind: Replacement,
+    window: &mut Window, cx: &mut Context<Self>,
+  ) {
+    self.last_edit_accepted = false;
+    if !self.can_edit() {
+      return;
+    }
+
+    self.pause_blink_cursor(cx);
+
+    let range = self.begin_replacement(range_utf16, new_text, false);
+
+    let Some(response) = self.apply_replacement(&range, new_text, kind, window, cx) else {
+      return;
+    };
+    if let Some(selection) = response.selection {
+      self.set_backend_selection(selection);
+    } else {
+      let offset = response
+        .cursor
+        .map_or(range.start + new_text.len(), |offset| offset as usize);
+      let offset = self.text.clip_offset(offset, Bias::Right);
+      self.selection_reversed = false;
+      self.selected_range = (offset..offset).into();
+    }
+    self.finish_composition();
+    self.update_preferred_column();
+    if !self.silent_replace_text {
+      self.handle_completion_trigger(&range, new_text, window, cx);
+    }
+    self.last_edit_accepted = true;
+    cx.emit(InputEvent::Change);
+    cx.notify();
   }
 
   fn set_backend_selection(&mut self, selection: Range<u64>) {
@@ -221,36 +275,7 @@ impl EntityInputHandler for InputState {
     &mut self, range_utf16: Option<Range<usize>>, new_text: &str, window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    self.last_edit_accepted = false;
-    if !self.can_edit() {
-      return;
-    }
-
-    self.pause_blink_cursor(cx);
-
-    let range = self.begin_replacement(range_utf16, new_text, false);
-
-    let Some(response) = self.apply_replacement(&range, new_text, false, window, cx) else {
-      return;
-    };
-    if let Some(selection) = response.selection {
-      self.set_backend_selection(selection);
-    } else {
-      let offset = response
-        .cursor
-        .map_or(range.start + new_text.len(), |offset| offset as usize);
-      let offset = self.text.clip_offset(offset, Bias::Right);
-      self.selection_reversed = false;
-      self.selected_range = (offset..offset).into();
-    }
-    self.finish_composition();
-    self.update_preferred_column();
-    if !self.silent_replace_text {
-      self.handle_completion_trigger(&range, new_text, window, cx);
-    }
-    self.last_edit_accepted = true;
-    cx.emit(InputEvent::Change);
-    cx.notify();
+    self.commit_replacement(range_utf16, new_text, Replacement::Input, window, cx);
   }
 
   /// Mark text is the IME temporary insert on typing.
@@ -267,7 +292,8 @@ impl EntityInputHandler for InputState {
 
     let range = self.begin_replacement(range_utf16, new_text, true);
 
-    let Some(response) = self.apply_replacement(&range, new_text, true, window, cx) else {
+    let Some(response) = self.apply_replacement(&range, new_text, Replacement::Preedit, window, cx)
+    else {
       return;
     };
     self.selection_reversed = false;
