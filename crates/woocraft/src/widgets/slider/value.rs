@@ -77,10 +77,10 @@ pub enum SliderScale {
 /// What a drag reports.
 pub enum SliderEvent {
   /// The value moved: an immediate drag, or a programmatic
-  /// [`SliderState::set_value`].
+  /// [`crate::SliderState::set_value`].
   Change(SliderValue),
   /// A non-immediate drag is in progress; render the pending thumb from
-  /// [`SliderState::drag_value`]. The value itself is unchanged until release.
+  /// [`crate::SliderState::drag_value`]. The value is unchanged until release.
   Preview(SliderValue),
   /// A non-immediate drag ended; the value is now the previewed one.
   Commit(SliderValue),

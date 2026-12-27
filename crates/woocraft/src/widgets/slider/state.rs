@@ -15,7 +15,9 @@ impl Default for SliderState {
 impl SliderState {
   /// Create a new slider with default range (0-100), step 1, and linear scale.
   pub fn new() -> Self {
-    let mut this = Self {
+    Self {
+      requested_bounds: (0.0, 100.0),
+      requested_value: SliderValue::default(),
       min: 0.0,
       max: 100.0,
       step: 1.0,
@@ -31,56 +33,88 @@ impl SliderState {
       major_tick_ratio: DEFAULT_MAJOR_TICK_RATIO,
       immediate: true,
       drag_value: None,
-    };
-    this.sync_percentage();
-    this
-  }
-
-  /// The minimum value (default `0.0`); must be `> 0` on a logarithmic scale.
-  pub fn min(mut self, min: f32) -> Self {
-    self.min = min;
-    self.sync_percentage();
-    self
-  }
-
-  /// The maximum value (default `100.0`); must be greater than [`Self::min`].
-  pub fn max(mut self, max: f32) -> Self {
-    self.max = max;
-    self.sync_percentage();
-    self
-  }
-
-  /// The quantum the value snaps to (default `1.0`).
-  pub fn step(mut self, step: f32) -> Self {
-    self.step = step.max(0.000_001);
-    self
-  }
-
-  /// Linear (default) or logarithmic spacing.
-  pub fn scale(mut self, scale: SliderScale) -> Self {
-    if matches!(scale, SliderScale::Logarithmic) {
-      assert!(self.min > 0.0, "min must be > 0 for logarithmic slider");
-      assert!(
-        self.max > self.min,
-        "max must be > min for logarithmic slider"
-      );
     }
+  }
+
+  /// Set both bounds together. Reversed or non-finite intervals are ignored.
+  pub fn range(mut self, min: f32, max: f32) -> Self {
+    if min.is_finite() && max.is_finite() && min <= max {
+      self.requested_bounds = (min, max);
+      self.min = min;
+      self.max = max;
+      self.normalize_value();
+    }
+    self
+  }
+
+  /// The minimum value (default `0.0`). May be set before or after the maximum.
+  pub fn min(mut self, min: f32) -> Self {
+    if min.is_finite() {
+      self.requested_bounds.0 = min;
+      self.min = min;
+      self.max = self.requested_bounds.1.max(min);
+      self.normalize_value();
+    }
+    self
+  }
+
+  /// The maximum value (default `100.0`). May be set before or after the
+  /// minimum.
+  pub fn max(mut self, max: f32) -> Self {
+    if max.is_finite() {
+      self.requested_bounds.1 = max;
+      self.min = self.requested_bounds.0.min(max);
+      self.max = max;
+      self.normalize_value();
+    }
+    self
+  }
+
+  /// The quantum the value snaps to (default `1.0`, minimum `0.000001`).
+  pub fn step(mut self, step: f32) -> Self {
+    if step.is_finite() {
+      self.step = step.max(0.000_001);
+      self.normalize_value();
+    }
+    self
+  }
+
+  /// Linear (default) or logarithmic spacing. Logarithmic spacing falls back
+  /// to linear until the minimum is positive and strictly below the maximum.
+  pub fn scale(mut self, scale: SliderScale) -> Self {
     self.scale = scale;
     self.sync_percentage();
     self
   }
 
+  /// Request an initial value. [`Self::value`] always returns the snapped,
+  /// bounded result, independent of the order of the builder calls.
   pub fn default_value(mut self, value: impl Into<SliderValue>) -> Self {
-    self.value = value.into();
-    self.sync_percentage();
+    self.request_value(value.into());
     self
   }
 
+  /// Snap and clamp a value and emit the committed result. Non-finite
+  /// requests are ignored without emitting an event.
   pub fn set_value(&mut self, value: impl Into<SliderValue>, cx: &mut Context<Self>) {
-    self.value = self.snap_and_clamp(value.into());
+    if self.request_value(value.into()) {
+      cx.emit(SliderEvent::Change(self.value));
+      cx.notify();
+    }
+  }
+
+  fn request_value(&mut self, value: SliderValue) -> bool {
+    if !value.start().is_finite() || !value.end().is_finite() {
+      return false;
+    }
+    self.requested_value = value;
+    self.normalize_value();
+    true
+  }
+
+  fn normalize_value(&mut self) {
+    self.value = self.snap_and_clamp(self.requested_value);
     self.sync_percentage();
-    cx.emit(SliderEvent::Change(self.value));
-    cx.notify();
   }
 
   pub fn value(&self) -> SliderValue {
@@ -147,18 +181,12 @@ impl SliderState {
     self.origin.percentage()
   }
 
-  pub(super) fn sync_percentage(&mut self) {
-    match self.value {
-      SliderValue::Single(value) => {
-        let p = self.value_to_percentage(value.clamp(self.min, self.max));
-        self.percentage = 0.0..p;
-      }
-      SliderValue::Range(start, end) => {
-        let start = start.clamp(self.min, self.max);
-        let end = end.clamp(self.min, self.max);
-        self.percentage = self.value_to_percentage(start)..self.value_to_percentage(end);
-      }
-    }
+  fn sync_percentage(&mut self) {
+    let start = match self.value {
+      SliderValue::Single(_) => 0.0,
+      SliderValue::Range(start, _) => self.value_to_percentage(start),
+    };
+    self.percentage = start..self.value_to_percentage(self.value.end());
   }
 
   /// Records where the rail was laid out, for mapping pointer positions back to
@@ -196,13 +224,23 @@ impl SliderState {
   }
 
   fn snap_and_clamp(&self, value: SliderValue) -> SliderValue {
-    let snap = |mut raw: f32| {
-      raw = raw.clamp(self.min, self.max);
-      if self.step > 0.0 {
-        let steps = ((raw - self.min) / self.step).round();
-        raw = self.min + steps * self.step;
+    let snap = |raw: f32| {
+      let raw = raw.clamp(self.min, self.max);
+      let steps = (raw - self.min) / self.step;
+      let snapped = self.min + steps.round() * self.step;
+      // Widen before f32 loses sub-step precision, or on overflow. Keep
+      // ordinary fractional steps in f32 so 20 steps of 0.05 from -1 land on
+      // zero.
+      if steps < 1.0 / f32::EPSILON && snapped.is_finite() {
+        return snapped.clamp(self.min, self.max);
       }
-      raw.clamp(self.min, self.max)
+      let min = f64::from(self.min);
+      let step = f64::from(self.step);
+      let steps = (f64::from(raw) - min) / step;
+      if steps >= 1.0 / f64::EPSILON {
+        return raw;
+      }
+      ((min + steps.round() * step) as f32).clamp(self.min, self.max)
     };
 
     match value {
@@ -215,31 +253,36 @@ impl SliderState {
     }
   }
 
+  fn logarithmic(&self) -> bool {
+    self.scale == SliderScale::Logarithmic && self.min > 0.0 && self.max > self.min
+  }
+
   fn percentage_to_value(&self, percentage: f32) -> f32 {
-    match self.scale {
-      SliderScale::Linear => self.min + (self.max - self.min) * percentage,
-      SliderScale::Logarithmic => {
-        let base = self.max / self.min;
-        (base.powf(percentage) * self.min).clamp(self.min, self.max)
-      }
-    }
+    // The quotient of two positive finite f32 bounds can overflow f32.
+    let (min, max, p) = (
+      f64::from(self.min),
+      f64::from(self.max),
+      f64::from(percentage),
+    );
+    let value = if self.logarithmic() {
+      min * (max / min).powf(p)
+    } else {
+      min * (1.0 - p) + max * p
+    };
+    (value as f32).clamp(self.min, self.max)
   }
 
   pub(super) fn value_to_percentage(&self, value: f32) -> f32 {
-    match self.scale {
-      SliderScale::Linear => {
-        let range = self.max - self.min;
-        if range <= 0.0 {
-          0.0
-        } else {
-          ((value - self.min) / range).clamp(0.0, 1.0)
-        }
-      }
-      SliderScale::Logarithmic => {
-        let base = self.max / self.min;
-        (value / self.min).log(base).clamp(0.0, 1.0)
-      }
+    if self.max == self.min {
+      return 0.0;
     }
+    let (min, max, value) = (f64::from(self.min), f64::from(self.max), f64::from(value));
+    let percentage = if self.logarithmic() {
+      (value / min).log(max / min)
+    } else {
+      (value - min) / (max - min)
+    };
+    percentage.clamp(0.0, 1.0) as f32
   }
 
   pub(super) fn choose_active_thumb(&mut self, axis: Axis, position: gpui::Point<Pixels>) {
@@ -288,8 +331,8 @@ impl SliderState {
       } else {
         self.value.set_end(value);
       }
-      self.value = self.snap_and_clamp(self.value);
-      self.sync_percentage();
+      self.requested_value = self.value;
+      self.normalize_value();
       if self.value != old_value {
         cx.emit(SliderEvent::Change(self.value));
         cx.notify();
@@ -394,6 +437,7 @@ impl SliderState {
     }
     self.dragging = false;
     if let Some(preview) = self.drag_value.take() {
+      self.requested_value = preview;
       self.value = preview;
       self.sync_percentage();
       cx.emit(SliderEvent::Commit(self.value));

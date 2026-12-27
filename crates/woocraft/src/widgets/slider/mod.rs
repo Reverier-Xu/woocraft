@@ -185,7 +185,16 @@ pub(crate) fn rail_span(
 type SliderPreviewBuilder = Box<dyn Fn(SliderPreview, &mut Window, &mut App) -> AnyElement>;
 
 /// The slider's value, bounds and drag state.
+///
+/// Configure bounds in either order or together with [`Self::range`]. If the
+/// bounds cross, the slider temporarily collapses to the last supplied bound.
+/// Non-finite bounds, steps and values are ignored. The requested default is
+/// snapped and clamped again whenever the bounds or step change.
 pub struct SliderState {
+  // Keep builder requests separate from the usable interval and committed
+  // value: intermediate configurations must not discard the caller's intent.
+  requested_bounds: (f32, f32),
+  requested_value: SliderValue,
   min: f32,
   max: f32,
   step: f32,

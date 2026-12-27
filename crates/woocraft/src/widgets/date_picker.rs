@@ -48,7 +48,7 @@
 //! });
 //! ```
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
   Anchor, AnyElement, App, AppContext, ClickEvent, Context, ElementId, Empty, Entity, EventEmitter,
@@ -164,7 +164,9 @@ pub struct DatePickerState {
   calendar: Entity<CalendarState>,
   date_format: SharedString,
   number_of_months: usize,
-  disabled_matcher: Option<Rc<Matcher>>,
+  // The builder has no GPUI context; share the rule with the calendar from
+  // construction so even assignments before first render see the same rule.
+  disabled_matcher: Rc<RefCell<Option<Matcher>>>,
   _subscriptions: Vec<Subscription>,
 }
 
@@ -212,7 +214,7 @@ impl DatePickerState {
       window,
       |this, _, event: &CalendarEvent, window, cx| match event {
         CalendarEvent::Selected(date) => {
-          this.update_date(*date, true, window, cx);
+          this.commit_date(*date, true, cx);
           this.focus_handle.focus(window, cx);
         }
       },
@@ -221,11 +223,11 @@ impl DatePickerState {
     Self {
       focus_handle: cx.focus_handle(),
       date,
+      disabled_matcher: calendar.read(cx).disabled_matcher.clone(),
       calendar,
       open: false,
       date_format: "%Y-%m-%d".into(),
       number_of_months: if is_range { 2 } else { 1 },
-      disabled_matcher: None,
       _subscriptions: subscriptions,
     }
   }
@@ -249,45 +251,38 @@ impl DatePickerState {
     self.date
   }
 
-  /// Set date value.
-  pub fn set_date(&mut self, date: impl Into<Date>, window: &mut Window, cx: &mut Context<Self>) {
-    self.update_date(date.into(), false, window, cx);
+  /// Assign a date without emitting a change event. The selection must match
+  /// the mode chosen at construction. Reversed ranges and disabled endpoints
+  /// are rejected, including disabled endpoints of incomplete ranges.
+  pub fn set_date(&mut self, date: impl Into<Date>, _: &mut Window, cx: &mut Context<Self>) {
+    self.update_date(date.into(), false, cx);
   }
 
   /// Set disabled matcher for the calendar.
-  pub fn disabled_matcher(mut self, disabled: impl Into<Matcher>) -> Self {
-    self.disabled_matcher = Some(Rc::new(disabled.into()));
+  pub fn disabled_matcher(self, disabled: impl Into<Matcher>) -> Self {
+    self.disabled_matcher.replace(Some(disabled.into()));
     self
   }
 
-  fn update_date(&mut self, date: Date, emit: bool, window: &mut Window, cx: &mut Context<Self>) {
+  fn update_date(&mut self, date: Date, emit: bool, cx: &mut Context<Self>) {
+    if date.is_single() == self.date.is_single()
+      && self
+        .calendar
+        .update(cx, |calendar, cx| calendar.try_set_date(date, cx))
+    {
+      self.commit_date(date, emit, cx);
+    }
+  }
+
+  /// The calendar already accepted the selection; do not run a custom rule
+  /// twice.
+  fn commit_date(&mut self, date: Date, emit: bool, cx: &mut Context<Self>) {
     self.date = date;
-    self.calendar.update(cx, |calendar, cx| {
-      calendar.set_date(date, window, cx);
-    });
     self.open = false;
     if emit {
       cx.emit(DatePickerEvent::Change(date));
     }
     cx.notify();
-  }
-
-  /// Push the picker's disabled matcher to the calendar when it changed.
-  ///
-  /// Called from `DatePicker::render`; matchers are immutable once built, so
-  /// `Rc` identity equality is enough to skip redundant write-backs.
-  fn set_calendar_disabled_matcher(&mut self, cx: &mut Context<Self>) {
-    let matcher = self.disabled_matcher.clone();
-    self.calendar.update(cx, |calendar, _| {
-      let unchanged = match (&calendar.disabled_matcher, &matcher) {
-        (Some(current), Some(next)) => Rc::ptr_eq(current, next),
-        (None, None) => true,
-        _ => false,
-      };
-      if !unchanged {
-        calendar.disabled_matcher = matcher;
-      }
-    });
   }
 
   fn on_escape(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -332,25 +327,22 @@ impl DatePickerState {
     cx.notify();
   }
 
-  fn clean(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+  fn clean(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
     cx.stop_propagation();
-    match self.date {
-      Date::Single(_) => self.update_date(Date::Single(None), true, window, cx),
-      Date::Range(..) => self.update_date(Date::Range(None, None), true, window, cx),
-    }
+    let empty = match self.date {
+      Date::Single(_) => Date::Single(None),
+      Date::Range(..) => Date::Range(None, None),
+    };
+    self.update_date(empty, true, cx);
   }
 
-  fn select_preset(
-    &mut self, preset: &DateRangePreset, window: &mut Window, cx: &mut Context<Self>,
-  ) {
-    match preset.value {
-      DateRangePresetValue::Single(single) => {
-        self.update_date(Date::Single(Some(single)), true, window, cx)
-      }
-      DateRangePresetValue::Range(start, end) => {
-        self.update_date(Date::Range(Some(start), Some(end)), true, window, cx)
-      }
-    }
+  fn select_preset(&mut self, preset: &DateRangePreset, cx: &mut Context<Self>) {
+    let date = match preset.value {
+      DateRangePresetValue::Single(day) if self.date.is_single() => Date::from(day),
+      DateRangePresetValue::Single(day) => Date::from((day, day)),
+      DateRangePresetValue::Range(start, end) => Date::from((start, end)),
+    };
+    self.update_date(date, true, cx);
   }
 }
 
@@ -417,7 +409,9 @@ impl DatePicker {
     self
   }
 
-  /// Set preset ranges for date selection.
+  /// Set quick selections. In range mode a single-day preset selects that day
+  /// as both endpoints. Single-date pickers ignore range presets. As with
+  /// `set_date`, reversed or disabled selections are ignored without an event.
   pub fn presets(mut self, presets: Vec<DateRangePreset>) -> Self {
     self.presets = Some(presets);
     self
@@ -441,11 +435,10 @@ impl DatePicker {
 
 impl RenderOnce for DatePicker {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    self.state.update(cx, |state, cx| {
+    self.state.update(cx, |state, _| {
       // Write back only on change to avoid a redundant state update every
       // frame. An explicit element override wins; otherwise keep the state's
       // value so `DatePickerState::number_of_months` is not overwritten.
-      state.set_calendar_disabled_matcher(cx);
       if let Some(number_of_months) = self.number_of_months
         && state.number_of_months != number_of_months
       {
@@ -590,9 +583,9 @@ impl RenderOnce for DatePicker {
                       .label(preset.label.clone())
                       .on_click({
                         let state = state_for_popover.clone();
-                        move |_, window, cx| {
+                        move |_, _, cx| {
                           state.update(cx, |state, cx| {
-                            state.select_preset(&preset, window, cx);
+                            state.select_preset(&preset, cx);
                           });
                         }
                       })

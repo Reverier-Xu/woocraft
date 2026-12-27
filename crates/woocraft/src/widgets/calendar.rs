@@ -36,6 +36,7 @@
 //! fast.
 
 use std::{
+  cell::RefCell,
   rc::Rc,
   sync::{LazyLock, Mutex},
 };
@@ -50,7 +51,7 @@ use jiff::civil::Date as CivilDate;
 
 use crate::{
   ActiveTheme, Button, ButtonVariants as _, Date, Disableable as _, Icon, IconName, Matcher,
-  Selectable, Sizable, Size, StyledExt as _, h_flex, local_today, month_days, opacity, t, v_flex,
+  Selectable, Sizable, Size, StyledExt as _, h_flex, local_today, month_cells, opacity, t, v_flex,
 };
 
 /// i18n keys of the twelve month names, January first.
@@ -132,7 +133,7 @@ static DAY_LABELS: LazyLock<[SharedString; 32]> =
 /// them whenever it differs.
 struct DaysCache {
   key: (i32, u8, usize),
-  months: Vec<Vec<Vec<CivilDate>>>,
+  months: Vec<Vec<[Option<CivilDate>; 7]>>,
 }
 
 /// Events emitted by the calendar component.
@@ -194,7 +195,7 @@ pub struct CalendarState {
   today: CivilDate,
   /// Number of the months view to show.
   number_of_months: usize,
-  pub(crate) disabled_matcher: Option<Rc<Matcher>>,
+  pub(crate) disabled_matcher: Rc<RefCell<Option<Matcher>>>,
   /// Day grids for the currently visible month window.
   days_cache: DaysCache,
 }
@@ -216,10 +217,10 @@ impl CalendarState {
       year_page: 0,
       today,
       number_of_months: 1,
-      disabled_matcher: None,
+      disabled_matcher: Rc::default(),
       days_cache: DaysCache {
         key: (today.year() as i32, today.month() as u8, 1),
-        months: vec![month_days(today.year() as i32, today.month() as u32)],
+        months: vec![month_cells(today.year() as i32, today.month() as u32)],
       },
     }
     .year_range((today.year() as i32 - 50, today.year() as i32 + 50))
@@ -228,8 +229,8 @@ impl CalendarState {
   /// Set a matcher for disabling specific dates. Builder method.
   ///
   /// Any date matching the `Matcher` predicate cannot be selected.
-  pub fn disabled_matcher(mut self, matcher: impl Into<Matcher>) -> Self {
-    self.disabled_matcher = Some(Rc::new(matcher.into()));
+  pub fn disabled_matcher(self, matcher: impl Into<Matcher>) -> Self {
+    self.disabled_matcher.replace(Some(matcher.into()));
     self
   }
 
@@ -237,40 +238,38 @@ impl CalendarState {
   ///
   /// Matching dates render grayed out and cannot be clicked.
   pub fn set_disabled_matcher(
-    &mut self, disabled: impl Into<Matcher>, _: &mut Window, _: &mut Context<Self>,
+    &mut self, disabled: impl Into<Matcher>, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.disabled_matcher = Some(Rc::new(disabled.into()));
+    self.disabled_matcher.replace(Some(disabled.into()));
+    cx.notify();
   }
 
   /// Set the selected date(s) and move the view to the selection's month.
   ///
   /// `Date::Single(Some(date))` jumps to that month; `Date::Range(Some(start),
-  /// _)` jumps to the month of the start date. If the date matches the disabled
-  /// matcher, the change is ignored.
+  /// _)` jumps to the month of the start date. Reversed ranges and selections
+  /// with any disabled endpoint are ignored, including incomplete ranges.
   pub fn set_date(&mut self, date: impl Into<Date>, _: &mut Window, cx: &mut Context<Self>) {
-    let date = date.into();
-    let invalid = self
-      .disabled_matcher
-      .as_ref()
-      .is_some_and(|matcher| matcher.is_match(&date));
-    if invalid {
-      return;
-    }
+    self.try_set_date(date.into(), cx);
+  }
 
+  pub(crate) fn try_set_date(&mut self, date: Date, cx: &mut Context<Self>) -> bool {
+    if matches!(date, Date::Range(Some(start), Some(end)) if end < start)
+      || self
+        .disabled_matcher
+        .borrow()
+        .as_ref()
+        .is_some_and(|matcher| matcher.is_match(&date))
+    {
+      return false;
+    }
     self.date = date;
-    match self.date {
-      Date::Single(Some(date)) => {
-        self.current_month = date.month() as u8;
-        self.current_year = date.year() as i32;
-      }
-      Date::Range(Some(start), _) => {
-        self.current_month = start.month() as u8;
-        self.current_year = start.year() as i32;
-      }
-      _ => {}
+    if let Some(start) = date.start() {
+      self.current_month = start.month() as u8;
+      self.current_year = i32::from(start.year());
     }
-
     cx.notify();
+    true
   }
 
   /// Get the currently selected date(s).
@@ -293,7 +292,9 @@ impl CalendarState {
   /// `range` is `start..end` with the end exclusive. Years are grouped into
   /// pages of 20.
   pub fn year_range(mut self, range: (i32, i32)) -> Self {
-    self.years = (range.0..range.1)
+    let start = range.0.max(i32::from(CivilDate::MIN.year()));
+    let end = range.1.min(i32::from(CivilDate::MAX.year()) + 1);
+    self.years = (start..end)
       .collect::<Vec<_>>()
       .chunks(20)
       .map(|chunk| chunk.to_vec())
@@ -306,24 +307,25 @@ impl CalendarState {
     self
   }
 
-  /// Get year and month by month offset.
-  fn offset_year_month(&self, offset_month: usize) -> (i32, u32) {
-    let mut month = self.current_month as i32 + offset_month as i32;
-    let mut year = self.current_year;
-    while month < 1 {
-      month += 12;
-      year -= 1;
-    }
-    while month > 12 {
-      month -= 12;
-      year += 1;
-    }
+  /// Stop the visible window at December of Jiff's last year.
+  fn visible_months(&self) -> usize {
+    let years = (i32::from(CivilDate::MAX.year()) - self.current_year) as usize;
+    self
+      .number_of_months
+      .clamp(1, years * 12 + 13 - usize::from(self.current_month))
+  }
 
-    (year, month as u32)
+  /// Callers only pass offsets within `visible_months`.
+  fn offset_year_month(&self, offset_month: usize) -> (i32, u32) {
+    let month = usize::from(self.current_month) - 1 + offset_month;
+    (
+      self.current_year + (month / 12) as i32,
+      (month % 12 + 1) as u32,
+    )
   }
 
   /// Returns the cached month day matrices, one grid per visible month.
-  fn days(&self) -> &[Vec<Vec<CivilDate>>] {
+  fn days(&self) -> &[Vec<[Option<CivilDate>; 7]>] {
     &self.days_cache.months
   }
 
@@ -333,15 +335,16 @@ impl CalendarState {
   /// of `current_year`/`current_month`/`number_of_months`, including direct
   /// field writes from click handlers. Never notifies.
   fn sync_days_cache(&mut self) {
-    let key = (self.current_year, self.current_month, self.number_of_months);
+    let count = self.visible_months();
+    let key = (self.current_year, self.current_month, count);
     if self.days_cache.key == key {
       return;
     }
 
-    self.days_cache.months = (0..self.number_of_months)
+    self.days_cache.months = (0..count)
       .map(|offset| {
         let (year, month) = self.offset_year_month(offset);
-        month_days(year, month)
+        month_cells(year, month)
       })
       .collect();
     self.days_cache.key = key;
@@ -373,31 +376,37 @@ impl CalendarState {
     cx.notify();
   }
 
+  fn has_prev_month(&self) -> bool {
+    self.current_month > 1 || self.current_year > i32::from(CivilDate::MIN.year())
+  }
+
+  fn has_next_month(&self) -> bool {
+    self.current_month < 12 || self.current_year < i32::from(CivilDate::MAX.year())
+  }
+
   fn prev_month(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-    self.current_month = if self.current_month == 1 {
-      12
+    if !self.has_prev_month() {
+      return;
+    }
+    if self.current_month == 1 {
+      self.current_year -= 1;
+      self.current_month = 12;
     } else {
-      self.current_month - 1
-    };
-    self.current_year = if self.current_month == 12 {
-      self.current_year - 1
-    } else {
-      self.current_year
-    };
+      self.current_month -= 1;
+    }
     cx.notify();
   }
 
   fn next_month(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-    self.current_month = if self.current_month == 12 {
-      1
+    if !self.has_next_month() {
+      return;
+    }
+    if self.current_month == 12 {
+      self.current_year += 1;
+      self.current_month = 1;
     } else {
-      self.current_month + 1
-    };
-    self.current_year = if self.current_month == 1 {
-      self.current_year + 1
-    } else {
-      self.current_year
-    };
+      self.current_month += 1;
+    }
     cx.notify();
   }
 
@@ -460,6 +469,7 @@ impl Calendar {
     let is_today = *day_date == state.today;
     let disabled = state
       .disabled_matcher
+      .borrow()
       .as_ref()
       .is_some_and(|matcher| matcher.matched(&date));
 
@@ -497,31 +507,14 @@ impl Calendar {
       })
       .when(!disabled, |this| {
         this.on_click(
-          window.listener_for(&self.state, move |state, _: &ClickEvent, window, cx| {
-            if state.date.is_single() {
-              state.set_date(date, window, cx);
-              cx.emit(CalendarEvent::Selected(state.date()));
-              return;
-            }
-
-            let start = state.date.start();
-            let end = state.date.end();
-            if start.is_none() && end.is_none() {
-              state.set_date(Date::Range(Some(date), None), window, cx);
-            } else if let Some(start) = start {
-              if end.is_none() {
-                if date < start {
-                  state.set_date(Date::Range(Some(date), None), window, cx);
-                } else {
-                  state.set_date(Date::Range(Some(start), Some(date)), window, cx);
-                }
-              } else {
-                state.set_date(Date::Range(Some(date), None), window, cx);
-              }
-            }
-
-            if state.date.is_complete() {
-              cx.emit(CalendarEvent::Selected(state.date()));
+          window.listener_for(&self.state, move |state, _: &ClickEvent, _, cx| {
+            let selection = match state.date {
+              Date::Single(_) => Date::from(date),
+              Date::Range(Some(start), None) if date >= start => Date::from((start, date)),
+              Date::Range(..) => Date::Range(Some(date), None),
+            };
+            if state.try_set_date(selection, cx) && selection.is_complete() {
+              cx.emit(CalendarEvent::Selected(selection));
             }
           }),
         )
@@ -534,7 +527,7 @@ impl Calendar {
     let current_year = state.current_year;
     let view_mode = state.view_mode;
     let disable_month_nav = view_mode.is_month();
-    let number_of_months = self.number_of_months.unwrap_or(state.number_of_months);
+    let number_of_months = state.visible_months();
     let multiple_months = number_of_months > 1;
 
     h_flex()
@@ -546,7 +539,7 @@ impl Calendar {
           .icon(Icon::new(IconName::ChevronLeft))
           .tab_stop(false)
           .flat()
-          .disabled(disable_month_nav)
+          .disabled(disable_month_nav || (view_mode.is_day() && !state.has_prev_month()))
           .with_size(self.size)
           .when(view_mode.is_day(), |this| {
             this.on_click(window.listener_for(&self.state, CalendarState::prev_month))
@@ -624,7 +617,7 @@ impl Calendar {
           .icon(Icon::new(IconName::ChevronRight))
           .flat()
           .tab_stop(false)
-          .disabled(disable_month_nav)
+          .disabled(disable_month_nav || (view_mode.is_day() && !state.has_next_month()))
           .with_size(self.size)
           .when(view_mode.is_day(), |this| {
             this.on_click(window.listener_for(&self.state, CalendarState::next_month))
@@ -726,11 +719,17 @@ impl Calendar {
             ),
           )
           .children(days.iter().map(|week| {
-            h_flex().gap(spacing.x3s).justify_between().children(
-              week
-                .iter()
-                .map(|day_date| self.render_day(day_date, offset_month, month, window, cx)),
-            )
+            h_flex()
+              .gap(spacing.x3s)
+              .justify_between()
+              .children(week.iter().map(|day| {
+                match day {
+                  Some(day) => self
+                    .render_day(day, offset_month, month, window, cx)
+                    .into_any_element(),
+                  None => div().size(self.size.em(2.25)).into_any_element(),
+                }
+              }))
           }))
       }))
   }

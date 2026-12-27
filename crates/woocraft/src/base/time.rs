@@ -166,11 +166,11 @@ impl Matcher {
   }
 
   pub fn is_match(&self, date: &Date) -> bool {
-    match date {
-      Date::Single(Some(date)) => self.matched(date),
-      Date::Range(Some(start), Some(end)) => self.matched(start) || self.matched(end),
-      _ => false,
-    }
+    let start = date.start();
+    start.is_some_and(|day| self.matched(&day))
+      || date
+        .end()
+        .is_some_and(|day| Some(day) != start && self.matched(&day))
   }
 
   pub fn matched(&self, date: &CivilDate) -> bool {
@@ -195,55 +195,37 @@ pub fn local_today() -> CivilDate {
   ZonedDateTime::now().date()
 }
 
-fn civil_date(year: i32, month: u32, day: u32) -> CivilDate {
-  let year = i16::try_from(year).expect("year out of calendar range");
-  let month = i8::try_from(month).expect("month out of calendar range");
-  let day = i8::try_from(day).expect("day out of calendar range");
-  CivilDate::new(year, month, day).expect("invalid calendar date")
-}
-
-/// Number of days in `month` of `year` (month must be in 1..=12).
-fn days_in_month(year: i32, month: u32) -> u32 {
-  civil_date(year, month, 1).days_in_month() as u32
-}
-
-/// Build a month matrix for calendar display, including adjacent month days.
+/// Build a Sunday-first month matrix, including adjacent month days.
 ///
-/// Returns whole-week rows (Sunday-first): 5 weeks normally, 6 weeks when the
-/// month starts late enough that 5 rows would truncate its last days.
+/// Month numbers outside 1..=12 roll into neighboring years. Returns no rows
+/// for a month outside Jiff's date domain. The usual five or six rows omit
+/// unrepresentable padding dates in the first and last supported months.
 pub fn month_days(year: i32, month: u32) -> Vec<Vec<CivilDate>> {
-  let mut year = year;
-  let mut month = month as i32;
+  month_cells(year, month)
+    .into_iter()
+    .map(|week| week.into_iter().flatten().collect())
+    .collect()
+}
 
-  while month > 12 {
-    month -= 12;
-    year += 1;
-  }
-  while month < 1 {
-    month += 12;
-    year -= 1;
-  }
-
-  let month = month as u32;
-  let date = civil_date(year, month, 1);
-  let start_weekday = date.weekday().to_sunday_zero_offset() as i32;
-
-  // Whole weeks needed to fit the leading offset plus every day of the month;
-  // keep at least 5 weeks so the grid height stays stable across months.
-  let weeks = ((start_weekday + days_in_month(year, month) as i32 + 6) / 7).max(5);
-
-  let mut days = Vec::with_capacity(weeks as usize);
-  for week in 0..weeks {
-    let mut week_days = Vec::with_capacity(7);
-    for weekday in 0..7 {
-      let day = week * 7 + weekday - start_weekday;
-      let current = date
-        .checked_add((day as i64).days())
-        .expect("invalid shifted day in calendar grid");
-      week_days.push(current);
-    }
-    days.push(week_days);
-  }
-
-  days
+/// Keep the weekday columns intact even where Jiff cannot represent a date.
+pub(crate) fn month_cells(year: i32, month: u32) -> Vec<[Option<CivilDate>; 7]> {
+  let offset = i64::from(month) - 1;
+  let Ok(year) = i16::try_from(i64::from(year) + offset.div_euclid(12)) else {
+    return Vec::new();
+  };
+  let Ok(first) = CivilDate::new(year, (offset.rem_euclid(12) + 1) as i8, 1) else {
+    return Vec::new();
+  };
+  let leading = first.weekday().to_sunday_zero_offset() as usize;
+  let weeks = (leading + first.days_in_month() as usize)
+    .div_ceil(7)
+    .max(5);
+  (0..weeks)
+    .map(|week| {
+      std::array::from_fn(|weekday| {
+        let day = (week * 7 + weekday) as i64 - leading as i64;
+        first.checked_add(day.days()).ok()
+      })
+    })
+    .collect()
 }
