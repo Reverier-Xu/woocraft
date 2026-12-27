@@ -1,4 +1,4 @@
-use std::{ops::Range, rc::Rc};
+use std::{cell::RefCell, future::poll_fn, ops::Range, pin::Pin, rc::Rc, task::Poll};
 
 use gpui::{
   App, AppContext, AvailableSpace, ClickEvent, Context, DefiniteLength, EdgesRefinement,
@@ -78,7 +78,13 @@ struct SearchSession {
   input: gpui::Entity<InputState>,
   // Check for focus transfer without reading the hidden input on each render.
   focus_handle: FocusHandle,
+  request: Option<Rc<SearchRequest>>,
   _subscription: Subscription,
+}
+
+struct SearchRequest {
+  query: String,
+  task: RefCell<Task<()>>,
 }
 
 /// The state for List.
@@ -89,7 +95,6 @@ pub struct ListState<D: ListDelegate> {
   search: Option<SearchSession>,
   options: ListOptions,
   delegate: D,
-  last_query: Option<String>,
   scroll_handle: VirtualListScrollHandle,
   rows_cache: RowsCache,
   selected_index: Option<IndexPath>,
@@ -102,7 +107,7 @@ pub struct ListState<D: ListDelegate> {
   searchable: bool,
   selectable: bool,
   load_more: crate::widgets::LoadMore,
-  _search_task: Task<()>,
+  _search_waiter: Task<()>,
 }
 
 impl<D> ListState<D>
@@ -116,7 +121,6 @@ where
       delegate,
       rows_cache: RowsCache::default(),
       search: None,
-      last_query: None,
       selected_index: None,
       selectable: true,
       searchable: false,
@@ -128,7 +132,7 @@ where
       scroll_handle: VirtualListScrollHandle::new(),
       reset_on_cancel: true,
       load_more: Default::default(),
-      _search_task: Task::ready(()),
+      _search_waiter: Task::ready(()),
     }
   }
 
@@ -285,6 +289,7 @@ where
       SearchSession {
         focus_handle: input.focus_handle(cx),
         input,
+        request: None,
         _subscription: subscription,
       }
     });
@@ -318,14 +323,28 @@ where
   ) {
     match event {
       InputEvent::Change => {
+        let Some(session) = &mut self.search else {
+          return;
+        };
         let text = state.read(cx).value();
-        let text = text.trim().to_string();
-        if Some(&text) == self.last_query.as_ref() {
+        let text = text.trim();
+        if session
+          .request
+          .as_ref()
+          .is_some_and(|request| request.query == text)
+        {
           return;
         }
 
-        self.set_searching(true, window, cx);
-        let search = self.delegate.perform_search(&text, window, cx);
+        state.update(cx, |input, cx| input.set_loading(true, window, cx));
+        // The session owns the delegate task so replacing a request cancels
+        // even a queued result before the executor next polls the waiter.
+        let request = Rc::new(SearchRequest {
+          query: text.to_owned(),
+          task: RefCell::new(self.delegate.perform_search(text, window, cx)),
+        });
+        let search = Rc::downgrade(&request);
+        session.request = Some(request);
 
         // The cache still describes the previous query. Some delegates change
         // their results immediately, others only when the task completes.
@@ -333,8 +352,20 @@ where
         self._set_selected_index(first, window, cx);
         cx.notify();
 
-        self._search_task = cx.spawn_in(window, async move |this, window| {
-          search.await;
+        let input = state.clone();
+        self._search_waiter = cx.spawn_in(window, async move |this, window| {
+          let current = poll_fn(|cx| {
+            let Some(request) = search.upgrade() else {
+              return Poll::Ready(false);
+            };
+            Pin::new(&mut *request.task.borrow_mut())
+              .poll(cx)
+              .map(|()| true)
+          })
+          .await;
+          if !current {
+            return;
+          }
 
           _ = this.update_in(window, |this, window, cx| {
             let result = this.first_item(cx);
@@ -342,8 +373,7 @@ where
               this._set_selected_index(result, window, cx);
             }
             this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
-            this.last_query = Some(text);
-            this.set_searching(false, window, cx);
+            input.update(cx, |input, cx| input.set_loading(false, window, cx));
             cx.notify();
           });
         });
@@ -356,14 +386,6 @@ where
         cx,
       ),
       _ => {}
-    }
-  }
-
-  fn set_searching(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
-    if let Some(search) = &self.search {
-      search
-        .input
-        .update(cx, |input, cx| input.set_loading(searching, window, cx));
     }
   }
 

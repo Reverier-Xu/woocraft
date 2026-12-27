@@ -12,18 +12,18 @@
 //! This is useful for more complex layout, for example, a table with different
 //! row height.
 use std::{
-  cell::RefCell,
+  cell::Cell,
   cmp,
   ops::{Deref, Range},
   rc::Rc,
 };
 
 use gpui::{
-  Along, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, Context, DeferredScrollToItem,
-  DispatchPhase, Div, Element, ElementId, Entity, GlobalElementId, Half, Hitbox,
-  InteractiveElement, IntoElement, IsZero as _, ListSizingBehavior, Pixels, Point, Render,
-  ScrollEvent, ScrollHandle, ScrollStrategy, Size, Stateful, StatefulInteractiveElement,
-  StyleRefinement, Styled, Window, div, point, px, size,
+  Along, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, Context, DispatchPhase, Div,
+  Element, ElementId, Entity, GlobalElementId, Half, Hitbox, InteractiveElement, IntoElement,
+  IsZero as _, ListSizingBehavior, Pixels, Point, Render, ScrollEvent, ScrollHandle,
+  ScrollStrategy, Size, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+  point, px, size,
 };
 use smallvec::SmallVec;
 
@@ -32,10 +32,12 @@ use crate::{PixelsExt, ScrollbarHandle, widgets::WheelRoute};
 type RenderItemsCallback =
   dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>;
 
-struct VirtualListScrollHandleState {
-  axis: Axis,
-  items_count: usize,
-  pub deferred_scroll_to_item: Option<DeferredScrollToItem>,
+enum DeferredScroll {
+  Item {
+    index: usize,
+    strategy: ScrollStrategy,
+  },
+  Bottom,
 }
 
 /// A scroll handle for [`VirtualList`].
@@ -43,7 +45,7 @@ struct VirtualListScrollHandleState {
 /// See also [`ScrollHandle`].
 #[derive(Clone)]
 pub struct VirtualListScrollHandle {
-  state: Rc<RefCell<VirtualListScrollHandleState>>,
+  deferred_scroll: Rc<Cell<Option<DeferredScroll>>>,
   base_handle: ScrollHandle,
 }
 
@@ -87,11 +89,7 @@ impl VirtualListScrollHandle {
   /// Create a new VirtualListScrollHandle.
   pub fn new() -> Self {
     VirtualListScrollHandle {
-      state: Rc::new(RefCell::new(VirtualListScrollHandleState {
-        axis: Axis::Vertical,
-        items_count: 0,
-        deferred_scroll_to_item: None,
-      })),
+      deferred_scroll: Rc::new(Cell::new(None)),
       base_handle: ScrollHandle::default(),
     }
   }
@@ -103,24 +101,15 @@ impl VirtualListScrollHandle {
 
   /// Scroll to the item at the given index.
   pub fn scroll_to_item(&self, ix: usize, strategy: ScrollStrategy) {
-    self.scroll_to_item_with_offset(ix, strategy, 0);
-  }
-
-  /// Scroll to the item at the given index, with an additional offset items.
-  fn scroll_to_item_with_offset(&self, ix: usize, strategy: ScrollStrategy, offset: usize) {
-    let mut state = self.state.borrow_mut();
-    state.deferred_scroll_to_item = Some(DeferredScrollToItem {
-      item_index: ix,
+    self.deferred_scroll.set(Some(DeferredScroll::Item {
+      index: ix,
       strategy,
-      offset,
-      scroll_strict: false,
-    });
+    }));
   }
 
-  /// Scrolls to the bottom of the list.
+  /// Scrolls to the end of the list using the next layout's content size.
   pub fn scroll_to_bottom(&self) {
-    let items_count = self.state.borrow().items_count;
-    self.scroll_to_item(items_count.saturating_sub(1), ScrollStrategy::Top);
+    self.deferred_scroll.set(Some(DeferredScroll::Bottom));
   }
 }
 
@@ -331,14 +320,14 @@ impl VirtualList {
 
   fn scroll_to_deferred_item(
     &self, scroll_offset: Point<Pixels>, target_bounds: Option<Bounds<Pixels>>,
-    content_bounds: &Bounds<Pixels>, scroll_to_item: DeferredScrollToItem,
+    content_bounds: &Bounds<Pixels>, strategy: ScrollStrategy,
   ) -> Point<Pixels> {
     let Some(bounds) = target_bounds else {
       return scroll_offset;
     };
 
     let mut scroll_offset = scroll_offset;
-    match scroll_to_item.strategy {
+    match strategy {
       ScrollStrategy::Center => {
         if matches!(self.axis, Axis::Vertical) {
           scroll_offset.y = content_bounds.top() + content_bounds.size.height.half()
@@ -573,43 +562,40 @@ impl Element for VirtualList {
 
     let axis = self.axis;
 
-    let mut scroll_state = self.scroll_handle.state.borrow_mut();
-    scroll_state.axis = axis;
-    scroll_state.items_count = self.items_count;
-
+    let min_offset = point(
+      content_bounds.size.width - layout.size_layout.content_size.width,
+      content_bounds.size.height - layout.size_layout.content_size.height,
+    );
     let mut scroll_offset = self.scroll_handle.offset();
-    if let Some(scroll_to_item) = scroll_state.deferred_scroll_to_item.take() {
-      // Only the deferred target's bounds are needed, so build them lazily
-      // instead of collecting the bounds of every item on each frame.
-      let target_ix = scroll_to_item.item_index + scroll_to_item.offset;
-      let target_bounds = item_origins
-        .get(target_ix)
-        .zip(item_sizes.get(target_ix))
-        .map(|(&origin, &item_size)| Bounds {
-          origin: match axis {
-            Axis::Horizontal => point(content_bounds.left() + origin, px(0.)),
-            Axis::Vertical => point(px(0.), content_bounds.top() + origin),
-          },
-          size: match axis {
-            Axis::Horizontal => size(item_size, content_bounds.size.height),
-            Axis::Vertical => size(content_bounds.size.width, item_size),
-          },
-        });
+    match self.scroll_handle.deferred_scroll.take() {
+      Some(DeferredScroll::Bottom) => {
+        scroll_offset = scroll_offset.apply_along(axis, |_| min_offset.along(axis));
+      }
+      Some(DeferredScroll::Item { index, strategy }) => {
+        // Only the deferred target's bounds are needed, so build them lazily
+        // instead of collecting the bounds of every item on each frame.
+        let target_bounds =
+          item_origins
+            .get(index)
+            .zip(item_sizes.get(index))
+            .map(|(&origin, &item_size)| Bounds {
+              origin: match axis {
+                Axis::Horizontal => point(content_bounds.left() + origin, px(0.)),
+                Axis::Vertical => point(px(0.), content_bounds.top() + origin),
+              },
+              size: match axis {
+                Axis::Horizontal => size(item_size, content_bounds.size.height),
+                Axis::Vertical => size(content_bounds.size.width, item_size),
+              },
+            });
 
-      scroll_offset = self.scroll_to_deferred_item(
-        scroll_offset,
-        target_bounds,
-        &content_bounds,
-        scroll_to_item,
-      );
+        scroll_offset =
+          self.scroll_to_deferred_item(scroll_offset, target_bounds, &content_bounds, strategy);
+      }
+      None => {}
     }
 
-    scroll_offset = scroll_offset
-      .max(&point(
-        content_bounds.size.width - layout.size_layout.content_size.width,
-        content_bounds.size.height - layout.size_layout.content_size.height,
-      ))
-      .min(&point(px(0.), px(0.)));
+    scroll_offset = scroll_offset.max(&min_offset).min(&point(px(0.), px(0.)));
     if scroll_offset != self.scroll_handle.offset() {
       self.scroll_handle.set_offset(scroll_offset);
     }
