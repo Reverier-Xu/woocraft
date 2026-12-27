@@ -726,6 +726,42 @@ impl InputState {
     }
   }
 
+  fn defer_passive_cleanup(&self, window: &Window, cx: &mut Context<Self>) {
+    // Focus may already have moved elsewhere since the last interactive frame.
+    if self.focus_seen != Some(true)
+      && !self.focus_handle.is_focused(window)
+      && !self.selecting
+      && !self.scrollbar_dragging
+      && !self.blink_cursor.read(cx).is_active()
+    {
+      return;
+    }
+
+    // Wait for the new dispatch tree: an enabled sibling may still own this
+    // handle and its active composition or drag.
+    let state = cx.entity();
+    window.defer(cx, move |window, cx| {
+      let handle = &state.read(cx).focus_handle;
+      if handle.is_rendered(window) {
+        return;
+      }
+      if handle.is_focused(window) {
+        window.blur(cx);
+      }
+      state.update(cx, |state, cx| {
+        state.selecting = false;
+        state.scrollbar_dragging = false;
+        state.selected_word_range = None;
+        state.finish_composition();
+        state.sync_focus(window, cx);
+        // Programmatic focus can start the clock before the first render.
+        if state.blink_cursor.read(cx).is_active() {
+          state.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+        }
+      });
+    });
+  }
+
   fn render_content(
     &mut self, interactive: bool, window: &mut Window, cx: &mut Context<Self>,
   ) -> impl IntoElement {
@@ -736,29 +772,14 @@ impl InputState {
         self.clamp_top_row(line_height);
       }
       self.sync_focus(window, cx);
-    } else if self.focus_handle.is_focused(window)
-      || (self.focus_handle.is_rendered(window)
-        && (self.selecting || self.scrollbar_dragging || self.focus_seen == Some(true)))
-    {
-      // Wait for the new dispatch tree: an enabled sibling may still own the
-      // shared focus handle and its active composition or drag.
-      let state = cx.entity();
-      window.defer(cx, move |window, cx| {
-        let handle = &state.read(cx).focus_handle;
-        if handle.is_rendered(window) {
-          return;
+    } else {
+      self.defer_passive_cleanup(window, cx);
+      if let Some(panel) = &self.search_panel {
+        // The unmounted panel's fields don't get their own render pass.
+        for input in panel.read(cx).input_states() {
+          input.update(cx, |input, cx| input.defer_passive_cleanup(window, cx));
         }
-        if handle.is_focused(window) {
-          window.blur(cx);
-        }
-        state.update(cx, |state, cx| {
-          state.selecting = false;
-          state.scrollbar_dragging = false;
-          state.selected_word_range = None;
-          state.finish_composition();
-          state.sync_focus(window, cx);
-        });
-      });
+      }
     }
     div()
       .id("input-state")

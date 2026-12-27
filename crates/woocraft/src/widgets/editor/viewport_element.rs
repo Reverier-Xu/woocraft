@@ -14,6 +14,7 @@ use super::{
   decoration::{DiffPalette, EditorLineDecoration, EditorLineDecorationKind},
   highlighter::HighlightTheme,
   rope_ext::RopeExt as _,
+  search::SearchMatcher,
   state::{InputState, LastLayout, VisibleLine, WhitespaceIndicators},
   text_wrapper::{LineLayout, TextWrapper},
   viewport,
@@ -62,6 +63,7 @@ pub(super) struct PrepaintState {
 }
 
 struct VisibleRowLayout {
+  top_row: usize,
   lines: Vec<VisibleLine>,
   logical_range: Range<usize>,
   byte_range: Range<usize>,
@@ -262,6 +264,7 @@ impl ViewportElement {
     let total_logical_rows = state.line_count_u64() as usize;
     if total_logical_rows == 0 {
       return VisibleRowLayout {
+        top_row: 0,
         lines: Vec::new(),
         logical_range: 0..0,
         byte_range: 0..0,
@@ -270,10 +273,15 @@ impl ViewportElement {
 
     let total_display_rows = wrapper.len().max(1);
     let viewport_rows = viewport::viewport_rows(viewport_height, line_height);
-    let start_display_row =
-      viewport::clamp_top_row(state.top_row, total_display_rows, viewport_rows);
+    // A passive log follows its own wrapped tail without moving the shared
+    // viewport. Scrolling away in the interactive view suspends both.
+    let top_row = if !self.interactive && state.follow_output && state.stuck_to_bottom {
+      viewport::max_top_row(total_display_rows, viewport_rows)
+    } else {
+      viewport::clamp_top_row(state.top_row, total_display_rows, viewport_rows)
+    };
     let mut remaining_display_rows = viewport_rows.saturating_add(OVERSCAN_ROWS);
-    let mut display_row = start_display_row;
+    let mut display_row = top_row;
     let mut visible_lines = Vec::new();
 
     while display_row < total_display_rows && remaining_display_rows > 0 {
@@ -324,6 +332,7 @@ impl ViewportElement {
       .unwrap_or(byte_start);
 
     VisibleRowLayout {
+      top_row,
       lines: visible_lines,
       logical_range: logical_start..logical_end,
       byte_range: byte_start..byte_end,
@@ -470,18 +479,12 @@ impl ViewportElement {
   }
 
   fn layout_other_search_matches(
-    &self, last_layout: &LastLayout, bounds: &Bounds<Pixels>, cx: &mut App,
+    matcher: Option<&SearchMatcher>, last_layout: &LastLayout, bounds: &Bounds<Pixels>,
   ) -> Vec<Path> {
-    let search_panel = self.state.read(cx).search_panel.clone();
-    let Some((ranges, current_match_ix)) = search_panel.and_then(|panel| {
-      panel
-        .read(cx)
-        .matcher()
-        .map(|matcher| (matcher.matched_ranges.clone(), matcher.current_match_ix))
-    }) else {
+    let Some(matcher) = matcher else {
       return vec![];
     };
-
+    let ranges = &matcher.matched_ranges;
     let visible_start = last_layout.visible_range_offset.start;
     let visible_end = last_layout.visible_range_offset.end;
     let visible_match_start = ranges.partition_point(|range| range.end <= visible_start);
@@ -493,7 +496,7 @@ impl ViewportElement {
       .enumerate()
     {
       let index = visible_match_start + offset;
-      if index != current_match_ix
+      if index != matcher.current_match_ix
         && let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds)
       {
         paths.push(path);
@@ -998,6 +1001,7 @@ impl Element for ViewportElement {
     let matcher = state
       .search_panel
       .as_ref()
+      .filter(|_| self.interactive)
       .and_then(|panel| panel.read(cx).matcher());
     let search_matched_ranges_revision =
       matcher.map_or(0, |matcher| matcher.matched_ranges_revision());
@@ -1045,7 +1049,7 @@ impl Element for ViewportElement {
       )
     });
     let content_key = ContentCacheKey {
-      top_row: state.top_row,
+      top_row: visible_layout.top_row,
       visible_range_offset: visible_start_offset..visible_end_offset,
       text_revision: state.text_revision,
       selected_range: state.selected_range,
@@ -1329,6 +1333,7 @@ impl Element for ViewportElement {
       content_width: viewport_width,
     };
 
+    let other_match_paths = Self::layout_other_search_matches(matcher, &last_layout, &bounds);
     let (selection_path, hover_highlight_path, hover_definition_hitbox) = if self.interactive {
       last_layout.cursor_bounds = self.layout_cursor(&last_layout, bounds, window, cx).0;
       (
@@ -1339,7 +1344,6 @@ impl Element for ViewportElement {
     } else {
       (None, None, None)
     };
-    let other_match_paths = self.layout_other_search_matches(&last_layout, &bounds, cx);
     let document_color_paths = self.layout_document_colors(&document_colors, &last_layout, &bounds);
     let line_emphasis_paths = Self::layout_line_emphasis(&line_decorations, &last_layout, &bounds);
 

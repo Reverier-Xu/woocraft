@@ -269,6 +269,10 @@ impl SearchPanel {
     })
   }
 
+  pub(super) fn input_states(&self) -> [Entity<TextInputState>; 2] {
+    [self.search_input.clone(), self.replace_input.clone()]
+  }
+
   pub(super) fn show(&mut self, selected_text: &Rope, window: &mut Window, cx: &mut Context<Self>) {
     self.open = true;
     self.search_input.update(cx, |this, cx| {
