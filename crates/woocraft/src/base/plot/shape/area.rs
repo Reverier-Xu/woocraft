@@ -89,15 +89,7 @@ impl<T> Area<T> {
 
     let mut points = vec![];
 
-    let mut first_x_tick = None;
-    let mut last_x_tick = None;
-    for (index, v) in self.data.iter().enumerate() {
-      if index == 0 {
-        first_x_tick = (self.x)(v);
-      }
-      if index == self.data.len() - 1 {
-        last_x_tick = (self.x)(v);
-      }
+    for v in &self.data {
       let x_tick = (self.x)(v);
       let y_tick = (self.y1)(v);
 
@@ -111,63 +103,15 @@ impl<T> Area<T> {
     if points.is_empty() {
       return (None, None);
     }
+    self
+      .stroke_style
+      .trace(&points, &mut [&mut area_builder, &mut line_builder]);
 
-    if points.len() == 1 {
-      area_builder.move_to(points[0]);
-      line_builder.move_to(points[0]);
-      return (area_builder.build().ok(), line_builder.build().ok());
-    }
-
-    match self.stroke_style {
-      StrokeStyle::Natural => {
-        area_builder.move_to(points[0]);
-        line_builder.move_to(points[0]);
-        let n = points.len();
-        for i in 0..n - 1 {
-          let p0 = if i == 0 { points[0] } else { points[i - 1] };
-          let p1 = points[i];
-          let p2 = points[i + 1];
-          let p3 = if i + 2 < n {
-            points[i + 2]
-          } else {
-            points[n - 1]
-          };
-
-          // Catmull-Rom to Bezier
-          let c1 = Point::new(p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0);
-          let c2 = Point::new(p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0);
-
-          area_builder.cubic_bezier_to(p2, c1, c2);
-          line_builder.cubic_bezier_to(p2, c1, c2);
-        }
-      }
-      StrokeStyle::Linear => {
-        area_builder.move_to(points[0]);
-        line_builder.move_to(points[0]);
-        for p in &points[1..] {
-          area_builder.line_to(*p);
-          line_builder.line_to(*p);
-        }
-      }
-      StrokeStyle::StepAfter => {
-        area_builder.move_to(points[0]);
-        line_builder.move_to(points[0]);
-        for (i, p) in points.windows(2).enumerate() {
-          area_builder.line_to(Point::new(p[1].x, p[0].y));
-          line_builder.line_to(Point::new(p[1].x, p[0].y));
-          // Don't draw the vertical line for the last point
-          if i < points.len() - 2 {
-            area_builder.line_to(p[1]);
-            line_builder.line_to(p[1]);
-          }
-        }
-      }
-    }
-
-    // Close path
-    if let (Some(first), Some(last), Some(y)) = (first_x_tick, last_x_tick, self.y0) {
-      area_builder.line_to(origin_point(px(last), px(y), bounds.origin));
-      area_builder.line_to(origin_point(px(first), px(y), bounds.origin));
+    // Close against the first and last plotted samples, not skipped data.
+    if let ([first, .., last], Some(y)) = (points.as_slice(), self.y0) {
+      let baseline = origin.y + px(y);
+      area_builder.line_to(Point::new(last.x, baseline));
+      area_builder.line_to(Point::new(first.x, baseline));
       area_builder.close();
     }
 
