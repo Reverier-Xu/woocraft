@@ -155,21 +155,18 @@ impl InputState {
     self
   }
 
-  /// Set an editor backend.
+  /// Use the backend's document instead of any [`Self::default_value`].
   pub fn backend(mut self, backend: impl EditorBackend + 'static) -> Self {
+    let snapshot = backend.snapshot();
     self.backend = Some(Box::new(backend));
-    self.backend_revision = 0;
-    if let Some(backend) = self.backend.as_ref() {
-      let snapshot = backend.snapshot();
-      self.text = snapshot.rope();
-      self.text_revision += 1;
-      self.backend_revision = backend.revision();
-      self.backend_snapshot = Some(snapshot);
-      self.highlighter = backend.create_highlighter();
-      self.highlighter_revision = 0;
-      self.text_wrapper.set_default_text(&self.text);
-      self.refresh_backend_highlighter(true, None);
-    }
+    self.text = snapshot.rope();
+    self.text_revision += 1;
+    self.backend_revision = snapshot.revision();
+    self.backend_snapshot = Some(snapshot);
+    self.diagnostics.reset(&self.text);
+    self.text_wrapper.set_default_text(&self.text);
+    self.highlighter = None;
+    self.refresh_backend_highlighter(true, None);
     self
   }
 
@@ -545,14 +542,15 @@ impl InputState {
     cx.notify();
   }
 
-  /// Set the default value of the input field.
+  /// Set the initial text unless a [`Self::backend`] supplies the document.
   pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
+    if self.backend.is_some() {
+      return self;
+    }
     let text: SharedString = value.into();
     self.text = Rope::from(text.as_str());
     self.text_revision += 1;
-    if let Some(diagnostics) = Some(&mut self.diagnostics) {
-      diagnostics.reset(&self.text)
-    }
+    self.diagnostics.reset(&self.text);
     if self.auto_grow.is_some() {
       self.text_wrapper.set_default_text(&self.text);
     }

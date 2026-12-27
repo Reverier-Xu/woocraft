@@ -109,7 +109,7 @@ impl InputState {
     self.diagnostic_popover = None;
   }
 
-  pub(super) fn sync_text_with_backend(
+  pub(crate) fn sync_text_with_backend(
     &mut self, force: bool, change: Option<EditorTextChange>, window: &mut Window,
     cx: &mut Context<Self>,
   ) -> bool {
@@ -117,15 +117,23 @@ impl InputState {
       return false;
     };
 
-    let revision = backend.revision();
-    if !force && revision == self.backend_revision && self.backend_snapshot.is_some() {
+    if !force && self.backend_snapshot.is_some() && backend.revision() == self.backend_revision {
       return false;
     }
 
-    let external_refresh = change.is_none() && self.backend_snapshot.is_some();
     let snapshot = backend.snapshot();
+    self.sync_backend_snapshot(snapshot, force, change, window, cx);
+    true
+  }
+
+  fn sync_backend_snapshot(
+    &mut self, snapshot: Arc<dyn EditorSnapshot>, force: bool, change: Option<EditorTextChange>,
+    window: &mut Window, cx: &mut Context<Self>,
+  ) {
+    let external_refresh = change.is_none() && self.backend_snapshot.is_some();
     let snapshot_rope = snapshot.rope();
-    self.backend_revision = revision;
+    // A writer may have advanced again since the fast-path check.
+    self.backend_revision = snapshot.revision();
     self.backend_snapshot = Some(snapshot);
 
     self.diagnostics.reset(&snapshot_rope);
@@ -164,7 +172,6 @@ impl InputState {
     self.update_search(cx);
     self.update_auto_grow();
     self.clamp_top_row(window.line_height());
-    true
   }
 
   pub(super) fn apply_custom_backend_edit(
@@ -178,25 +185,31 @@ impl InputState {
       new_text: new_text.to_string(),
       marked,
     };
-    let response = match backend.apply_edit(request) {
-      Ok(response) => response,
-      Err(EditorEditError::Unsupported | EditorEditError::Rejected(_)) => EditorBackendEditResult {
-        accepted: false,
-        selection: None,
-        cursor: None,
-      },
-    };
-    if response.accepted {
-      self.sync_text_with_backend(
-        true,
-        Some(EditorTextChange {
-          range: (range.start as u64)..(range.end as u64),
-          new_text: new_text.to_string().into(),
-        }),
-        window,
-        cx,
-      );
+    match backend.apply_edit_if_revision(self.backend_revision, request) {
+      Ok((response, snapshot)) if response.accepted => {
+        self.sync_backend_snapshot(
+          snapshot,
+          true,
+          Some(EditorTextChange {
+            range: (range.start as u64)..(range.end as u64),
+            new_text: new_text.to_string().into(),
+          }),
+          window,
+          cx,
+        );
+        Some(response)
+      }
+      Ok(_) | Err(EditorEditError::Unsupported | EditorEditError::Rejected(_)) => {
+        // A conflict is an external refresh, never a local splice for undo.
+        if self.sync_text_with_backend(false, None, window, cx) {
+          cx.notify();
+        }
+        Some(EditorBackendEditResult {
+          accepted: false,
+          selection: None,
+          cursor: None,
+        })
+      }
     }
-    Some(response)
   }
 }

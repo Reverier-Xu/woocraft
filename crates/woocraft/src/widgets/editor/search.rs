@@ -369,6 +369,7 @@ impl SearchPanel {
     let new_text = self.replace_input.read(cx).value();
     let panel = cx.entity();
     let editor = self.editor.clone();
+    let text_revision = editor.read(cx).text_revision;
     // Editing synchronously updates this panel. Release its borrow first and
     // discard the request if its match set is no longer current.
     window.defer(cx, move |window, cx| {
@@ -376,7 +377,16 @@ impl SearchPanel {
       if !Rc::ptr_eq(&ranges, &matcher.matched_ranges) || matcher.text != editor.read(cx).text {
         return;
       }
-      editor.update(cx, |state, cx| {
+      let accepted = editor.update(cx, |state, cx| {
+        // The matcher and local rope can agree while both lag the backend.
+        // Refresh before building a whole-document replacement from them.
+        if state.sync_text_with_backend(false, None, window, cx) {
+          cx.notify();
+          return false;
+        }
+        if state.text_revision != text_revision {
+          return false;
+        }
         if all {
           let mut rope = state.text.clone();
           for range in ranges.iter().rev() {
@@ -388,13 +398,19 @@ impl SearchPanel {
             window,
             cx,
           );
-          state.scroll_to(0, Some(MoveDirection::Down), cx);
+          if state.last_edit_accepted {
+            state.scroll_to(0, Some(MoveDirection::Down), cx);
+          }
         } else {
           let range_utf16 = state.range_to_utf16(&range);
           state.scroll_to(next_end, Some(MoveDirection::Down), cx);
           state.replace_text_in_range_silent(Some(range_utf16), new_text.as_str(), window, cx);
         }
+        state.last_edit_accepted
       });
+      if !accepted {
+        return;
+      }
       // Retain the index only for this replacement, never for a later edit.
       panel.update(cx, |panel, cx| {
         panel.matcher.current_match_ix = index.min(panel.matcher.len().saturating_sub(1));
