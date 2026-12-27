@@ -13,10 +13,12 @@
 //! and the icon is supplied as raw bytes.
 
 use std::{
+  cell::{Cell, RefCell},
   collections::HashMap,
   ffi::OsStr,
   hash::{DefaultHasher, Hash, Hasher},
   os::windows::ffi::OsStrExt,
+  rc::Rc,
   thread,
   time::Duration,
 };
@@ -33,17 +35,17 @@ use windows::{
       },
       WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
-        GetWindowLongPtrW, HICON, HMENU, HWND_MESSAGE, ICONINFO, MF_DISABLED, MF_GRAYED, MF_POPUP,
-        MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
-        RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN,
-        TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP,
-        WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON,
+        HMENU, HWND_MESSAGE, ICONINFO, MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+        MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+        SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+        TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP,
+        WNDCLASSW,
       },
     },
   },
-  core::PCWSTR,
+  core::{Owned, PCWSTR},
 };
 
 use super::{
@@ -68,28 +70,16 @@ enum BackendCommand {
   Shutdown,
 }
 
-struct OwnedMenu(HMENU);
-
-impl Drop for OwnedMenu {
-  fn drop(&mut self) {
-    if !self.0.is_invalid() {
-      unsafe {
-        let _ = DestroyMenu(self.0);
-      }
-    }
-  }
-}
-
+// The message loop and nested window procedures share this state on one thread.
+// Release RefCell guards before Win32 calls, including handle destruction.
 struct TrayWindowState {
   event_tx: crossbeam_channel::Sender<TrayEvent>,
   command_tx: std::sync::mpsc::Sender<BackendCommand>,
-  current_tray: Option<Tray>,
-  current_icon: Option<OwnedIcon>,
-  current_menu: Option<OwnedMenu>,
-  menu_ids: HashMap<u16, String>,
-  registered: bool,
-  requested_icon_revision: u64,
-  current_icon_key: Option<u64>,
+  current_tray: RefCell<Option<Rc<Tray>>>,
+  current_icon: RefCell<Option<Owned<HICON>>>,
+  registered: Cell<bool>,
+  requested_icon_revision: Cell<u64>,
+  current_icon_key: Cell<Option<u64>>,
   taskbar_restart_msg: u32,
 }
 
@@ -101,20 +91,19 @@ impl TrayWindowState {
     Self {
       event_tx,
       command_tx,
-      current_tray: None,
-      current_icon: None,
-      current_menu: None,
-      menu_ids: HashMap::new(),
-      registered: false,
-      requested_icon_revision: 0,
-      current_icon_key: None,
+      current_tray: RefCell::new(None),
+      current_icon: RefCell::new(None),
+      registered: Cell::new(false),
+      requested_icon_revision: Cell::new(0),
+      current_icon_key: Cell::new(None),
       taskbar_restart_msg: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) },
     }
   }
 
-  fn clear_menu(&mut self) {
-    self.current_menu.take();
-    self.menu_ids.clear();
+  fn next_icon_revision(&self) -> u64 {
+    let revision = self.requested_icon_revision.get().saturating_add(1);
+    self.requested_icon_revision.set(revision);
+    revision
   }
 }
 
@@ -187,7 +176,7 @@ fn backend_thread_main(
     return;
   }
 
-  let mut state = Box::new(TrayWindowState::new(event_tx, command_tx));
+  let state = TrayWindowState::new(event_tx, command_tx);
   let hwnd = unsafe {
     CreateWindowExW(
       WINDOW_EX_STYLE(0),
@@ -201,7 +190,7 @@ fn backend_thread_main(
       Some(HWND_MESSAGE),
       None,
       None,
-      Some(state.as_mut() as *mut TrayWindowState as *const _),
+      None,
     )
   };
 
@@ -219,6 +208,19 @@ fn backend_thread_main(
     }
   };
 
+  // Publish only a shared pointer, after creation. The guard keeps the state
+  // borrowed at this address until it unlinks the window, even on unwind.
+  let window = TrayWindow {
+    hwnd,
+    state: &state,
+  };
+  unsafe {
+    SetWindowLongPtrW(
+      hwnd,
+      GWLP_USERDATA,
+      std::ptr::from_ref(window.state) as isize,
+    )
+  };
   let _ = boot_tx.send(Ok(()));
 
   let mut running = true;
@@ -227,9 +229,9 @@ fn backend_thread_main(
 
     match command_rx.recv_timeout(Duration::from_millis(10)) {
       Ok(cmd) => {
-        running = handle_command(hwnd, state.as_mut(), cmd);
+        running = handle_command(hwnd, &state, cmd);
         while let Ok(cmd) = command_rx.try_recv() {
-          if !handle_command(hwnd, state.as_mut(), cmd) {
+          if !handle_command(hwnd, &state, cmd) {
             running = false;
             break;
           }
@@ -242,7 +244,7 @@ fn backend_thread_main(
     }
   }
 
-  cleanup(hwnd, state.as_mut());
+  drop(window);
   unsafe {
     let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), None);
   }
@@ -258,7 +260,7 @@ fn process_window_messages() {
   }
 }
 
-fn handle_command(hwnd: HWND, state: &mut TrayWindowState, cmd: BackendCommand) -> bool {
+fn handle_command(hwnd: HWND, state: &TrayWindowState, cmd: BackendCommand) -> bool {
   match cmd {
     BackendCommand::SetTray { tray } => {
       match apply_tray_snapshot(hwnd, state, tray.clone()) {
@@ -268,11 +270,10 @@ fn handle_command(hwnd: HWND, state: &mut TrayWindowState, cmd: BackendCommand) 
       true
     }
     BackendCommand::RemoveTray => {
-      state.current_tray = None;
-      state.requested_icon_revision = state.requested_icon_revision.saturating_add(1);
+      state.current_tray.take();
+      state.next_icon_revision();
       remove_tray_icon(hwnd, state);
-      state.current_icon = None;
-      state.clear_menu();
+      state.current_icon.take();
       true
     }
     BackendCommand::IconDecoded {
@@ -280,23 +281,21 @@ fn handle_command(hwnd: HWND, state: &mut TrayWindowState, cmd: BackendCommand) 
       icon_key,
       decoded,
     } => {
-      if revision != state.requested_icon_revision {
-        return true;
-      }
-
-      let Some(tray) = state.current_tray.as_ref() else {
-        return true;
-      };
-
-      if !tray.visible {
+      if revision != state.requested_icon_revision.get()
+        || !state
+          .current_tray
+          .borrow()
+          .as_ref()
+          .is_some_and(|tray| tray.visible)
+      {
         return true;
       }
 
       match decoded {
         Ok(decoded) => match create_hicon(&decoded) {
           Ok(icon) => {
-            state.current_icon = Some(icon);
-            state.current_icon_key = Some(icon_key);
+            state.current_icon.replace(Some(icon));
+            state.current_icon_key.set(Some(icon_key));
             if let Err(err) = add_or_update_icon(hwnd, state, false) {
               error!("failed to apply decoded icon: {err}");
             }
@@ -315,13 +314,12 @@ fn handle_command(hwnd: HWND, state: &mut TrayWindowState, cmd: BackendCommand) 
   }
 }
 
-fn schedule_icon_decode(state: &mut TrayWindowState, tray: Tray) {
+fn schedule_icon_decode(state: &TrayWindowState, tray: Tray) {
+  let revision = state.next_icon_revision();
   if let Some(bytes) = tray.icon_bytes {
-    state.requested_icon_revision = state.requested_icon_revision.saturating_add(1);
-    let revision = state.requested_icon_revision;
     let icon_key = icon_key(&bytes);
 
-    if state.current_icon_key == Some(icon_key) && state.current_icon.is_some() {
+    if state.current_icon_key.get() == Some(icon_key) && state.current_icon.borrow().is_some() {
       return;
     }
 
@@ -335,33 +333,32 @@ fn schedule_icon_decode(state: &mut TrayWindowState, tray: Tray) {
       });
     });
   } else {
-    state.requested_icon_revision = state.requested_icon_revision.saturating_add(1);
-    state.current_icon_key = None;
+    state.current_icon_key.set(None);
   }
 }
 
-fn apply_tray_snapshot(hwnd: HWND, state: &mut TrayWindowState, tray: Tray) -> TrayResult<()> {
-  state.current_tray = Some(tray.clone());
-  state.clear_menu();
+fn apply_tray_snapshot(hwnd: HWND, state: &TrayWindowState, tray: Tray) -> TrayResult<()> {
+  let tray = Rc::new(tray);
+  state.current_tray.replace(Some(tray.clone()));
 
   if !tray.visible {
     remove_tray_icon(hwnd, state);
-    state.current_icon = None;
-    state.current_icon_key = None;
+    state.current_icon.take();
+    state.current_icon_key.set(None);
     return Ok(());
   }
 
   if tray.icon_bytes.is_none() {
-    state.current_icon = None;
-    state.current_icon_key = None;
+    state.current_icon.take();
+    state.current_icon_key.set(None);
   }
 
   add_or_update_icon(hwnd, state, false)?;
   Ok(())
 }
 
-fn add_or_update_icon(hwnd: HWND, state: &mut TrayWindowState, force_add: bool) -> TrayResult<()> {
-  let Some(tray) = state.current_tray.as_ref() else {
+fn add_or_update_icon(hwnd: HWND, state: &TrayWindowState, force_add: bool) -> TrayResult<()> {
+  let Some(tray) = state.current_tray.borrow().clone() else {
     return Err(TrayError::NotFound);
   };
 
@@ -376,10 +373,12 @@ fn add_or_update_icon(hwnd: HWND, state: &mut TrayWindowState, force_add: bool) 
     }
   }
 
+  // Only the outer command loop replaces the icon, never a nested callback.
   let hicon = state
     .current_icon
-    .as_ref()
-    .map(|icon| icon.0)
+    .borrow()
+    .as_deref()
+    .copied()
     .unwrap_or_default();
   let flags = NIF_MESSAGE | NIF_TIP | NIF_ICON;
   let nid = NOTIFYICONDATAW {
@@ -393,7 +392,7 @@ fn add_or_update_icon(hwnd: HWND, state: &mut TrayWindowState, force_add: bool) 
     ..unsafe { std::mem::zeroed() }
   };
 
-  let op = if force_add || !state.registered {
+  let op = if force_add || !state.registered.get() {
     NIM_ADD
   } else {
     NIM_MODIFY
@@ -406,12 +405,12 @@ fn add_or_update_icon(hwnd: HWND, state: &mut TrayWindowState, force_add: bool) 
     );
   }
 
-  state.registered = true;
+  state.registered.set(true);
   Ok(())
 }
 
-fn remove_tray_icon(hwnd: HWND, state: &mut TrayWindowState) {
-  if !state.registered {
+fn remove_tray_icon(hwnd: HWND, state: &TrayWindowState) {
+  if !state.registered.get() {
     return;
   }
 
@@ -422,36 +421,37 @@ fn remove_tray_icon(hwnd: HWND, state: &mut TrayWindowState) {
     ..unsafe { std::mem::zeroed() }
   };
   let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
-  state.registered = false;
+  state.registered.set(false);
 }
 
-fn cleanup(hwnd: HWND, state: &mut TrayWindowState) {
-  remove_tray_icon(hwnd, state);
-  state.current_icon = None;
-  state.clear_menu();
+struct TrayWindow<'a> {
+  hwnd: HWND,
+  state: &'a TrayWindowState,
+}
 
-  unsafe {
-    let _ = DestroyWindow(hwnd);
+impl Drop for TrayWindow<'_> {
+  fn drop(&mut self) {
+    // Shell notification and DestroyWindow can synchronously call window_proc.
+    unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
+    remove_tray_icon(self.hwnd, self.state);
+    unsafe {
+      let _ = DestroyWindow(self.hwnd);
+    }
   }
 }
 
 unsafe extern "system" fn window_proc(
   hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
 ) -> LRESULT {
-  if msg == WM_NCCREATE {
-    let create =
-      unsafe { &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW) };
-    let ptr = create.lpCreateParams as *mut TrayWindowState;
-    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize) };
-    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-  }
-
-  let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut TrayWindowState;
+  let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TrayWindowState;
   if ptr.is_null() {
     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
   }
 
-  let state = unsafe { &mut *ptr };
+  // SAFETY: TrayWindow links this shared reference only on the owning thread
+  // and unlinks it before the borrowed state can move or be dropped. Nested
+  // dispatch gets another shared reference, never exclusive access.
+  let state = unsafe { &*ptr };
 
   match msg {
     WM_TRAYICON => {
@@ -470,17 +470,8 @@ unsafe extern "system" fn window_proc(
       }
       return LRESULT(0);
     }
-    WM_COMMAND => {
-      let action_id = (wparam.0 & 0xFFFF) as u16;
-      if let Some(id) = state.menu_ids.get(&action_id) {
-        let _ = state
-          .event_tx
-          .send(TrayEvent::MenuClicked { id: id.clone() });
-      }
-      return LRESULT(0);
-    }
     _ => {
-      if msg == state.taskbar_restart_msg && state.current_tray.is_some() {
+      if msg == state.taskbar_restart_msg && state.current_tray.borrow().is_some() {
         let _ = add_or_update_icon(hwnd, state, true);
         return LRESULT(0);
       }
@@ -499,8 +490,8 @@ fn dispatch_click(state: &TrayWindowState, button: TrayMouseButton) {
   });
 }
 
-fn show_context_menu(hwnd: HWND, state: &mut TrayWindowState) {
-  let Some(tray) = state.current_tray.as_ref() else {
+fn show_context_menu(hwnd: HWND, state: &TrayWindowState) {
+  let Some(tray) = state.current_tray.borrow().clone() else {
     return;
   };
 
@@ -514,16 +505,15 @@ fn show_context_menu(hwnd: HWND, state: &mut TrayWindowState) {
     return;
   };
 
-  state.current_menu = Some(OwnedMenu(menu));
-  state.menu_ids = menu_ids;
-
   let mut cursor = POINT::default();
   let _ = unsafe { GetCursorPos(&mut cursor) };
-  unsafe {
+  // TrackPopupMenu pumps messages. Keep both the handle and its ID map local
+  // so a nested popup cannot destroy the active menu or replace its mapping.
+  let action_id = unsafe {
     let _ = SetForegroundWindow(hwnd);
-    let _ = TrackPopupMenu(
-      menu,
-      TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+    let selection = TrackPopupMenu(
+      *menu,
+      TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_NONOTIFY | TPM_RETURNCMD,
       cursor.x,
       cursor.y,
       Some(0),
@@ -531,18 +521,24 @@ fn show_context_menu(hwnd: HWND, state: &mut TrayWindowState) {
       None,
     );
     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+    // TPM_RETURNCMD returns the selected command ID in BOOL, or zero on cancel.
+    selection.0 as u16
+  };
+  if let Some(id) = menu_ids.remove(&action_id) {
+    let _ = state.event_tx.send(TrayEvent::MenuClicked { id });
   }
 }
 
 fn build_menu(
   items: &[TrayMenuItem], next_id: &mut u16, menu_ids: &mut HashMap<u16, String>,
-) -> Option<HMENU> {
-  let menu = unsafe { CreatePopupMenu().ok()? };
+) -> Option<Owned<HMENU>> {
+  // SAFETY: each fresh popup is ours until attached to a parent menu.
+  let menu = unsafe { Owned::new(CreatePopupMenu().ok()?) };
 
   for item in items {
     match item {
       TrayMenuItem::Separator => unsafe {
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null());
       },
       TrayMenuItem::Action { id, label, enabled } => {
         *next_id = next_id.saturating_add(1);
@@ -554,7 +550,7 @@ fn build_menu(
         if !*enabled {
           flags |= MF_GRAYED | MF_DISABLED;
         }
-        let result = unsafe { AppendMenuW(menu, flags, menu_id as usize, PCWSTR(wide.as_ptr())) };
+        let result = unsafe { AppendMenuW(*menu, flags, menu_id as usize, PCWSTR(wide.as_ptr())) };
         if result.is_ok() && *enabled {
           menu_ids.insert(menu_id, id.clone());
         }
@@ -562,7 +558,11 @@ fn build_menu(
       TrayMenuItem::Submenu { label, items } => {
         if let Some(sub) = build_menu(items, next_id, menu_ids) {
           let wide = encode_wide(label.as_str());
-          let _ = unsafe { AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(wide.as_ptr())) };
+          if unsafe { AppendMenuW(*menu, MF_POPUP, sub.0 as usize, PCWSTR(wide.as_ptr())) }.is_ok()
+          {
+            // DestroyMenu on the parent now recursively destroys this submenu.
+            let _ = Owned::into_raw(sub);
+          }
         }
       }
     }
@@ -591,18 +591,6 @@ struct DecodedIcon {
   height: u32,
 }
 
-struct OwnedIcon(HICON);
-
-impl Drop for OwnedIcon {
-  fn drop(&mut self) {
-    if !self.0.is_invalid() {
-      unsafe {
-        let _ = DestroyIcon(self.0);
-      }
-    }
-  }
-}
-
 fn decode_icon(bytes: &[u8]) -> TrayResult<DecodedIcon> {
   let decoded = image::load_from_memory(bytes).map_err(|_| TrayError::InvalidIcon)?;
   let resized = decoded.resize_to_fill(32, 32, image::imageops::FilterType::Lanczos3);
@@ -614,21 +602,35 @@ fn decode_icon(bytes: &[u8]) -> TrayResult<DecodedIcon> {
   })
 }
 
-fn create_hicon(decoded: &DecodedIcon) -> TrayResult<OwnedIcon> {
+fn create_hicon(decoded: &DecodedIcon) -> TrayResult<Owned<HICON>> {
   use windows::{
     Win32::Graphics::Gdi::{
-      BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
-      GetDC, ReleaseDC,
+      BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, GetDC, HDC,
+      ReleaseDC,
     },
     core::BOOL,
   };
 
+  struct ScreenDc(HDC);
+
+  impl Drop for ScreenDc {
+    fn drop(&mut self) {
+      // SAFETY: paired with GetDC(None) on this same thread.
+      unsafe { ReleaseDC(None, self.0) };
+    }
+  }
+
+  // SAFETY: decode_icon always supplies a 32x32 RGBA buffer. The 32-bit DIB
+  // has the same byte length and the monochrome mask rows are word aligned.
+  // Owned releases each fresh bitmap after CreateIconIndirect copies it, or
+  // on any intervening error. No bitmap is selected into a device context.
   unsafe {
     let hdc = GetDC(None);
     if hdc.is_invalid() {
       return Err(TrayBackendError::platform("GetDC", "invalid device context").into());
     }
 
+    let hdc = ScreenDc(hdc);
     let bmi = BITMAPINFO {
       bmiHeader: BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -646,29 +648,25 @@ fn create_hicon(decoded: &DecodedIcon) -> TrayResult<OwnedIcon> {
       bmiColors: [Default::default(); 1],
     };
 
-    let mut bits: *mut u8 = std::ptr::null_mut();
-    let hbitmap = CreateDIBSection(
-      Some(hdc),
-      &bmi,
-      DIB_RGB_COLORS,
-      &mut bits as *mut _ as *mut *mut std::ffi::c_void,
-      None,
-      0,
-    )
-    .map_err(|err| TrayBackendError::platform("CreateDIBSection", format!("{err:?}")))?;
+    let mut bits = std::ptr::null_mut();
+    let hbitmap = CreateDIBSection(Some(hdc.0), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+      .map_err(|err| TrayBackendError::platform("CreateDIBSection", format!("{err:?}")))?;
 
-    let bgra: Vec<u8> = decoded
-      .rgba
-      .chunks_exact(4)
-      .flat_map(|chunk| [chunk[2], chunk[1], chunk[0], chunk[3]])
+    let hbitmap = Owned::new(hbitmap);
+    drop(hdc);
+    if bits.is_null() {
+      return Err(TrayError::InvalidIcon);
+    }
+
+    let (pixels, _) = decoded.rgba.as_chunks::<4>();
+    let bgra: Vec<u8> = pixels
+      .iter()
+      .flat_map(|&[r, g, b, a]| [b, g, r, a])
       .collect();
-    std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits, bgra.len());
-
-    let _ = ReleaseDC(None, hdc);
+    std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast(), bgra.len());
 
     let mut and_mask = vec![0xFFu8; (decoded.width.div_ceil(8) * decoded.height) as usize];
-    for (i, chunk) in decoded.rgba.chunks_exact(4).enumerate() {
-      let alpha = chunk[3];
+    for (i, &[_, _, _, alpha]) in pixels.iter().enumerate() {
       if alpha < 128 {
         let x = (i % decoded.width as usize) as u32;
         let y = (i / decoded.width as usize) as u32;
@@ -687,30 +685,27 @@ fn create_hicon(decoded: &DecodedIcon) -> TrayResult<OwnedIcon> {
     );
 
     if hmask.is_invalid() {
-      let _ = DeleteObject(hbitmap.into());
       return Err(
         TrayBackendError::platform("CreateBitmap", "failed to create mask bitmap").into(),
       );
     }
 
+    let hmask = Owned::new(hmask);
     let icon_info = ICONINFO {
       fIcon: BOOL(1),
       xHotspot: 0,
       yHotspot: 0,
-      hbmMask: hmask,
-      hbmColor: hbitmap,
+      hbmMask: *hmask,
+      hbmColor: *hbitmap,
     };
 
     let hicon = CreateIconIndirect(&icon_info)
       .map_err(|err| TrayBackendError::platform("CreateIconIndirect", format!("{err:?}")))?;
 
-    let _ = DeleteObject(hbitmap.into());
-    let _ = DeleteObject(hmask.into());
-
     if hicon.is_invalid() {
       return Err(TrayError::InvalidIcon);
     }
 
-    Ok(OwnedIcon(hicon))
+    Ok(Owned::new(hicon))
   }
 }
