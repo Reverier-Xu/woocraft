@@ -192,8 +192,7 @@ where
       return;
     }
 
-    self.selected_index = ix;
-    self.delegate.set_selected_index(ix, window, cx);
+    self.set_selected_index(ix, window, cx);
     self.scroll_to_selected_item(window, cx);
   }
 
@@ -201,7 +200,10 @@ where
   pub fn set_selected_index(
     &mut self, ix: Option<IndexPath>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.selected_index = ix;
+    if self.selected_index != ix {
+      self.selected_index = ix;
+      cx.notify();
+    }
     self.delegate.set_selected_index(ix, window, cx);
   }
 
@@ -423,7 +425,7 @@ where
     self
       .delegate
       .set_selected_index(self.selected_index, window, cx);
-    self.delegate.confirm(confirm.secondary, window, cx);
+    self.delegate.confirm_at(ix, confirm.secondary, window, cx);
     cx.emit(ListEvent::Confirm(ix));
     cx.notify();
   }
@@ -433,8 +435,7 @@ where
       return;
     }
 
-    self.selected_index = Some(ix);
-    self.delegate.set_selected_index(Some(ix), window, cx);
+    self.set_selected_index(Some(ix), window, cx);
     self.scroll_to_selected_item(window, cx);
     cx.emit(ListEvent::Select(ix));
     cx.notify();

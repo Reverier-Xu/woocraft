@@ -31,18 +31,6 @@ pub(crate) struct CodeActionItem {
 struct MenuDelegate {
   menu: WeakEntity<CodeActionMenu>,
   items: Vec<Rc<CodeActionItem>>,
-  selected_ix: usize,
-}
-
-impl MenuDelegate {
-  fn set_items(&mut self, items: Vec<CodeActionItem>) {
-    self.items = items.into_iter().map(Rc::new).collect();
-    self.selected_ix = 0;
-  }
-
-  fn selected_item(&self) -> Option<&Rc<CodeActionItem>> {
-    self.items.get(self.selected_ix)
-  }
 }
 
 #[derive(IntoElement)]
@@ -96,21 +84,16 @@ impl ListDelegate for MenuDelegate {
   }
 
   fn render_item(
-    &mut self, ix: crate::IndexPath, _: &mut Window, _: &mut Context<ListState<Self>>,
+    &mut self, ix: IndexPath, _: &mut Window, _: &mut Context<ListState<Self>>,
   ) -> Option<Self::Item> {
     let item = self.items.get(ix.row)?;
     Some(MenuItem::new(ix.row, item.clone()))
   }
 
-  fn set_selected_index(
-    &mut self, ix: Option<crate::IndexPath>, _: &mut Window, cx: &mut Context<ListState<Self>>,
+  fn confirm_at(
+    &mut self, ix: IndexPath, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>,
   ) {
-    self.selected_ix = ix.map(|i| i.row).unwrap_or(0);
-    cx.notify();
-  }
-
-  fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
-    let Some(item) = self.selected_item() else {
+    let Some(item) = self.items.get(ix.row) else {
       return;
     };
 
@@ -142,7 +125,6 @@ impl CodeActionMenu {
       let menu = MenuDelegate {
         menu: cx.weak_entity(),
         items: vec![],
-        selected_ix: 0,
       };
 
       let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -205,8 +187,14 @@ impl CodeActionMenu {
     true
   }
 
+  fn selected_item(&self, cx: &App) -> Option<Rc<CodeActionItem>> {
+    let list = self.list.read(cx);
+    let ix = list.selected_index()?;
+    list.delegate().items.get(ix.row).cloned()
+  }
+
   fn on_action_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(item) = self.list.read(cx).delegate().selected_item().cloned() else {
+    let Some(item) = self.selected_item(cx) else {
       return;
     };
     self.select_item(&item, window, cx);
@@ -246,8 +234,9 @@ impl CodeActionMenu {
     self.offset = offset;
     self.open = true;
     self.list.update(cx, |this, cx| {
-      this.delegate_mut().set_items(items);
-      this.set_selected_index(Some(IndexPath::new(0)), window, cx);
+      let selected = (!items.is_empty()).then_some(IndexPath::new(0));
+      this.delegate_mut().items = items.into_iter().map(Rc::new).collect();
+      this.set_selected_index(selected, window, cx);
     });
 
     cx.notify();

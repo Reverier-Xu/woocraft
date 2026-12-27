@@ -79,10 +79,13 @@ pub trait ListDelegate: Sized + 'static {
     Loading
   }
 
-  /// Set selected index (without confirming).
+  /// Optional notification when the list sets or confirms its selection.
+  /// Use [`Self::confirm_at`] to handle confirmation without tracking
+  /// selection.
   fn set_selected_index(
-    &mut self, ix: Option<IndexPath>, window: &mut Window, cx: &mut Context<ListState<Self>>,
-  );
+    &mut self, _ix: Option<IndexPath>, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
+  ) {
+  }
 
   /// Set the index of the item that has been right clicked.
   fn set_right_clicked_index(
@@ -90,7 +93,16 @@ pub trait ListDelegate: Sized + 'static {
   ) {
   }
 
-  /// Called when user confirms current selection.
+  /// Called with the validated index when the user confirms a row.
+  /// Defaults to [`Self::confirm`] for delegates using the original callback.
+  fn confirm_at(
+    &mut self, _ix: IndexPath, secondary: bool, window: &mut Window,
+    cx: &mut Context<ListState<Self>>,
+  ) {
+    self.confirm(secondary, window, cx);
+  }
+
+  /// Called by the default implementation of [`Self::confirm_at`].
   fn confirm(
     &mut self, _secondary: bool, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
   ) {
