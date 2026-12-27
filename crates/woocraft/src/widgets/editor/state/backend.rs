@@ -72,14 +72,33 @@ impl InputState {
     }
   }
 
-  /// Discard state tied to byte offsets in a document we can no longer edit.
-  pub(super) fn invalidate_document_edits(&mut self, cx: &mut Context<Self>) {
+  /// A snapshot diff cannot rebase history, but a drag in the unchanged
+  /// prefix can continue across appends. A new document has no shared prefix.
+  pub(super) fn invalidate_document_edits(
+    &mut self, unchanged_prefix: Option<usize>, cx: &mut Context<Self>,
+  ) {
     self.finish_composition();
     self.history.clear();
-    self.selected_word_range = None;
-    self.selecting = false;
+    let outside_prefix = |offset| unchanged_prefix.is_none_or(|end| offset > end);
+    if outside_prefix(self.selected_range.end)
+      || self
+        .selected_word_range
+        .is_some_and(|word| outside_prefix(word.end))
+    {
+      let offset = unchanged_prefix.unwrap_or(0);
+      self.selected_range = (offset..offset).into();
+      self.selection_reversed = false;
+      self.selected_word_range = None;
+      self.selecting = false;
+    }
     self.preferred_column = None;
-    self.last_layout = None;
+    if self
+      .last_layout
+      .as_ref()
+      .is_some_and(|layout| outside_prefix(layout.visible_range_offset.end))
+    {
+      self.last_layout = None;
+    }
     self.hide_context_menu(cx);
     self.clear_inline_completion(cx);
     self.lsp.reset();
@@ -128,13 +147,7 @@ impl InputState {
       );
     } else if let Some((range, new_text)) = rope_diff_edit(&previous_text, &self.text) {
       if external_refresh {
-        // A snapshot diff is enough to rewrap the text, not to rebase undo
-        // groups. Preserve a selection in the unchanged prefix (e.g. logs).
-        self.invalidate_document_edits(cx);
-        if self.selected_range.end > range.start {
-          self.selected_range = (range.start..range.start).into();
-          self.selection_reversed = false;
-        }
+        self.invalidate_document_edits(Some(range.start), cx);
       }
       // External mutations (e.g. a log backend appending a batch of lines)
       // arrive without an `EditorTextChange`. Diff the old and new ropes to

@@ -24,6 +24,31 @@ fn masked_edit<'a>(old: &Rope, masked: &'a str) -> (Range<usize>, &'a str) {
   )
 }
 
+/// Map the logical insertion point into the formatted text. Numeric grouping
+/// depends on the digits *after* the caret, so masking the prefix alone would
+/// put its separators in the wrong places.
+fn masked_caret(mask: &MaskPattern, prefix: &str, formatted: &str) -> usize {
+  let MaskPattern::Number {
+    separator: Some(separator),
+    ..
+  } = mask
+  else {
+    return mask.mask(prefix).len();
+  };
+  let logical_len = prefix.chars().filter(|ch| ch != separator).count();
+  let offset = formatted
+    .char_indices()
+    .filter(|(_, ch)| ch != separator)
+    .take(logical_len)
+    .last()
+    .map_or(0, |(i, ch)| i + ch.len_utf8());
+  if prefix.ends_with(*separator) && formatted[offset..].starts_with(*separator) {
+    offset + separator.len_utf8()
+  } else {
+    offset
+  }
+}
+
 impl InputState {
   pub(super) fn can_edit(&self) -> bool {
     !self.disabled && !self.read_only
@@ -81,7 +106,9 @@ impl InputState {
       if !marked && !self.mask_pattern.is_none() {
         let masked = self.mask_pattern.mask(&pending_text);
         if masked.as_str() != pending_text {
-          formatted = Some(masked);
+          let prefix = &pending_text[..range.start + new_text.len()];
+          let caret = masked_caret(&self.mask_pattern, prefix, masked.as_str());
+          formatted = Some((masked, caret));
         }
       }
     }
@@ -90,7 +117,7 @@ impl InputState {
     // rope and record exactly the splice sent to storage, including separators.
     let old_text = self.text.clone();
     let (edit_range, inserted) = match formatted.as_ref() {
-      Some(masked) => {
+      Some((masked, _)) => {
         let (edit, text) = masked_edit(&old_text, masked.as_str());
         if edit.is_empty() && text.is_empty() {
           // Reinstating a deleted separator is a no-op at the caret, not EOF.
@@ -101,7 +128,7 @@ impl InputState {
       }
       None => (range.clone(), new_text),
     };
-    let response = if let Some(response) =
+    let mut response = if let Some(response) =
       self.apply_custom_backend_edit(&edit_range, inserted, marked, window, cx)
     {
       if !response.accepted {
@@ -119,11 +146,17 @@ impl InputState {
       self.update_search(cx);
       self.update_auto_grow();
       self.clamp_top_row(window.line_height());
-      EditorBackendEditResult {
-        cursor: Some((edit_range.start + inserted.len()) as u64),
-        ..Default::default()
-      }
+      EditorBackendEditResult::default()
     };
+    // A minimal splice can preserve equal digits on either side of the edit.
+    // Translate its default end cursor, but honor custom backend placements.
+    if let Some((_, caret)) = formatted.as_ref()
+      && response
+        .cursor
+        .is_none_or(|cursor| cursor == (edit_range.start + inserted.len()) as u64)
+    {
+      response.cursor = Some(*caret as u64);
+    }
     if marked || self.mask_pattern.is_none() || old_text != self.text {
       self.push_history(&old_text, &edit_range, inserted);
     }

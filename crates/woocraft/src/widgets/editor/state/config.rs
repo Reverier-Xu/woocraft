@@ -178,9 +178,7 @@ impl InputState {
   pub fn set_backend(
     &mut self, backend: impl EditorBackend + 'static, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.invalidate_document_edits(cx);
-    self.selected_range.clear();
-    self.selection_reversed = false;
+    self.invalidate_document_edits(None, cx);
     self.backend = Some(Box::new(backend));
     self.backend_revision = 0;
     self.backend_snapshot = None;

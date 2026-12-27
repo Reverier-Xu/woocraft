@@ -303,8 +303,7 @@ impl InputState {
       .push(Change::new(range, &old_text, new_range, new_text));
   }
 
-  /// Apply one undo group of `Change`s to the text without touching the
-  /// history.
+  /// Replay one undo or redo group without recording new changes.
   ///
   /// `History::undo` hands the group back newest-first and `History::redo`
   /// oldest-first, which is the order the ranges stay valid in: an undo removes
@@ -322,13 +321,26 @@ impl InputState {
       } else {
         (change.old_range, change.new_text.clone())
       };
+      let range_utf16 = self.range_to_utf16(&range.into());
+      self.replace_text_in_range_silent(Some(range_utf16), &text, window, cx);
+      if !self.last_edit_accepted {
+        // History transfers the entire group before replay. If nothing was
+        // applied, transfer it back. A backend can also reject a later edit;
+        // then neither stack can safely describe the partially applied group.
+        if cursor.is_some() {
+          self.history.clear();
+        } else if undo {
+          let _ = self.history.redo();
+        } else {
+          let _ = self.history.undo();
+        }
+        break;
+      }
       cursor = Some(if undo {
         range.start
       } else {
         range.start + text.len()
       });
-      let range_utf16 = self.range_to_utf16(&range.into());
-      self.replace_text_in_range_silent(Some(range_utf16), &text, window, cx);
     }
     self.history.ignore = false;
 
