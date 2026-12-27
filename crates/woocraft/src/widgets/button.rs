@@ -41,8 +41,8 @@ use gpui::{
 };
 
 use crate::{
-  ActiveTheme, ColorExt, Icon, InteractionColors, RemsExt, Sizable, Size, Spinner, StyleSized,
-  StyledExt, h_flex, masked_radii, opacity,
+  ActiveTheme, ColorExt, Icon, InteractionColors, InteractionInk, RemsExt, Sizable, Size, Spinner,
+  StyleSized, StyledExt, h_flex, masked_radii, opacity,
 };
 
 type ButtonClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -373,19 +373,11 @@ pub(crate) struct ButtonColors {
   pub(crate) selected_fg: Hsla,
 }
 
-/// A semantic fill doubles as the outline border, but not as text. Solve
-/// label ink against each surface the outlined control actually paints.
-#[derive(Clone, Copy)]
-struct OutlineInk {
-  page: Hsla,
-  hover: Hsla,
-  active: Hsla,
-}
-
 #[derive(Clone, Copy)]
 struct SemanticButtonColors {
   solid: InteractionColors,
-  outline: OutlineInk,
+  solid_ink: InteractionInk,
+  outline_ink: InteractionInk,
 }
 
 #[derive(Clone, Copy)]
@@ -404,13 +396,17 @@ fn button_palette(theme: &crate::Theme) -> ButtonPalette {
   static CACHE: PaletteCache<ButtonPalette> = PaletteCache::new();
   CACHE.get_or_build(theme.palette_id(), || {
     let tokens = theme.tokens();
-    let role = |hue, fill, foreground| SemanticButtonColors {
-      solid: InteractionColors::solid(theme.background, fill, foreground),
-      outline: OutlineInk {
-        page: tokens.semantic_ink_on(hue, theme.background),
-        hover: tokens.semantic_ink_on(hue, theme.muted),
-        active: tokens.semantic_ink_on(hue, theme.sunken),
-      },
+    let role = |hue, fill, foreground| {
+      let solid = InteractionColors::solid(theme.background, fill, foreground);
+      SemanticButtonColors {
+        solid,
+        solid_ink: solid.solid_ink(),
+        outline_ink: InteractionInk {
+          base: tokens.semantic_ink_on(hue, theme.background),
+          hover: tokens.semantic_ink_on(hue, theme.muted),
+          active: tokens.semantic_ink_on(hue, theme.sunken),
+        },
+      }
     };
     ButtonPalette {
       primary: role(tokens.primary, theme.primary, theme.primary_foreground),
@@ -431,9 +427,16 @@ pub(crate) fn compute_button_colors(
   let state = theme.state;
   let is_flat = matches!(variant, ButtonVariant::Flat | ButtonVariant::Link);
 
-  let semantic = |role: SemanticButtonColors| (role.solid, outline.then_some(role.outline));
+  let semantic = |role: SemanticButtonColors| {
+    let ink = if outline {
+      role.outline_ink
+    } else {
+      role.solid_ink
+    };
+    (role.solid, Some(ink))
+  };
   let flat = |ink| InteractionColors::flat(ink, state.hover, state.active);
-  let (interaction_colors, outline_ink) = match variant {
+  let (interaction_colors, semantic_ink) = match variant {
     ButtonVariant::Primary => semantic(button_palette(theme).primary),
     ButtonVariant::Success => semantic(button_palette(theme).success),
     ButtonVariant::Warning => semantic(button_palette(theme).warning),
@@ -450,8 +453,8 @@ pub(crate) fn compute_button_colors(
   // transparent and opaque would make that quad appear and disappear as the
   // pointer moved. `component_size` supplies the 1px width, so the box is
   // identical in every state either way.
-  let (bg, fg, border) = if let Some(ink) = outline_ink {
-    (Hsla::transparent_black(), ink.page, interaction_colors.base)
+  let (bg, fg, border) = if outline && let Some(ink) = semantic_ink {
+    (Hsla::transparent_black(), ink.base, interaction_colors.base)
   } else if outline {
     // Unfilled variants have no base to turn into an outline.
     let ink = interaction_colors.foreground;
@@ -498,8 +501,8 @@ pub(crate) fn compute_button_colors(
   } else {
     active_bg
   };
-  let selected_fg = if let Some(ink) = outline_ink {
-    ink.hover
+  let selected_fg = if let Some(ink) = semantic_ink {
+    if outline { ink.hover } else { ink.active }
   } else if is_flat && !outline {
     theme.foreground
   } else {
@@ -511,8 +514,8 @@ pub(crate) fn compute_button_colors(
     fg,
     border,
     hover_bg,
-    hover_fg: outline_ink.map(|ink| ink.hover),
-    active_fg: outline_ink.map(|ink| ink.active),
+    hover_fg: semantic_ink.map(|ink| ink.hover),
+    active_fg: semantic_ink.map(|ink| ink.active),
     selected_hover_bg,
     active_bg,
     selected_bg,
@@ -598,11 +601,15 @@ impl RenderOnce for Button {
       .text_color(fg)
       .component_size(self.size)
       .corner_radius(masked_radii(self.border_corners, radius))
-      .when(self.selected, |this| {
-        this
-          .text_color(selected_fg)
-          .when(!self.bare, |this| this.bg(selected_bg))
-      })
+      // A bare solid keeps its resting fill, so it keeps the paired ink too.
+      .when(
+        self.selected && (!self.bare || bg.is_transparent()),
+        |this| {
+          this
+            .text_color(selected_fg)
+            .when(!self.bare, |this| this.bg(selected_bg))
+        },
+      )
       .min_w(self.size.component_height())
       .when(has_only_icon, |this| {
         this.p_0().flex_shrink_0().component_h(self.size)

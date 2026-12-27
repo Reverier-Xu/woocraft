@@ -11,7 +11,7 @@
 
 use gpui::{Div, Hsla, InteractiveElement as _, Stateful, StatefulInteractiveElement as _, Styled};
 
-use crate::base::theme::{step, toward_surface};
+use crate::base::theme::{foreground_for, step, toward_surface};
 
 /// State treatment for a selectable row. The caller owns layout, markers,
 /// event handlers and any unselected background (including stripes).
@@ -49,6 +49,14 @@ pub struct InteractionColors {
   pub active: Hsla,
 }
 
+/// Ink paired with each realized surface of a semantic control.
+#[derive(Clone, Copy)]
+pub(crate) struct InteractionInk {
+  pub(crate) base: Hsla,
+  pub(crate) hover: Hsla,
+  pub(crate) active: Hsla,
+}
+
 impl InteractionColors {
   /// Creates interactive colors for a solid (filled) style.
   ///
@@ -63,6 +71,16 @@ impl InteractionColors {
       border: color,
       hover: toward_surface(surface, color, step::TOWARD),
       active: toward_surface(surface, color, step::PRESSED),
+    }
+  }
+
+  /// Resolve after stepping the fills: even the ink polarity can change when
+  /// the pressed fill moves toward the page. Cache with the solid palette.
+  pub(crate) fn solid_ink(self) -> InteractionInk {
+    InteractionInk {
+      base: self.foreground,
+      hover: foreground_for(self.hover),
+      active: foreground_for(self.active),
     }
   }
 

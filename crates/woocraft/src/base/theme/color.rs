@@ -1896,6 +1896,34 @@ mod tests {
   }
 
   #[test]
+  fn solid_state_inks_clear_body_contrast_on_the_realized_fills() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      for (name, fill, foreground) in [
+        ("primary", colors.primary, colors.primary_foreground),
+        ("success", colors.success, colors.success_foreground),
+        ("warning", colors.warning, colors.warning_foreground),
+        ("info", colors.info, colors.info_foreground),
+        ("danger", colors.danger, colors.danger_foreground),
+      ] {
+        let solid = crate::InteractionColors::solid(colors.background, fill, foreground);
+        let ink = solid.solid_ink();
+        for (state, background, text) in [
+          ("base", solid.base, ink.base),
+          ("hover", solid.hover, ink.hover),
+          ("active", solid.active, ink.active),
+        ] {
+          let achieved = ratio(background, text);
+          assert!(
+            achieved >= Contrast::BODY_TEXT,
+            "{name} {state} only reaches {achieved:.3}:1 (dark: {is_dark})"
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
   fn foreground_polarity_matches_background() {
     let tokens = ThemeTokens::default();
     let light_colors = ThemeColors::from_tokens(tokens, false);
