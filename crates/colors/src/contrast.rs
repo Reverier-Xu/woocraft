@@ -158,10 +158,10 @@ impl Contrast {
   /// ratio itself.
   ///
   /// `0.5%` of a 12:1 ink is 0.06 of a ratio and of a 1.1:1 hint is 0.006 —
-  /// larger than the few thousandths 8-bit output can move a ratio by, and
-  /// small enough to be invisible. Being a fraction rather than an amount is
-  /// what makes the same contract land on the same ratio in a light and a dark
-  /// theme.
+  /// enough to absorb most but not all 8-bit rounding errors. The final check
+  /// is in [`crate::Hct::foreground`]. Being a fraction rather than an amount
+  /// is what makes the same contract land on the same ratio in a light and a
+  /// dark theme.
   const ROUNDING_NUDGE: f64 = 0.005;
 
   /// The WCAG contrast ratio between two tones, `1.0..=21.0`.
@@ -243,9 +243,8 @@ impl Contrast {
       return None;
     }
 
-    // The ratio is only satisfied for a range of luminances because `Y` is
-    // quantised by 8-bit output. Nudge past the boundary so rounding cannot
-    // drop the result back under the requested ratio.
+    // Nudge past the boundary to reduce how often 8-bit rounding drops the
+    // result back under the requested ratio.
     //
     // The nudge is relative, not a fixed number of luminance units, and that is
     // what makes a contract hold in both modes. `Y + 5` is the numerator of the
