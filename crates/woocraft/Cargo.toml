@@ -19,17 +19,19 @@ default               = ["markdown", "resources", "terminal", "tree-sitter-langu
 # checked task.
 markdown              = ["dep:pulldown-cmark", "resources"]
 media                 = [
+  "dep:async-channel",
   "dep:glutin",
   "dep:libmpv2",
   "dep:libmpv2-sys",
   "dep:raw-window-handle",
 ]
 resources             = ["dep:rust-embed", "dep:zstd"]
-terminal              = ["dep:woocraft-terminal"]
+terminal              = ["dep:async-channel", "dep:woocraft-terminal"]
 tray                  = [
   "dep:crossbeam-channel",
   "dep:objc2",
   "dep:objc2-foundation",
+  "dep:thiserror",
   "image/ico",
   "image/png",
 ]
@@ -153,7 +155,7 @@ required-features = ["resources"]
 [dependencies]
 aho-corasick                  = { workspace = true }
 anyhow                        = { workspace = true }
-async-channel                 = { workspace = true }
+async-channel                 = { workspace = true, optional = true }
 crossbeam-channel             = { workspace = true, optional = true }
 enum-iterator                 = { workspace = true }
 gpui                          = { workspace = true }
@@ -173,7 +175,7 @@ serde                         = { workspace = true }
 serde_json                    = { workspace = true }
 serde_repr                    = { workspace = true }
 smallvec                      = { workspace = true }
-thiserror                     = { workspace = true }
+thiserror                     = { workspace = true, optional = true }
 tracing                       = { workspace = true }
 tree-sitter                   = { workspace = true }
 tree-sitter-agda              = { workspace = true, optional = true }

@@ -12,7 +12,11 @@ fn main() {
   // rebuild the crate; without this, edits to `locales/*.toml` need a clean.
   println!("cargo::rerun-if-changed=locales");
 
-  emit_mpv_link_search();
+  if env::var_os("CARGO_FEATURE_MEDIA").is_some()
+    && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+  {
+    emit_mpv_link_search();
+  }
 
   let icons_dir = PathBuf::from("src/assets/icons");
   println!("cargo::rerun-if-changed={}", icons_dir.display());
@@ -177,10 +181,6 @@ fn collect_emoji_entries() -> Vec<(String, String, String)> {
 /// on Intel) is not a default search path on macOS, so probe both and emit
 /// the one that actually contains libmpv. `LIBMPV_DIR` overrides the probe.
 fn emit_mpv_link_search() {
-  if !cfg!(target_os = "macos") {
-    return;
-  }
-
   println!("cargo::rerun-if-env-changed=LIBMPV_DIR");
   if let Ok(dir) = env::var("LIBMPV_DIR") {
     println!("cargo::rustc-link-search=native={dir}");
