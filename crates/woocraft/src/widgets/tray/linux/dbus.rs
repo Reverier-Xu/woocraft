@@ -12,13 +12,17 @@
 
 use std::{
   collections::HashMap,
+  ops::RangeInclusive,
   sync::{Arc, Mutex},
 };
 
 use tracing::debug;
 use zbus::{Connection, ObjectPath, Variant, interface};
 
-use super::Pixmap;
+use super::{
+  super::{TrayBackendError, TrayMenuItem, TrayResult},
+  Pixmap,
+};
 
 const STATUS_NOTIFIER_ITEM_PATH: &str = "/StatusNotifierItem";
 const DBUS_MENU_PATH: &str = "/MenuBar";
@@ -42,7 +46,7 @@ pub(crate) enum TrayEvent {
   Activate { x: i32, y: i32 },
   SecondaryActivate { x: i32, y: i32 },
   ContextMenu { x: i32, y: i32 },
-  MenuClicked { id: i32 },
+  MenuClicked { item_id: i32, action_id: String },
 }
 
 pub(crate) struct ItemState {
@@ -183,13 +187,15 @@ struct MenuItem {
 }
 
 enum MenuItemType {
-  Standard,
+  Action(String),
+  Submenu,
   Separator,
 }
 
 pub(crate) struct MenuState {
   items: HashMap<i32, MenuItem>,
-  next_id: i32,
+  // D-Bus clicks carry no revision. Never recycle an ID across layouts.
+  item_ids: RangeInclusive<i32>,
   revision: u32,
 }
 
@@ -197,7 +203,7 @@ impl MenuState {
   pub fn new() -> Self {
     let mut state = Self {
       items: HashMap::new(),
-      next_id: 1,
+      item_ids: 1..=i32::MAX,
       revision: 1,
     };
     state.clear();
@@ -213,55 +219,52 @@ impl MenuState {
         label: String::new(),
         enabled: true,
         visible: true,
-        item_type: MenuItemType::Standard,
+        item_type: MenuItemType::Submenu,
         children: Vec::new(),
       },
     );
-    self.next_id = 1;
   }
 
-  pub fn add_item(&mut self, label: impl Into<String>, enabled: bool, parent_id: i32) -> i32 {
-    let id = self.next_id;
-    self.next_id += 1;
-
-    let item = MenuItem {
-      id,
-      label: label.into(),
-      enabled,
-      visible: true,
-      item_type: MenuItemType::Standard,
-      children: Vec::new(),
+  pub fn add_item(&mut self, entry: &TrayMenuItem, parent_id: i32) -> TrayResult<()> {
+    let id = self
+      .item_ids
+      .next()
+      .ok_or_else(|| TrayBackendError::platform("DBusMenu", "menu item IDs exhausted"))?;
+    let (label, enabled, item_type) = match entry {
+      TrayMenuItem::Action { id, label, enabled } => {
+        (label.clone(), *enabled, MenuItemType::Action(id.clone()))
+      }
+      TrayMenuItem::Submenu { label, .. } => (label.clone(), true, MenuItemType::Submenu),
+      TrayMenuItem::Separator => (String::new(), false, MenuItemType::Separator),
     };
-
-    self.items.insert(id, item);
-
+    self.items.insert(
+      id,
+      MenuItem {
+        id,
+        label,
+        enabled,
+        visible: true,
+        item_type,
+        children: Vec::new(),
+      },
+    );
     if let Some(parent) = self.items.get_mut(&parent_id) {
       parent.children.push(id);
     }
-
-    id
+    if let TrayMenuItem::Submenu { items, .. } = entry {
+      for child in items {
+        self.add_item(child, id)?;
+      }
+    }
+    Ok(())
   }
 
-  pub fn add_separator(&mut self, parent_id: i32) -> i32 {
-    let id = self.next_id;
-    self.next_id += 1;
-
-    let item = MenuItem {
-      id,
-      label: String::new(),
-      enabled: false,
-      visible: true,
-      item_type: MenuItemType::Separator,
-      children: Vec::new(),
-    };
-
-    self.items.insert(id, item);
-
-    if let Some(parent) = self.items.get_mut(&parent_id) {
-      parent.children.push(id);
+  pub fn enabled_action(&self, id: i32) -> Option<&str> {
+    let item = self.items.get(&id)?;
+    match &item.item_type {
+      MenuItemType::Action(action) if item.enabled && item.visible => Some(action),
+      _ => None,
     }
-
-    id
   }
 
   pub fn mark_updated(&mut self) {
@@ -292,7 +295,7 @@ impl MenuState {
 
     if include_all || property_names.iter().any(|p| p == "type") {
       let type_str = match item.item_type {
-        MenuItemType::Standard => "standard",
+        MenuItemType::Action(_) | MenuItemType::Submenu => "standard",
         MenuItemType::Separator => "separator",
       };
       props.insert("type".to_string(), Variant::from(type_str));
@@ -418,8 +421,14 @@ impl DBusMenu {
 
   fn event(&self, id: i32, event_id: String, _data: Variant<'_>, _timestamp: u32) {
     debug!("Received menu_event with id={id}, event_id={event_id}");
-    if event_id == "clicked" {
-      let _ = self.event_sender.send(TrayEvent::MenuClicked { id });
+    if event_id == "clicked"
+      && let Ok(state) = self.state.lock()
+      && let Some(action) = state.enabled_action(id)
+    {
+      let _ = self.event_sender.send(TrayEvent::MenuClicked {
+        item_id: id,
+        action_id: action.to_owned(),
+      });
     }
   }
 

@@ -15,7 +15,6 @@
 pub(super) mod dbus;
 
 use std::{
-  collections::HashMap,
   sync::{Arc, Mutex, MutexGuard},
   thread,
   time::Duration,
@@ -26,7 +25,7 @@ use dbus::{DbusService, ItemState, MenuState, TrayEvent};
 use tracing::{debug, error};
 
 use super::{
-  Tray, TrayEvent as RuntimeTrayEvent, TrayMenuItem, TrayMouseButton,
+  Tray, TrayEvent as RuntimeTrayEvent, TrayMouseButton,
   platform::{PlatformTray, TrayBackendError, TrayError, TrayResult},
 };
 
@@ -69,7 +68,6 @@ struct WorkerState {
   service: Option<DbusService>,
   item_state: Arc<Mutex<ItemState>>,
   menu_state: Arc<Mutex<MenuState>>,
-  menu_ids: HashMap<i32, String>,
   current_tray: Option<Tray>,
   tray_event_tx: std::sync::mpsc::Sender<dbus::TrayEvent>,
 }
@@ -80,7 +78,6 @@ impl WorkerState {
       service: None,
       item_state: Arc::new(Mutex::new(ItemState::new())),
       menu_state: Arc::new(Mutex::new(MenuState::new())),
-      menu_ids: HashMap::new(),
       current_tray: None,
       tray_event_tx,
     }
@@ -125,7 +122,6 @@ impl WorkerState {
 
   fn hide_tray(&mut self) {
     self.service = None;
-    self.menu_ids.clear();
 
     if let Ok(mut item_state) = self.item_state.lock() {
       item_state.icon = None;
@@ -196,26 +192,14 @@ impl WorkerState {
   }
 
   fn rebuild_menu(&mut self, tray: &Tray) -> TrayResult<u32> {
-    let mut menu_ids = HashMap::new();
-    let revision;
-    {
-      let mut menu_state = lock_mutex(&self.menu_state)?;
-      menu_state.clear();
-
-      for item in &tray.menu {
-        add_menu_item(&mut menu_state, &mut menu_ids, item, 0);
-      }
-
-      menu_state.mark_updated();
-      revision = menu_state.revision();
+    let mut menu_state = lock_mutex(&self.menu_state)?;
+    menu_state.clear();
+    for item in &tray.menu {
+      menu_state.add_item(item, 0)?;
     }
-
-    debug!(
-      "linux menu rebuild: ids={}, revision={}",
-      menu_ids.len(),
-      revision
-    );
-    self.menu_ids = menu_ids;
+    menu_state.mark_updated();
+    let revision = menu_state.revision();
+    debug!("linux menu rebuild: revision={revision}");
     Ok(revision)
   }
 }
@@ -308,13 +292,14 @@ fn handle_tray_event(
     TrayEvent::ContextMenu { x, y } => {
       dispatch_click(runtime_event_tx, TrayMouseButton::Right, x, y);
     }
-    TrayEvent::MenuClicked { id } => {
-      if let Some(item_id) = state.menu_ids.get(&id) {
-        let _ = runtime_event_tx.send(RuntimeTrayEvent::MenuClicked {
-          id: item_id.clone(),
-        });
-      } else {
-        error!("linux menu click id={id} had no mapped action");
+    TrayEvent::MenuClicked { item_id, action_id } => {
+      // A snapshot command may have invalidated the click while it was queued.
+      if state
+        .menu_state
+        .lock()
+        .is_ok_and(|menu| menu.enabled_action(item_id) == Some(action_id.as_str()))
+      {
+        let _ = runtime_event_tx.send(RuntimeTrayEvent::MenuClicked { id: action_id });
       }
     }
   }
@@ -330,27 +315,6 @@ fn dispatch_click(
     button,
     position: (x as f32, y as f32),
   });
-}
-
-fn add_menu_item(
-  menu_state: &mut MenuState, menu_ids: &mut HashMap<i32, String>, item: &TrayMenuItem,
-  parent_id: i32,
-) {
-  match item {
-    TrayMenuItem::Separator => {
-      menu_state.add_separator(parent_id);
-    }
-    TrayMenuItem::Action { id, label, enabled } => {
-      let item_id = menu_state.add_item(label.clone(), *enabled, parent_id);
-      menu_ids.insert(item_id, id.clone());
-    }
-    TrayMenuItem::Submenu { label, items } => {
-      let sub_id = menu_state.add_item(label.clone(), true, parent_id);
-      for child in items {
-        add_menu_item(menu_state, menu_ids, child, sub_id);
-      }
-    }
-  }
 }
 
 fn lock_mutex<'a, T>(mutex: &'a Mutex<T>) -> TrayResult<MutexGuard<'a, T>> {
