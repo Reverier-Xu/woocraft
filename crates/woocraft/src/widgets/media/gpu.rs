@@ -57,7 +57,7 @@ use libmpv2::Mpv;
 use libmpv2_sys as sys;
 use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle, RawWindowHandle};
 
-use super::video::RenderContext;
+use super::{video::RenderContext, view::StageLease};
 
 /// Resolves GL entry points for the renderer using its own EGL display.
 unsafe extern "C" fn gl_get_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -260,8 +260,8 @@ fn render_thread(args: RenderThreadArgs, status: &async_channel::Sender<Result<(
 pub(crate) struct CompositionVideo {
   /// Only this window's tree knows the surface ID.
   pub(super) window: gpui::AnyWindowHandle,
-  /// The mounted stage's lease ID, or `None` for an explicit host attachment.
-  pub(super) lease: Option<gpui::EntityId>,
+  /// The mounted stage's lease, or `None` for an explicit host attachment.
+  pub(super) lease: Option<StageLease>,
   visible: bool,
   /// Keeps the platform attachment — the X11 child window or the Wayland
   /// subsurface — alive. Presenting must stop (the render thread must be
@@ -290,9 +290,9 @@ impl CompositionVideo {
   ///
   /// On failure every object created so far is released, and the composition
   /// surface is removed from the window before returning the error.
-  pub(crate) fn attach(
-    mpv: &Arc<Mpv>, window: &mut Window, bounds: Bounds<DevicePixels>,
-    lease: Option<gpui::EntityId>, visible: bool, status: async_channel::Sender<Result<()>>,
+  pub(super) fn attach(
+    mpv: &Arc<Mpv>, window: &mut Window, bounds: Bounds<DevicePixels>, lease: Option<StageLease>,
+    visible: bool, status: async_channel::Sender<Result<()>>,
   ) -> Result<Self> {
     // --- composition surface ------------------------------------------------
     // `enable_window_composition` is a capability check plus a controller;
@@ -328,7 +328,7 @@ impl CompositionVideo {
   /// and the window free for its own handles.
   fn build(
     mpv: &Arc<Mpv>, window: &mut Window, native: &WindowCompositionSurface,
-    bounds: Bounds<DevicePixels>, lease: Option<gpui::EntityId>, visible: bool,
+    bounds: Bounds<DevicePixels>, lease: Option<StageLease>, visible: bool,
     status: async_channel::Sender<Result<()>>,
   ) -> Result<Self> {
     // Clamp every axis to one device pixel: an EGL window surface needs a

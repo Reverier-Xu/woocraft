@@ -345,6 +345,14 @@ fn placeholder_stage(
     )
 }
 
+/// A view can move to a new element path without leaving its window. The
+/// view identifies the owner, while the mount identifies its current lease.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct StageLease {
+  pub(super) view: gpui::EntityId,
+  mount: gpui::EntityId,
+}
+
 /// The video surface: the player's current frame letterboxed into bounds, or
 /// — for the composition transport — the host that keeps a GL surface
 /// attached at this element's bounds and paints nothing.
@@ -432,18 +440,20 @@ impl Element for VideoStage {
       let key = ("composition-surface", self.player.entity_id().as_u64());
       let lease = window.use_keyed_state(key, cx, |_, cx| {
         let player = self.player.downgrade();
-        let id = cx.entity_id();
-        cx.on_release(move |_, cx| {
-          let _ = player.update(cx, |player, cx| player.release_stage_surface(id, cx));
+        cx.on_release(move |lease: &mut StageLease, cx| {
+          let _ = player.update(cx, |player, cx| player.release_stage_surface(*lease, cx));
         })
         .detach();
+        StageLease {
+          view: self.view,
+          mount: cx.entity_id(),
+        }
       });
+      let lease = *lease.read(cx);
       // The live attachment owns the bounds cache. A previous paint at the
       // same geometry says nothing about who owns the output now.
       self.player.update(cx, |player, _| {
-        if let Err(error) =
-          player.attach_surface(window, bounds, Some(lease.entity_id()), self.visible)
-        {
+        if let Err(error) = player.attach_surface(window, bounds, Some(lease), self.visible) {
           tracing::warn!(%error, "woocraft: attaching the video surface failed");
         }
       });

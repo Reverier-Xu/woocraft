@@ -1,6 +1,6 @@
 //! Load/deferral handling and the composition video surface.
 
-use super::*;
+use super::{super::view::StageLease, *};
 
 impl Player {
   /// Loads `uri` (a path or URL) and starts playing it.
@@ -142,7 +142,7 @@ impl Player {
   }
 
   pub(in crate::widgets::media) fn attach_surface(
-    &mut self, window: &mut Window, bounds: Bounds<Pixels>, lease: Option<gpui::EntityId>,
+    &mut self, window: &mut Window, bounds: Bounds<Pixels>, lease: Option<StageLease>,
     visible: bool,
   ) -> Result<()> {
     if !self.options.video {
@@ -170,7 +170,9 @@ impl Player {
       let device = bounds.to_device_pixels(window.scale_factor());
 
       if let Some(video) = &mut self.composition {
-        if video.lease != lease || video.window != window.window_handle() {
+        if video.window != window.window_handle()
+          || video.lease.map(|owner| owner.view) != lease.map(|owner| owner.view)
+        {
           // The first stage owns the only renderer. Other stages can claim
           // it on a later paint once the owner goes away.
           return if lease.is_some() {
@@ -179,6 +181,9 @@ impl Player {
             Err(anyhow!("video output already attached to another host"))
           };
         }
+        // A reparented stage paints before GPUI releases its old keyed
+        // state. Transfer the lease so that stale release cannot detach it.
+        video.lease = lease;
         if let Err(error) = video.update(device, visible) {
           return self.fall_back_to_software(Some(window), format!("{error:#}"));
         }
@@ -274,7 +279,7 @@ impl Player {
   /// Invalidate it once the output is free, even if playback is paused.
   #[cfg(target_os = "linux")]
   pub(in crate::widgets::media) fn release_stage_surface(
-    &mut self, lease: gpui::EntityId, cx: &mut Context<Self>,
+    &mut self, lease: StageLease, cx: &mut Context<Self>,
   ) {
     if self
       .composition
