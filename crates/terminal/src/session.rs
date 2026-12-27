@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use anyhow::Result;
+use tracing::debug;
 use vte::ansi::Processor;
 
 use crate::{
@@ -126,7 +127,13 @@ impl TerminalSession {
     }
   }
 
-  /// Returns a receiver for the session's event stream.
+  /// Returns a handle to the session's **single-consumer** event stream.
+  ///
+  /// All calls and receiver clones share one queue, not a broadcast. Run
+  /// only one event pump at a time: competing readers split the events,
+  /// including protocol requests and exit notifications. If a view owns the
+  /// pump, observe its notifications rather than reading this queue too.
+  /// The blocking wait helpers inspect session state without taking events.
   ///
   /// Delivery is asynchronous, including after [`Self::feed_display`]. A
   /// slow reader may see coalesced wakeups, bells, blink changes and title
@@ -164,8 +171,10 @@ impl TerminalSession {
   /// `Vec<u8>`, …) without forcing the caller to allocate: the owned copy
   /// required to hand the bytes to the PTY event loop is made once, here.
   pub fn write_pty(&self, bytes: impl AsRef<[u8]>) {
-    if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind {
-      pty_tx.notify(bytes);
+    if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind
+      && let Err(error) = pty_tx.notify(bytes.as_ref().to_vec())
+    {
+      debug!("failed to write to pty: {error}");
     }
   }
 
@@ -195,12 +204,16 @@ impl TerminalSession {
       .bounds
       .lock()
       .unwrap_or_else(PoisonError::into_inner) = bounds;
-    if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind {
-      pty_tx.resize(bounds);
-    }
+    let result = match &self.inner.kind {
+      SessionKind::Pty { pty_tx, .. } => pty_tx.resize(bounds),
+      SessionKind::DisplayOnly => Ok(()),
+    };
     self.bump_revision();
     drop(term);
     self.wake();
+    if let Err(error) = result {
+      debug!("failed to resize pty: {error}");
+    }
   }
 
   /// Scrolls the display, returning whether the viewport offset changed
@@ -321,6 +334,11 @@ impl TerminalSession {
   /// The exit status of the child process, once it has exited.
   pub fn child_exit_status(&self) -> Option<ChildStatus> {
     self.inner.lifecycle.status()
+  }
+
+  /// Normal exit drains the last PTY output after recording child status.
+  pub(crate) fn output_finished(&self) -> bool {
+    self.inner.lifecycle.finished()
   }
 
   /// Feeds raw output bytes directly into the emulator state, bypassing the

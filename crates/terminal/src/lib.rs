@@ -9,6 +9,11 @@
 //! one built into GPUI) or consumed synchronously via
 //! [`async_channel::Receiver::recv_blocking`].
 //!
+//! Each session has one shared queue, not a broadcast. The blocking waits
+//! never consume events. For programs that issue protocol requests, run one
+//! event pump alongside the wait to answer them (see
+//! [`TerminalSession::events`]).
+//!
 //! Typical external-control usage (no GUI required):
 //!
 //! ```no_run

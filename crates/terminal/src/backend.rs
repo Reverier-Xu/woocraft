@@ -7,6 +7,7 @@
 
 use std::{
   borrow::Cow,
+  collections::HashSet,
   sync::{
     Arc, Mutex, OnceLock, PoisonError,
     atomic::{AtomicU64, Ordering},
@@ -15,14 +16,14 @@ use std::{
 
 use alacritty_terminal::{
   event::{Event as AlacEvent, EventListener},
-  event_loop::{EventLoop, EventLoopSender, Msg},
+  event_loop::{EventLoop, EventLoopSendError, EventLoopSender, Msg},
   grid::{Dimensions as _, Row},
   index::{Column, Line, Point as AlacPoint, Side as AlacSide},
   selection::{Selection as AlacSelection, SelectionType as AlacSelectionType},
   sync::FairMutex,
   term::{
     Config as AlacConfig, SEMANTIC_ESCAPE_CHARS, Term,
-    cell::{Cell as AlacCell, Flags as AlacFlags},
+    cell::{Cell as AlacCell, Flags as AlacFlags, Hyperlink},
   },
   tty,
 };
@@ -49,6 +50,8 @@ pub(crate) type TermLock = FairMutex<Term<BackendListener>>;
 // ---------------------------------------------------------------------------
 
 /// A handle for writing to the PTY and controlling the I/O event loop.
+/// These sends can run under Term. Leave diagnostics to unlocked callers:
+/// tracing subscribers may synchronously inspect the same terminal.
 #[derive(Clone)]
 pub(crate) struct PtySender {
   sender: EventLoopSender,
@@ -60,34 +63,22 @@ impl PtySender {
   }
 
   /// Writes raw bytes into the PTY.
-  pub(crate) fn notify(&self, bytes: impl AsRef<[u8]>) {
-    let bytes = bytes.as_ref();
+  pub(crate) fn notify(&self, bytes: Vec<u8>) -> Result<(), EventLoopSendError> {
     // The event loop hangs if zero bytes are sent through.
     if bytes.is_empty() {
-      return;
+      return Ok(());
     }
-    // The event loop runs on its own thread and outlives this call, so the
-    // bytes must be owned (`Msg::Input` holds a `Cow<'static, [u8]>`). The
-    // copy is made once, here, so callers can hand in borrowed slices.
-    let bytes = Cow::Owned(bytes.to_vec());
-    if let Err(error) = self.sender.send(Msg::Input(bytes)) {
-      debug!("failed to write to pty: {error}");
-    }
+    self.sender.send(Msg::Input(Cow::Owned(bytes)))
   }
 
   /// Resizes the PTY to match the given bounds.
-  pub(crate) fn resize(&self, bounds: TerminalBounds) {
-    let window_size = bounds.to_window_size();
-    if let Err(error) = self.sender.send(Msg::Resize(window_size)) {
-      debug!("failed to resize pty: {error}");
-    }
+  pub(crate) fn resize(&self, bounds: TerminalBounds) -> Result<(), EventLoopSendError> {
+    self.sender.send(Msg::Resize(bounds.to_window_size()))
   }
 
-  /// Shuts the event loop down, which drops the PTY and terminates the child.
+  /// Best effort: the event loop may already have dropped the PTY.
   pub(crate) fn shutdown(&self) {
-    if let Err(error) = self.sender.send(Msg::Shutdown) {
-      debug!("failed to shut down pty event loop: {error}");
-    }
+    let _ = self.sender.send(Msg::Shutdown);
   }
 }
 
@@ -239,6 +230,17 @@ impl Lifecycle {
     self.0.lock().unwrap_or_else(PoisonError::into_inner).status
   }
 
+  /// Unlike the child status, this is only set after finalization. The host
+  /// queue may still be full, preventing the forwarder from publishing Exit.
+  pub(crate) fn finished(&self) -> bool {
+    self
+      .0
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .sender
+      .is_none()
+  }
+
   /// Mark the child gone immediately, but wait for the output drain before
   /// publishing the lifecycle pair. Do not change an already final status.
   fn record_status(&self, status: ChildStatus) {
@@ -309,7 +311,8 @@ impl BackendListener {
 
   fn write_to_pty(&self, bytes: Vec<u8>) {
     if let Some(sender) = self.pty_sender.get() {
-      sender.notify(bytes);
+      // Parser replies are best effort if the event loop has already gone.
+      let _ = sender.notify(bytes);
     }
   }
 }
@@ -602,10 +605,11 @@ pub(crate) fn make_content(
 ) -> Content {
   let content = term.renderable_content();
 
+  let mut hyperlinks = SnapshotHyperlinks::default();
   let mut cells = Vec::with_capacity(content.display_iter.size_hint().0);
   cells.extend(content.display_iter.map(|indexed| IndexedCell {
     point: Point::from_alacritty(indexed.point),
-    cell: cell_from_alacritty(indexed.cell),
+    cell: cell_from_alacritty(indexed.cell, &mut hyperlinks),
   }));
 
   let grid = term.grid();
@@ -662,13 +666,41 @@ fn dynamic_colors(term: &Term<BackendListener>) -> DynamicColors {
   }
 }
 
-fn cell_from_alacritty(cell: &AlacCell) -> Cell {
+/// Copy each OSC 8 URI once per snapshot. A single link can span the whole
+/// viewport, so avoid hashing its full URI again for each successive cell.
+#[derive(Default)]
+struct SnapshotHyperlinks {
+  last: Option<(Hyperlink, Arc<str>)>,
+  uris: HashSet<Arc<str>>,
+}
+
+impl SnapshotHyperlinks {
+  fn uri(&mut self, link: Hyperlink) -> Arc<str> {
+    if let Some((last, uri)) = &self.last
+      && last == &link
+    {
+      return uri.clone();
+    }
+    let uri = match self.uris.get(link.uri()) {
+      Some(uri) => uri.clone(),
+      None => {
+        let uri: Arc<str> = Arc::from(link.uri());
+        self.uris.insert(uri.clone());
+        uri
+      }
+    };
+    self.last = Some((link, uri.clone()));
+    uri
+  }
+}
+
+fn cell_from_alacritty(cell: &AlacCell, hyperlinks: &mut SnapshotHyperlinks) -> Cell {
   Cell {
     c: cell.c,
     fg: cell.fg,
     bg: cell.bg,
     flags: CellFlags::from_alacritty(cell.flags),
-    hyperlink: cell.hyperlink().map(|link| Arc::from(link.uri())),
+    hyperlink: cell.hyperlink().map(|link| hyperlinks.uri(link)),
     zerowidth: cell.zerowidth().map(<[char]>::to_vec).unwrap_or_default(),
   }
 }
