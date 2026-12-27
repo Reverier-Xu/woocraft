@@ -282,6 +282,13 @@ impl TerminalSession {
     self.wake();
   }
 
+  /// Selects the entire live grid and scrollback, regardless of the viewport.
+  pub fn select_all(&self) {
+    backend::select_all(&mut self.inner.term.lock());
+    self.bump_revision();
+    self.wake();
+  }
+
   /// Moves the head of the current selection to `head`, keeping the anchor
   /// anchored to its content.
   ///

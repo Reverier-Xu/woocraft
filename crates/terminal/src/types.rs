@@ -15,8 +15,9 @@ pub use vte::ansi::{Color as CellColor, NamedColor, Rgb};
 
 /// A `line`/`column` position inside the terminal grid.
 ///
-/// `line` is relative to the visible viewport (`0` is the topmost visible
-/// line, negative values reach into the scrollback history).
+/// `line` is relative to the live screen (`0` is its first line, negative
+/// values reach into scrollback). Add [`Content::display_offset`] to get the
+/// viewport row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Point {
   pub line: i32,
@@ -617,9 +618,7 @@ impl Content {
 
   /// The cells of one viewport row (`0` is the topmost visible line).
   ///
-  /// Rows are viewport-relative: they move with scrollback, unlike
-  /// [`Point`] coordinates carried by the cells themselves, which are also
-  /// viewport-relative.
+  /// Rows are viewport-relative, unlike the grid [`Point`] of each cell.
   pub fn row(&self, row: usize) -> Option<&[IndexedCell]> {
     if row >= self.screen_lines {
       return None;

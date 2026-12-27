@@ -516,6 +516,12 @@ pub(crate) fn set_selection(
   term.selection = Some(selection);
 }
 
+pub(crate) fn select_all(term: &mut Term<BackendListener>) {
+  let start = Point::new(term.topmost_line().0, 0);
+  let end = Point::new(term.bottommost_line().0, term.last_column().0);
+  set_selection(term, start, end, SelectionKind::Characters);
+}
+
 pub(crate) fn clear_saved_screen(term: &mut Term<BackendListener>) {
   // Erase the saved lines (scrollback) first, then clear the visible screen
   // while keeping the current line, which is moved to the top. This mirrors

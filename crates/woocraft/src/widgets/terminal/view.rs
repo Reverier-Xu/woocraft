@@ -62,8 +62,9 @@ pub enum TerminalViewEvent {
   Bell,
   /// The application stored text into the clipboard (OSC 52).
   ClipboardStored(String),
-  /// The child process exited. The status is `None` when the session was
-  /// shut down before reporting one.
+  /// The session ended. An exit code or signal is reported as `Some`;
+  /// [`ChildStatus::Unavailable`] maps to `None`, for example when the
+  /// session was shut down before the child reported a status.
   Exit(Option<ChildStatus>),
   /// The link under the pointer changed. `None` leaves all links.
   HoveredLinkChanged(Option<GridLink>),
@@ -433,16 +434,7 @@ impl TerminalView {
 
   /// Selects the entire terminal content, including scrollback.
   pub fn select_all(&mut self, cx: &mut Context<Self>) {
-    let content = &self.content;
-    let topmost =
-      content.display_offset as i32 - (content.total_lines - content.screen_lines) as i32;
-    let end = GridPoint::new(
-      content.screen_lines as i32 - 1 - content.display_offset as i32,
-      content.columns.saturating_sub(1),
-    );
-    self
-      .session
-      .select(GridPoint::new(topmost, 0), end, SelectionKind::Characters);
+    self.session.select_all();
     cx.notify();
   }
 
@@ -519,20 +511,25 @@ impl TerminalView {
         cx.notify();
       }
       TerminalEvent::ChildExit(status) => {
-        self.exit_reported = true;
-        cx.emit(TerminalViewEvent::Exit(Some(status)));
+        self.report_exit(Some(status), cx);
         cx.notify();
       }
       TerminalEvent::Exit => {
         // A previous consumer may already have received ChildExit.
         if !self.exit_reported {
-          cx.emit(TerminalViewEvent::Exit(self.session.child_exit_status()));
+          self.report_exit(self.session.child_exit_status(), cx);
         }
         cx.notify();
         return true;
       }
     }
     false
+  }
+
+  fn report_exit(&mut self, status: Option<ChildStatus>, cx: &mut Context<Self>) {
+    self.exit_reported = true;
+    let status = status.filter(|status| *status != ChildStatus::Unavailable);
+    cx.emit(TerminalViewEvent::Exit(status));
   }
 
   /// Re-arms the blink loop; the cursor stays visible until the next toggle.

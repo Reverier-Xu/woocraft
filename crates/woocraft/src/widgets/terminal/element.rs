@@ -553,12 +553,8 @@ impl TerminalElement {
         }
       }
 
-      // Wide character spacers are placeholders for the other half of a wide
-      // glyph; they must not paint text.
-      if cell
-        .flags
-        .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
-      {
+      // Concealed cells and wide-character spacers keep their backgrounds.
+      if !paints_glyph(cell) {
         continue;
       }
 
@@ -1157,10 +1153,18 @@ impl Element for TerminalElement {
         } else {
           None
         };
+        let cursor_cell = content
+          .row(cursor_line.max(0) as usize)
+          .and_then(|row| row.get(content.cursor.point.column))
+          .map(|indexed| &indexed.cell);
         let cursor_char = content.cursor_char;
-        // Shaped inverse-video glyph for the block cursor; skipped entirely
-        // during the blink-off phase.
-        let char_text = (cursor_position.is_some() && cursor_blink_visible).then(|| {
+        // A block cursor must not reveal a concealed glyph in inverse video.
+        let char_text = (cursor_position.is_some()
+          && cursor_blink_visible
+          && self.focused
+          && cursor_shape == CursorShape::Block
+          && cursor_cell.is_some_and(paints_glyph))
+        .then(|| {
           let text = cursor_char.to_string();
           window.text_system().shape_line(
             SharedString::from(text),
@@ -1181,11 +1185,7 @@ impl Element for TerminalElement {
         let cursor_cells = if cursor_char.is_whitespace() {
           1
         } else {
-          1 + content
-            .row(cursor_line.max(0) as usize)
-            .and_then(|row| row.get(content.cursor.point.column))
-            .is_some_and(|indexed| indexed.cell.flags.contains(CellFlags::WIDE_CHAR))
-            as usize
+          1 + cursor_cell.is_some_and(|cell| cell.flags.contains(CellFlags::WIDE_CHAR)) as usize
         };
         let cursor_width = px(f32::from(cell_width) * cursor_cells as f32);
         let ime_cursor_bounds = cursor_position
@@ -1209,9 +1209,7 @@ impl Element for TerminalElement {
                 _ => CursorShape::HollowBlock,
               }
             },
-            char_text: (self.focused && cursor_shape == CursorShape::Block)
-              .then_some(char_text)
-              .flatten(),
+            char_text,
             line_height,
           })
         };
@@ -1460,6 +1458,12 @@ fn is_default_background(color: CellColor) -> bool {
   matches!(color, CellColor::Named(NamedColor::Background))
 }
 
+fn paints_glyph(cell: &Cell) -> bool {
+  !cell.flags.intersects(
+    CellFlags::HIDDEN | CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER,
+  )
+}
+
 /// Whether a cell draws nothing but an unstyled space.
 fn is_blank(cell: &Cell) -> bool {
   cell.c == ' '
@@ -1470,7 +1474,6 @@ fn is_blank(cell: &Cell) -> bool {
         | CellFlags::ITALIC
         | CellFlags::UNDERLINE
         | CellFlags::DIM
-        | CellFlags::HIDDEN
         | CellFlags::STRIKEOUT,
     )
     && cell.hyperlink.is_none()
