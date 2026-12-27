@@ -27,7 +27,7 @@ use crossbeam_channel::Receiver;
 use tracing::{debug, error};
 use windows::{
   Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     UI::{
       Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -36,12 +36,11 @@ use windows::{
       WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON,
-        HMENU, HWND_MESSAGE, ICONINFO, MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-        MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-        SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-        TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP,
-        WNDCLASSW,
+        HMENU, ICONINFO, MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PM_REMOVE,
+        PeekMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+        TrackPopupMenu, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WM_APP,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
       },
     },
   },
@@ -62,6 +61,7 @@ enum BackendCommand {
     tray: Tray,
   },
   RemoveTray,
+  TaskbarCreated,
   IconDecoded {
     revision: u64,
     icon_key: u64,
@@ -177,17 +177,19 @@ fn backend_thread_main(
   }
 
   let state = TrayWindowState::new(event_tx, command_tx);
+  // TaskbarCreated is broadcast to top-level windows, not message-only ones.
+  // Keep this unowned popup hidden by omitting WS_VISIBLE.
   let hwnd = unsafe {
     CreateWindowExW(
       WINDOW_EX_STYLE(0),
       PCWSTR(class_name.as_ptr()),
       None,
-      WINDOW_STYLE(0),
+      WS_POPUP,
       0,
       0,
       0,
       0,
-      Some(HWND_MESSAGE),
+      None,
       None,
       None,
       None,
@@ -263,9 +265,22 @@ fn process_window_messages() {
 fn handle_command(hwnd: HWND, state: &TrayWindowState, cmd: BackendCommand) -> bool {
   match cmd {
     BackendCommand::SetTray { tray } => {
-      match apply_tray_snapshot(hwnd, state, tray.clone()) {
-        Ok(()) => schedule_icon_decode(state, tray),
-        Err(err) => error!("failed to apply tray snapshot: {err}"),
+      if let Err(err) = apply_tray_snapshot(hwnd, state, tray.clone()) {
+        error!("failed to apply tray snapshot: {err}");
+      }
+      // Keep the latest icon ready even while Explorer is unavailable.
+      schedule_icon_decode(state, tray);
+      true
+    }
+    BackendCommand::TaskbarCreated => {
+      state.registered.set(false);
+      let visible = state
+        .current_tray
+        .borrow()
+        .as_ref()
+        .is_some_and(|tray| tray.visible);
+      if visible && let Err(err) = add_or_update_icon(hwnd, state) {
+        error!("failed to restore tray icon: {err}");
       }
       true
     }
@@ -296,7 +311,7 @@ fn handle_command(hwnd: HWND, state: &TrayWindowState, cmd: BackendCommand) -> b
           Ok(icon) => {
             state.current_icon.replace(Some(icon));
             state.current_icon_key.set(Some(icon_key));
-            if let Err(err) = add_or_update_icon(hwnd, state, false) {
+            if let Err(err) = add_or_update_icon(hwnd, state) {
               error!("failed to apply decoded icon: {err}");
             }
           }
@@ -353,11 +368,10 @@ fn apply_tray_snapshot(hwnd: HWND, state: &TrayWindowState, tray: Tray) -> TrayR
     state.current_icon_key.set(None);
   }
 
-  add_or_update_icon(hwnd, state, false)?;
-  Ok(())
+  add_or_update_icon(hwnd, state)
 }
 
-fn add_or_update_icon(hwnd: HWND, state: &TrayWindowState, force_add: bool) -> TrayResult<()> {
+fn add_or_update_icon(hwnd: HWND, state: &TrayWindowState) -> TrayResult<()> {
   let Some(tray) = state.current_tray.borrow().clone() else {
     return Err(TrayError::NotFound);
   };
@@ -392,20 +406,22 @@ fn add_or_update_icon(hwnd: HWND, state: &TrayWindowState, force_add: bool) -> T
     ..unsafe { std::mem::zeroed() }
   };
 
-  let op = if force_add || !state.registered.get() {
-    NIM_ADD
+  // A missed broadcast leaves a stale registration; a late one can arrive
+  // after we've already restored the icon. Try the other operation just once.
+  let ops = if state.registered.get() {
+    [NIM_MODIFY, NIM_ADD]
   } else {
-    NIM_MODIFY
+    [NIM_ADD, NIM_MODIFY]
   };
-
-  let result = unsafe { Shell_NotifyIconW(op, &nid) };
-  if result != TRUE {
+  let registered = ops
+    .into_iter()
+    .any(|op| unsafe { Shell_NotifyIconW(op, &nid).as_bool() });
+  state.registered.set(registered);
+  if !registered {
     return Err(
-      TrayBackendError::platform("Shell_NotifyIconW", format!("operation {op:?} failed")).into(),
+      TrayBackendError::platform("Shell_NotifyIconW", "add and modify both failed").into(),
     );
   }
-
-  state.registered.set(true);
   Ok(())
 }
 
@@ -470,12 +486,13 @@ unsafe extern "system" fn window_proc(
       }
       return LRESULT(0);
     }
-    _ => {
-      if msg == state.taskbar_restart_msg && state.current_tray.borrow().is_some() {
-        let _ = add_or_update_icon(hwnd, state, true);
-        return LRESULT(0);
-      }
+    _ if state.taskbar_restart_msg != 0 && msg == state.taskbar_restart_msg => {
+      // Shell calls can re-enter this procedure. Restore from the latest
+      // snapshot on the command loop instead of nesting shell operations.
+      let _ = state.command_tx.send(BackendCommand::TaskbarCreated);
+      return LRESULT(0);
     }
+    _ => {}
   }
 
   unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
