@@ -2,10 +2,11 @@
 use std::sync::Arc;
 
 use gpui::{
-  Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, Empty, Entity,
-  EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
-  Pixels, Point, Rems, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-  StyleRefinement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, rems,
+  Along, Anchor, AnyElement, App, AppContext, Axis, Bounds, Context, DismissEvent, Div, Empty,
+  Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+  ParentElement, Pixels, Point, Rems, Render, ScrollHandle, SharedString,
+  StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div,
+  prelude::FluentBuilder, rems,
 };
 use smallvec::SmallVec;
 
@@ -133,7 +134,7 @@ pub struct TabPanel {
   zoomed: bool,
   /// When drag move, will get the placement of the panel to be split
   will_split_placement: Option<Placement>,
-  pending_tab_drop: Option<TabInsertion>,
+  tab_drop_active: bool,
   /// Whether the mouse is in the center drop zone of this panel
   center_drop_active: bool,
   /// Is TabPanel used in Tiles.

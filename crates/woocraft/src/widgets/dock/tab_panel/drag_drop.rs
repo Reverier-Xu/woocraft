@@ -79,35 +79,40 @@ impl TabPanel {
     self.update_split_preview(bounds, new_placement, cx);
   }
 
-  pub(crate) fn on_tab_bar_drag_move(
-    &mut self, position: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>,
-  ) {
-    self.preview_tab_drop(position.x - bounds.left(), bounds.size.width, cx);
-  }
-
-  pub(crate) fn on_vertical_tab_bar_drag_move(
-    &mut self, position: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>,
-  ) {
-    self.preview_tab_drop(position.y - bounds.top(), bounds.size.height, cx);
-  }
-
-  fn preview_tab_drop(&mut self, offset: Pixels, extent: Pixels, cx: &mut Context<Self>) {
-    self.clear_split_preview(cx);
-    let visible: SmallVec<[usize; 8]> = self.visible_panel_indices(cx).collect();
-    let slot_size = extent / (visible.len() + 1) as f32;
-    let slot = (offset / slot_size) as usize;
-    self.pending_tab_drop = Some(self.tab_insertion(&visible, slot, cx));
-  }
-
-  pub(super) fn tab_insertion(&self, visible: &[usize], slot: usize, cx: &App) -> TabInsertion {
-    match visible.get(slot) {
-      Some(&ix) => TabInsertion::Before(self.panels[ix].entity_id(cx).into()),
-      None => TabInsertion::Append,
+  pub(crate) fn set_tab_drop_active(&mut self, active: bool, cx: &mut Context<Self>) {
+    if self.tab_drop_active != active {
+      self.tab_drop_active = active;
+      cx.notify();
     }
   }
 
-  pub(crate) fn clear_tab_drop_preview(&mut self) {
-    self.pending_tab_drop = None;
+  pub(super) fn tab_drop_listener(
+    &self, state: &TabState, axis: Axis, cx: &Context<Self>,
+  ) -> impl Fn(&DragPanel, &mut Window, &mut App) + 'static {
+    // Only the rendered tabs are anchors; the trailing spacer is another
+    // scroll child, while the prefix and suffix are outside the viewport.
+    let tabs: SmallVec<[PanelId; 8]> = state
+      .visible_indices
+      .iter()
+      .map(|&ix| self.panels[ix].entity_id(cx).into())
+      .collect();
+    cx.listener(move |this, drag, window, cx| {
+      this.clear_split_preview(cx);
+      this.set_tab_drop_active(false, cx);
+      // Hit-test at release, even if scrolling or a final mouse move happened
+      // since the last preview. The handle stores unscrolled child bounds.
+      let handle = &this.tab_bar_scroll_handle;
+      let pointer = (window.mouse_position() - handle.offset()).along(axis);
+      let insertion = tabs
+        .iter()
+        .enumerate()
+        .find_map(|(ix, &id)| {
+          let center = handle.bounds_for_item(ix)?.center().along(axis);
+          (pointer < center).then_some(TabInsertion::Before(id))
+        })
+        .unwrap_or(TabInsertion::Append);
+      this.on_drop(drag, Some(insertion), false, window, cx);
+    })
   }
 
   /// Handle the drop event when dragging a panel

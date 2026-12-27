@@ -488,7 +488,7 @@ impl DockArea {
       {
         last_panel.update(cx, |panel, cx| match last_zone {
           TabPanelDropZone::TabBar | TabPanelDropZone::VerticalTabBar => {
-            panel.clear_tab_drop_preview();
+            panel.set_tab_drop_active(false, cx);
           }
           TabPanelDropZone::PanelContent => panel.clear_split_preview(cx),
         });
@@ -513,9 +513,9 @@ impl DockArea {
           return;
         };
         match zone {
-          TabPanelDropZone::TabBar => panel.on_tab_bar_drag_move(position, bounds, cx),
-          TabPanelDropZone::VerticalTabBar => {
-            panel.on_vertical_tab_bar_drag_move(position, bounds, cx)
+          TabPanelDropZone::TabBar | TabPanelDropZone::VerticalTabBar => {
+            panel.clear_split_preview(cx);
+            panel.set_tab_drop_active(true, cx);
           }
           TabPanelDropZone::PanelContent => {
             if panel.allows_split_drop() {

@@ -16,7 +16,7 @@ impl TabPanel {
       active_ix: 0,
       tab_bar_scroll_handle: ScrollHandle::new(),
       will_split_placement: None,
-      pending_tab_drop: None,
+      tab_drop_active: false,
       center_drop_active: false,
       zoomed: false,
       closable: true,

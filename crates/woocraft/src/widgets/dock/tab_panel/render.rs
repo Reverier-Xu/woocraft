@@ -255,7 +255,12 @@ impl TabPanel {
     let show_bottom_divider = !is_bottom_dock_collapsed || tab_bar_direction == Placement::Bottom;
 
     if show_single_title {
-      let insertion = self.tab_insertion(&state.visible_indices, 0, cx);
+      let insertion = state
+        .visible_indices
+        .first()
+        .map_or(TabInsertion::Append, |&ix| {
+          TabInsertion::Before(self.panels[ix].entity_id(cx).into())
+        });
       let Some(panel) = state.active_panel.clone() else {
         if !self.is_empty_tab_panel() {
           return div().into_any_element();
@@ -367,13 +372,9 @@ impl TabPanel {
         }
       })
       .when(state.droppable, |this| {
-        this.on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
-          this.clear_split_preview(cx);
-          let insertion = this.pending_tab_drop.take();
-          this.on_drop(drag, insertion, false, window, cx)
-        }))
+        this.on_drop(self.tab_drop_listener(state, Axis::Horizontal, cx))
       })
-      .when(self.pending_tab_drop.is_some(), |this| {
+      .when(self.tab_drop_active, |this| {
         this.child(
           div()
             .absolute()
@@ -512,13 +513,9 @@ impl TabPanel {
         }
       })
       .when(state.droppable, |this| {
-        this.on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
-          this.clear_split_preview(cx);
-          let insertion = this.pending_tab_drop.take();
-          this.on_drop(drag, insertion, false, window, cx);
-        }))
+        this.on_drop(self.tab_drop_listener(state, Axis::Vertical, cx))
       })
-      .when(self.pending_tab_drop.is_some(), |this| {
+      .when(self.tab_drop_active, |this| {
         this.child(
           div()
             .absolute()
