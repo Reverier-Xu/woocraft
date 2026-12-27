@@ -261,11 +261,9 @@ impl Clone for TreeModel {
       multi_selectable: self.multi_selectable,
       ..Self::default()
     };
-    // Bind the flattened entries to the new roots, then restore the selection
-    // at the same indices in the identical projection.
-    model.rebuild_entries();
-    model.selected_ix = self.selected_ix;
-    model.selected_indices = self.selected_indices.clone();
+    // Shared TreeItems may have changed expansion since the source was
+    // flattened.
+    model.rebuild_entries_with_selection(self.selection_ids());
     model
   }
 }
@@ -548,7 +546,7 @@ impl TreeModel {
     self.rebuild_entries();
   }
 
-  fn rebuild_entries(&mut self) {
+  fn selection_ids(&self) -> (Option<SharedString>, HashSet<SharedString>) {
     // Even expanding one folder can shift every following flattened index.
     let primary = self.selected_item().map(|item| item.id.clone());
     let selected: HashSet<_> = self
@@ -556,6 +554,16 @@ impl TreeModel {
       .iter()
       .filter_map(|&ix| self.entry(ix).map(|entry| entry.item.id.clone()))
       .collect();
+    (primary, selected)
+  }
+
+  fn rebuild_entries(&mut self) {
+    self.rebuild_entries_with_selection(self.selection_ids());
+  }
+
+  fn rebuild_entries_with_selection(
+    &mut self, (primary, selected): (Option<SharedString>, HashSet<SharedString>),
+  ) {
     self.clear_selection();
     self.entries.clear();
     for root in &self.roots {
