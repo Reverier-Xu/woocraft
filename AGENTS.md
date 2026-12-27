@@ -45,12 +45,6 @@ Reach for these first instead of `grep`, `find` and `cat`.
   - `crates/terminal/src/lib.rs`, `crates/terminal/src/backend.rs`: module-level
     architecture notes for the terminal core (sessions, the PTY event loop,
     lifecycle events).
-  - `docs/media.md`, `docs/media-gpu.md`: how to use the media components and the
-    GPU transport.
-  - `docs/README.md`: documentation layout and the traceability rule — every
-    future audit/change must leave a record under `docs/audits/` or
-    `docs/worklog/`.
-  - `docs/audits/`: dated audit reports; `docs/worklog/`: dated task records.
 - Build output lives in `target/`; do not commit it.
 
 ## Key technical constraints
@@ -59,7 +53,7 @@ Reach for these first instead of `grep`, `find` and `cat`.
   colour system (`crates/colors`) and the design system (`base/theme`,
   `base/style.rs`). Do not add tests that lock widget rendering, interaction,
   bounds or visual behaviour; verify GUI effects by running the component
-  examples. See `docs/audits/2026-12-16-test-suite-policy.md`.
+  examples.
 
 - **gpui comes from zed's git repository** (`gpui`, `gpui_platform`, …; see the
   workspace dependencies in the root `Cargo.toml`). `alacritty_terminal` likewise
@@ -81,7 +75,7 @@ Reach for these first instead of `grep`, `find` and `cat`.
   - The exception is where user content is rendered (markdown h1–h6, code-block
     labels): there the type size is part of the document's semantics, not a UI
     hierarchy level.
-  - gpui's `text_xs` and friends stay available to library *users*: the rule
+  - gpui's `text_xs` and friends stay available to library _users_: the rule
     constrains the component library's own implementation, and does not take
     gpui's features away from anyone else.
 - **No external async runtime (tokio, smol, …)**:
@@ -103,8 +97,7 @@ Reach for these first instead of `grep`, `find` and `cat`.
 - `media` (off by default): `Player` / `PlayerView` on top of libmpv, with audio
   and video sharing one player; enabling it links the system `libmpv`. On Linux,
   video can take the GPU composition path (`VideoTransport::Composition`) and
-  falls back to software output on other platforms or on failure — see
-  `docs/media.md` and `docs/media-gpu.md`.
+  falls back to software output on other platforms or on failure.
 
 A new optional component follows the same pattern: `#[cfg(feature = "...")] mod
 ...` + an optional dependency + a feature entry.
@@ -173,7 +166,7 @@ use fish syntax — `set -x VAR value`.
 - Cross-platform checks: the components must support Windows, macOS and Linux.
   When a platform cannot be tested on this machine, cross-compile with
   `cargo check --target <t>` (along with `rustup target add
-  x86_64-pc-windows-msvc` / `x86_64-apple-darwin` / `aarch64-apple-darwin`).
+x86_64-pc-windows-msvc` / `x86_64-apple-darwin` / `aarch64-apple-darwin`).
   Platform-specific code must always be split by `cfg(unix)` / `cfg(windows)`.
 - Lock discipline (terminal core): `FairMutex<Term>` is for short critical
   sections only — never hold it across an `await`, and never call back while
