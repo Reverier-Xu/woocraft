@@ -57,16 +57,10 @@ const TRAY_CLASS_NAME: &str = "WOOCRAFT::Tray";
 const TRAY_ID: u32 = 1;
 
 enum BackendCommand {
-  SetTray {
-    tray: Tray,
-  },
+  SetTray { tray: Tray },
   RemoveTray,
   TaskbarCreated,
-  IconDecoded {
-    revision: u64,
-    icon_key: u64,
-    decoded: TrayResult<DecodedIcon>,
-  },
+  IconDecoded(TrayResult<DecodedIcon>),
   Shutdown,
 }
 
@@ -78,7 +72,8 @@ struct TrayWindowState {
   current_tray: RefCell<Option<Rc<Tray>>>,
   current_icon: RefCell<Option<Owned<HICON>>>,
   registered: Cell<bool>,
-  requested_icon_revision: Cell<u64>,
+  decode_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+  decoding_icon_key: Cell<Option<u64>>,
   current_icon_key: Cell<Option<u64>>,
   taskbar_restart_msg: u32,
 }
@@ -87,23 +82,41 @@ impl TrayWindowState {
   fn new(
     event_tx: crossbeam_channel::Sender<TrayEvent>,
     command_tx: std::sync::mpsc::Sender<BackendCommand>,
-  ) -> Self {
-    Self {
+  ) -> TrayResult<Self> {
+    let (decode_tx, decode_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+    let result_tx = command_tx.clone();
+    thread::Builder::new()
+      .name("woocraft-tray-icon".to_string())
+      .spawn(move || {
+        for bytes in decode_rx {
+          let decoded = decode_icon(&bytes);
+          if result_tx
+            .send(BackendCommand::IconDecoded(decoded))
+            .is_err()
+          {
+            break;
+          }
+        }
+      })
+      .map_err(|err| TrayBackendError::platform("spawn icon decoder", err.to_string()))?;
+
+    Ok(Self {
       event_tx,
       command_tx,
       current_tray: RefCell::new(None),
       current_icon: RefCell::new(None),
       registered: Cell::new(false),
-      requested_icon_revision: Cell::new(0),
+      decode_tx,
+      decoding_icon_key: Cell::new(None),
       current_icon_key: Cell::new(None),
       taskbar_restart_msg: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) },
-    }
+    })
   }
 
-  fn next_icon_revision(&self) -> u64 {
-    let revision = self.requested_icon_revision.get().saturating_add(1);
-    self.requested_icon_revision.set(revision);
-    revision
+  fn requested_icon_key(&self) -> Option<u64> {
+    let tray = self.current_tray.borrow();
+    let tray = tray.as_ref().filter(|tray| tray.visible)?;
+    tray.icon_bytes.as_deref().map(icon_key)
   }
 }
 
@@ -161,6 +174,13 @@ fn backend_thread_main(
   command_tx: std::sync::mpsc::Sender<BackendCommand>,
   event_tx: crossbeam_channel::Sender<TrayEvent>, boot_tx: std::sync::mpsc::Sender<TrayResult<()>>,
 ) {
+  let state = match TrayWindowState::new(event_tx, command_tx) {
+    Ok(state) => state,
+    Err(err) => {
+      let _ = boot_tx.send(Err(err));
+      return;
+    }
+  };
   let class_name = encode_wide(TRAY_CLASS_NAME);
   let wc = WNDCLASSW {
     lpfnWndProc: Some(window_proc),
@@ -176,7 +196,6 @@ fn backend_thread_main(
     return;
   }
 
-  let state = TrayWindowState::new(event_tx, command_tx);
   // TaskbarCreated is broadcast to top-level windows, not message-only ones.
   // Keep this unowned popup hidden by omitting WS_VISIBLE.
   let hwnd = unsafe {
@@ -265,11 +284,11 @@ fn process_window_messages() {
 fn handle_command(hwnd: HWND, state: &TrayWindowState, cmd: BackendCommand) -> bool {
   match cmd {
     BackendCommand::SetTray { tray } => {
-      if let Err(err) = apply_tray_snapshot(hwnd, state, tray.clone()) {
+      if let Err(err) = apply_tray_snapshot(hwnd, state, tray) {
         error!("failed to apply tray snapshot: {err}");
       }
       // Keep the latest icon ready even while Explorer is unavailable.
-      schedule_icon_decode(state, tray);
+      schedule_icon_decode(state);
       true
     }
     BackendCommand::TaskbarCreated => {
@@ -286,23 +305,17 @@ fn handle_command(hwnd: HWND, state: &TrayWindowState, cmd: BackendCommand) -> b
     }
     BackendCommand::RemoveTray => {
       state.current_tray.take();
-      state.next_icon_revision();
+      state.current_icon_key.set(None);
       remove_tray_icon(hwnd, state);
       state.current_icon.take();
       true
     }
-    BackendCommand::IconDecoded {
-      revision,
-      icon_key,
-      decoded,
-    } => {
-      if revision != state.requested_icon_revision.get()
-        || !state
-          .current_tray
-          .borrow()
-          .as_ref()
-          .is_some_and(|tray| tray.visible)
-      {
+    BackendCommand::IconDecoded(decoded) => {
+      let Some(icon_key) = state.decoding_icon_key.take() else {
+        return true;
+      };
+      if state.requested_icon_key() != Some(icon_key) {
+        schedule_icon_decode(state);
         return true;
       }
 
@@ -329,26 +342,25 @@ fn handle_command(hwnd: HWND, state: &TrayWindowState, cmd: BackendCommand) -> b
   }
 }
 
-fn schedule_icon_decode(state: &TrayWindowState, tray: Tray) {
-  let revision = state.next_icon_revision();
-  if let Some(bytes) = tray.icon_bytes {
-    let icon_key = icon_key(&bytes);
+fn schedule_icon_decode(state: &TrayWindowState) {
+  // The latest snapshot doubles as the pending request. Never enqueue a second
+  // decode until the first result arrives, even when the icon changes rapidly.
+  if state.decoding_icon_key.get().is_some() {
+    return;
+  }
+  let Some(key) = state.requested_icon_key() else {
+    return;
+  };
+  if state.current_icon_key.get() == Some(key) {
+    return;
+  }
 
-    if state.current_icon_key.get() == Some(icon_key) && state.current_icon.borrow().is_some() {
-      return;
+  let tray = state.current_tray.borrow();
+  if let Some(bytes) = tray.as_ref().and_then(|tray| tray.icon_bytes.as_ref()) {
+    match state.decode_tx.try_send(bytes.clone()) {
+      Ok(()) => state.decoding_icon_key.set(Some(key)),
+      Err(err) => error!("failed to schedule tray icon decode: {err}"),
     }
-
-    let tx = state.command_tx.clone();
-    thread::spawn(move || {
-      let decoded = decode_icon(&bytes);
-      let _ = tx.send(BackendCommand::IconDecoded {
-        revision,
-        icon_key,
-        decoded,
-      });
-    });
-  } else {
-    state.current_icon_key.set(None);
   }
 }
 

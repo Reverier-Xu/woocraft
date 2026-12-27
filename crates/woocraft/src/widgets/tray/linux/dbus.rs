@@ -325,9 +325,7 @@ impl MenuState {
         .children
         .iter()
         .map(|&child_id| {
-          let (id, props, _) = self.build_layout(child_id, recursion_depth - 1, property_names);
-          let tuple: LayoutItem = (id, props, Vec::new());
-          Variant::from(tuple)
+          Variant::from(self.build_layout(child_id, recursion_depth - 1, property_names))
         })
         .collect()
     } else {
