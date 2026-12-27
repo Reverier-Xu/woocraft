@@ -459,27 +459,34 @@ impl NotificationState {
   /// Emits [`NotificationEvent::Closed`] and notifies so the render that starts
   /// the exit runs immediately.
   pub fn close(&mut self, id: usize, cx: &mut Context<Self>) {
-    if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
-      item.closing = true;
-      let key = item.key.clone();
-      cx.emit(NotificationEvent::Closed { id, key });
-      cx.notify();
-    }
+    self.start_closing(id, cx);
   }
 
-  /// Starts closing every notification with the given key, returning whether
-  /// any matched. Prefer this over [`NotificationState::close`] when callers
-  /// key notifications and do not keep the id returned by
-  /// [`NotificationState::push`].
-  pub fn close_by_key(&mut self, key: &str) -> bool {
-    let mut closed = false;
-    for item in &mut self.items {
-      if item.key.as_ref().is_some_and(|k| k.as_ref() == key) {
-        item.closing = true;
-        closed = true;
-      }
-    }
-    closed
+  /// Starts closing the notification with the given key. Returns `false` if
+  /// the key is missing or the notification is already closing.
+  ///
+  /// Callers of `close_by_key(key)` now pass `close_by_key(key, cx)` inside
+  /// the state update so it emits [`NotificationEvent::Closed`] and requests
+  /// a redraw just like [`Self::close`].
+  pub fn close_by_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    self
+      .id_for_key(key)
+      .is_some_and(|id| self.start_closing(id, cx))
+  }
+
+  fn start_closing(&mut self, id: usize, cx: &mut Context<Self>) -> bool {
+    let Some(item) = self
+      .items
+      .iter_mut()
+      .find(|item| item.id == id && !item.closing)
+    else {
+      return false;
+    };
+    item.closing = true;
+    let key = item.key.clone();
+    cx.emit(NotificationEvent::Closed { id, key });
+    cx.notify();
+    true
   }
 
   /// Returns the id of the first notification with the given key, if any.
@@ -744,9 +751,9 @@ impl RenderOnce for NotificationCard {
     } else {
       Transition::new(duration::NOTIFICATION_ENTER).easing(Easing::EaseOut)
     };
-    let sample = Presence::new((self.id, "notification-card"), !self.closing)
+    let (sample, phase_progress) = Presence::new((self.id, "notification-card"), !self.closing)
       .transition(transition)
-      .sample(window, cx);
+      .sample_with_phase_progress(window, cx);
 
     if self.closing && !sample.should_render() {
       // Exit finished: drop the item from the queue and notify, so the next
@@ -890,11 +897,11 @@ impl RenderOnce for NotificationCard {
         }
       })
       .when(self.closing, |this| {
-        // Reclaim the flex gap around this slot in step with the height
-        // collapse, so the remaining cards stay where the animation put them.
-        let collapse = -gap * (1.0 - presence);
+        // Entry reserves the full slot even at partial opacity. Collapse the
+        // height and gap from that full size using only the exit phase.
+        let collapse = -gap * phase_progress;
         this
-          .h(self.measured_height * presence)
+          .h(self.measured_height * (1.0 - phase_progress))
           .overflow_hidden()
           .when(self.from_bottom, |this| this.mt(collapse))
           .when(!self.from_bottom, |this| this.mb(collapse))
