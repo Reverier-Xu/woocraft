@@ -59,7 +59,8 @@
 //!   payloads, with no plugin-specific event variants in the framework
 //! - **Stable message ids**: every [`ChatMessageData`] gets a generated unique
 //!   id, exposed by [`ChatMessageData::id`]; a group namespaces its row element
-//!   ids with it, so they survive insertion and reordering
+//!   ids with it, so they survive insertion and reordering of other messages.
+//!   Repeated presentations of a message are distinguished by occurrence.
 //! - **Per-message header**: every row shows its own avatar, author, labels and
 //!   timestamp through the layout plugin
 //! - **Streaming updates**: [`ChatMessageStore`] is a stateful chat log whose
@@ -113,7 +114,7 @@ mod plugins;
 mod system_tip;
 
 use std::{
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   rc::Rc,
   sync::atomic::{AtomicU64, Ordering},
 };
@@ -693,9 +694,9 @@ impl ChatMessageData {
 
   /// Returns the message's generated unique id.
   ///
-  /// The id is assigned when the data is created and kept across clones, so
-  /// two rows never share an id and a message keeps its id when the store
-  /// around it changes.
+  /// The id identifies the logical message and is kept across clones. A group
+  /// gives repeated presentations of the same message independent row keys
+  /// in occurrence order. Use `new` for separately reorderable messages.
   pub fn id(&self) -> &SharedString {
     &self.id
   }
@@ -941,8 +942,17 @@ impl RenderOnce for ChatMessageGroup {
     let mut rows: Vec<AnyElement> = Vec::with_capacity(messages.len());
     let mut previous: Option<ChatMessageData> = None;
 
+    // Count only copies of the same message: unrelated insertions and moves
+    // must not change the keys used by plugins, pinned actions or Markdown.
+    let mut occurrences = HashMap::with_capacity(messages.len());
     for (index, message) in messages.into_iter().enumerate() {
-      let row_id = SharedString::from(format!("{id}-{}", message.id()));
+      let occurrence = occurrences.entry(message.id().clone()).or_insert(0usize);
+      let row_id = if *occurrence == 0 {
+        SharedString::from(format!("{id}-{}", message.id()))
+      } else {
+        SharedString::from(format!("{id}-{}-copy-{occurrence}", message.id()))
+      };
+      *occurrence += 1;
       let row_context = message.clone();
       let previous_context = previous.clone();
       previous = Some(message.clone());

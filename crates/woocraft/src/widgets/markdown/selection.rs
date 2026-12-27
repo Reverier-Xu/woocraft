@@ -19,52 +19,56 @@
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-  AnyElement, ClickEvent, Div, ElementId, HighlightStyle, InteractiveElement as _, MouseButton,
-  MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-  Styled as _, Window, div,
+  AnyElement, App, ClickEvent, Div, ElementId, HighlightStyle, InteractiveElement as _,
+  IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, RenderOnce, SharedString,
+  StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
 };
 
 use super::element::{RenderContext, SelectionChangeHandler};
 
-pub(super) fn with_selection_highlight(
-  highlights: &[(Range<usize>, HighlightStyle)], run_start: usize, text: &str,
-  ctx: &RenderContext<'_>,
-) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
-  let selection = ctx.selection.as_ref()?;
-  let range = selection.range()?;
+/// A later run can invalidate a selection spanning multiple runs. Wait until
+/// all runs are registered before applying any part of its highlight.
+#[derive(IntoElement)]
+struct PendingHighlight<F: FnOnce() -> AnyElement + 'static>(F);
 
-  let from = range.start.max(run_start);
-  let to = range.end.min(run_start + text.len());
-  if from >= to {
-    return None;
+impl<F: FnOnce() -> AnyElement + 'static> RenderOnce for PendingHighlight<F> {
+  fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    (self.0)()
   }
-
-  // Appending a closing delimiter can reparse earlier text and shift byte
-  // offsets. Match the character boundaries used by `selected_text`.
-  let from = text.floor_char_boundary(from - run_start);
-  let to = text.ceil_char_boundary(to - run_start);
-  Some(
-    gpui::combine_highlights(
-      highlights.iter().cloned(),
-      [(
-        from..to,
-        HighlightStyle {
-          background_color: Some(ctx.palette.selection),
-          ..Default::default()
-        },
-      )],
-    )
-    .collect(),
-  )
 }
 
-/// The document offset the next run will be registered at.
-pub(super) fn next_run_start(ctx: &RenderContext<'_>) -> usize {
-  ctx
-    .selection
-    .as_ref()
-    .map(MarkdownSelection::next_start)
-    .unwrap_or_default()
+pub(super) fn with_selection_highlight(
+  styled: StyledText, highlights: &[(Range<usize>, HighlightStyle)], len: usize,
+  ctx: &RenderContext<'_>, build: impl FnOnce(StyledText) -> AnyElement + 'static,
+) -> AnyElement {
+  let overlap = ctx.selection.as_ref().and_then(|selection| {
+    let range = selection.range()?;
+    let start = selection.next_start();
+    let from = range.start.saturating_sub(start);
+    let to = range.end.saturating_sub(start).min(len);
+    (from < to).then(|| (selection.clone(), from..to))
+  });
+  let Some((selection, range)) = overlap else {
+    return build(if highlights.is_empty() {
+      styled
+    } else {
+      styled.with_highlights(highlights.iter().cloned())
+    });
+  };
+
+  let highlights = highlights.to_vec();
+  let background = HighlightStyle {
+    background_color: Some(ctx.palette.selection),
+    ..Default::default()
+  };
+  PendingHighlight(move || {
+    if selection.is_empty() {
+      build(styled.with_highlights(highlights))
+    } else {
+      build(styled.with_highlights(gpui::combine_highlights(highlights, [(range, background)])))
+    }
+  })
+  .into_any_element()
 }
 
 /// Extra layers painted around a text run.
@@ -287,18 +291,51 @@ impl RegisteredRun {
 }
 
 impl MarkdownSelection {
-  /// Layouts and the handler belong to this frame. Only an unchanged or
-  /// extended source can reuse the previous selection and drag anchor.
-  pub(super) fn begin_frame(&self, source: &SharedString, handler: Option<SelectionChangeHandler>) {
-    self.runs.borrow_mut().clear();
+  /// Keep the old projection only if there are offsets to validate.
+  pub(super) fn begin_frame(
+    &self, source: &SharedString, handler: Option<SelectionChangeHandler>, cx: &mut App,
+  ) -> Vec<RegisteredRun> {
     *self.on_change.borrow_mut() = handler;
     let previous = self.source.replace(source.clone());
     if source != &previous && !source.starts_with(previous.as_str()) {
-      self.cancel_drag();
-      self.set_hovered_link(None);
-      if !self.is_empty() {
-        self.set(0, 0);
-      }
+      self.invalidate(cx);
+    }
+    if self.is_empty() && self.drag_anchor().is_none() {
+      self.runs.borrow_mut().clear();
+      Vec::new()
+    } else {
+      self.runs.take()
+    }
+  }
+
+  /// Appending a closing delimiter can remove markup from earlier runs. The
+  /// rendered bytes through the selection must still match, regardless of how
+  /// runs were split. During a drag protect the whole old projection, since a
+  /// collapsed anchor alone may have no selected bytes to compare.
+  pub(super) fn finish_frame(&self, previous: Vec<RegisteredRun>, cx: &mut App) {
+    let Some(last) = previous.last() else { return };
+    let end = if self.drag_anchor().is_some() {
+      last.start + last.len()
+    } else {
+      self.range_state.borrow().1
+    };
+    fn prefix(runs: &[RegisteredRun], end: usize) -> impl Iterator<Item = u8> {
+      runs.iter().flat_map(|run| run.text.bytes()).take(end)
+    }
+    if !prefix(&previous, end).eq(prefix(&self.runs.borrow(), end)) {
+      self.invalidate(cx);
+    }
+  }
+
+  fn invalidate(&self, cx: &mut App) {
+    self.cancel_drag();
+    self.set_hovered_link(None);
+    let (start, end) = self.range_state.replace((0, 0));
+    if start < end
+      && let Some(callback) = self.on_change.borrow().clone()
+    {
+      // User code can update the entity currently rendering this document.
+      cx.defer(move |_| callback(None));
     }
   }
 
@@ -478,9 +515,6 @@ impl MarkdownSelection {
     // Rebuilt from the runs, not the `text` buffer, which is cleared at the
     // start of every render and therefore empty inside event callbacks.
     let text = self.document_text()?;
-    let start = text.floor_char_boundary(range.start);
-    let end = text.ceil_char_boundary(range.end);
-
-    (start < end).then(|| text[start..end].to_string())
+    text.get(range).map(str::to_owned)
   }
 }

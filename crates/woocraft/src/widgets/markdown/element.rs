@@ -81,9 +81,7 @@ use super::{
     ParsedMarkdown,
   },
   processor::{MarkdownCustomBlock, MarkdownCustomInline, MarkdownExtensions, MarkdownProcessor},
-  selection::{
-    MarkdownSelection, TextLayers, next_run_start, selectable_text, with_selection_highlight,
-  },
+  selection::{MarkdownSelection, TextLayers, selectable_text, with_selection_highlight},
   table::render_table,
 };
 use crate::{
@@ -280,19 +278,8 @@ fn render_inline_text(
   fill_width: bool,
 ) -> gpui::Stateful<Div> {
   let built_text = run.text.clone();
-  // Selection is a highlight run, not a hand-painted overlay: the text engine
-  // already knows where every glyph is, so it draws the background for us
-  // (wrapping, alignment and font fallback included). This replaces the canvas
-  // overlay that had to recompute those positions by hand.
-  let selection_highlights =
-    with_selection_highlight(&run.highlights, next_run_start(ctx), &run.text, ctx);
-
   let mut styled = StyledText::new(built_text.clone());
   let styled_layout = styled.layout().clone();
-  let highlights = selection_highlights.unwrap_or_else(|| run.highlights.clone());
-  if !highlights.is_empty() {
-    styled = styled.with_highlights(highlights);
-  }
   if !run.code_ranges.is_empty() {
     styled = styled.with_font_family_overrides(
       run
@@ -325,8 +312,14 @@ fn render_inline_text(
     .into_any_element()
   });
 
-  let content: AnyElement = if run.links.is_empty() {
-    styled.into_any_element()
+  let content = if run.links.is_empty() {
+    with_selection_highlight(
+      styled,
+      &run.highlights,
+      built_text.len(),
+      ctx,
+      IntoElement::into_any_element,
+    )
   } else {
     let id = *ids;
     *ids += 1;
@@ -341,34 +334,40 @@ fn render_inline_text(
     let hover_selection = ctx.selection.clone();
     let hover_links = clickable.clone();
 
-    InteractiveText::new(
-      ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64),
+    let id = ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64);
+    with_selection_highlight(
       styled,
-    )
-    .on_hover(move |index, _, _, cx| {
-      let Some(selection) = hover_selection.as_ref() else {
-        return;
-      };
-      let url = index.and_then(|index| {
-        hover_links
-          .iter()
-          .find(|(range, _)| range.contains(&index))
-          .map(|(_, url)| url.clone())
-      });
-      selection.set_hovered_link(url);
-      cx.refresh_windows();
-    })
-    .on_click(ranges, move |index, window, cx| {
-      let Some((_, url)) = clickable.get(index) else {
-        return;
-      };
+      &run.highlights,
+      built_text.len(),
+      ctx,
+      move |styled| {
+        InteractiveText::new(id, styled)
+          .on_hover(move |index, _, _, cx| {
+            let Some(selection) = hover_selection.as_ref() else {
+              return;
+            };
+            let url = index.and_then(|index| {
+              hover_links
+                .iter()
+                .find(|(range, _)| range.contains(&index))
+                .map(|(_, url)| url.clone())
+            });
+            selection.set_hovered_link(url);
+            cx.refresh_windows();
+          })
+          .on_click(ranges, move |index, window, cx| {
+            let Some((_, url)) = clickable.get(index) else {
+              return;
+            };
 
-      match handler.as_ref() {
-        Some(handler) => handler(url, window, cx),
-        None => cx.open_url(url),
-      }
-    })
-    .into_any_element()
+            match handler.as_ref() {
+              Some(handler) => handler(url, window, cx),
+              None => cx.open_url(url),
+            }
+          })
+          .into_any_element()
+      },
+    )
   };
 
   // Selection, cursor and the highlight behind the run are shared with code
@@ -598,20 +597,7 @@ pub(super) fn render_code_block(
   let language = block.language.as_deref().unwrap_or("");
   let runs = highlighted_runs(language, &block.code, &ctx.palette.syntax);
 
-  // Selection is merged into the cached runs only when one is active, so the
-  // common no-selection render shares the cached `Arc` and does not deep-clone
-  // the style-run vector.
-  let selection_highlights =
-    with_selection_highlight(runs.as_ref(), next_run_start(ctx), &block.code, ctx);
-
   let mut styled = StyledText::new(block.code.clone());
-  match selection_highlights {
-    Some(highlights) if !highlights.is_empty() => styled = styled.with_highlights(highlights),
-    _ if !runs.is_empty() => {
-      styled = styled.with_highlights(runs.as_ref().iter().cloned());
-    }
-    _ => {}
-  }
   let code_layout = styled.layout().clone();
   if !block.code.is_empty() {
     styled = styled.with_font_family_overrides([(0..block.code.len(), ctx.mono_family.clone())]);
@@ -685,7 +671,13 @@ pub(super) fn render_code_block(
             .child(
               // Code is selectable through the same path as prose.
               selectable_text(
-                styled.into_any_element(),
+                with_selection_highlight(
+                  styled,
+                  &runs,
+                  block.code.len(),
+                  ctx,
+                  IntoElement::into_any_element,
+                ),
                 code_layout.clone(),
                 &block.code,
                 ElementId::NamedInteger(ctx.id_prefix.clone(), id as u64 + 2),
@@ -1388,7 +1380,8 @@ impl Markdown {
   /// window (two panels showing one preview, a diff of itself, …) needs
   /// distinct prefixes, otherwise selection, focus, link and scroll state are
   /// shared. A stable prefix keeps focus and selection while streaming more
-  /// text; replacing the source rather than appending clears the selection.
+  /// text if the rendered prefix through the selection stays intact. Replacing
+  /// the source or reparsing that changes this prefix clears the selection.
   ///
   /// ```no_run
   /// use std::rc::Rc;
@@ -1488,9 +1481,7 @@ impl RenderOnce for Markdown {
       let state = window.use_keyed_state((root_id.clone(), "selection"), cx, |_, _| {
         MarkdownSelection::default()
       });
-      let selection = state.read(cx);
-      selection.begin_frame(&self.parsed.source, self.on_selection_change);
-      selection.clone()
+      state.read(cx).clone()
     });
 
     let ctx = RenderContext {
@@ -1617,7 +1608,13 @@ impl RenderOnce for Markdown {
         all.extend(self.extensions.prepend_blocks.iter());
         all.extend(blocks.iter());
         all.extend(self.extensions.append_blocks.iter());
+        let previous = selection.as_ref().map(|selection| {
+          selection.begin_frame(&self.parsed.source, self.on_selection_change, cx)
+        });
         let mut children = render_block_refs(&all, &ctx, &mut ids, window, cx, true);
+        if let (Some(selection), Some(previous)) = (&selection, previous) {
+          selection.finish_frame(previous, cx);
+        }
         if all.is_empty() && ctx.cursor.is_some() {
           children.push(standalone_cursor(&ctx, window));
         }
