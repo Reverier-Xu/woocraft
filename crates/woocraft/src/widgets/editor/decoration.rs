@@ -79,7 +79,7 @@ pub(crate) struct DiffPalette {
 
 impl DiffPalette {
   pub(crate) fn new(theme: &crate::Theme) -> Self {
-    let base = theme.editor_background;
+    let base = theme.background;
     let added = base.blend(theme.success.opacity(crate::opacity::DIFF_LINE));
     let added_emphasis = base.blend(theme.success.opacity(crate::opacity::DIFF_EMPHASIS));
     let removed = base.blend(theme.danger.opacity(crate::opacity::DIFF_LINE));

@@ -645,8 +645,7 @@ pub(super) fn render_code_block(
 
   let show_header = !language.is_empty() || copy_button.is_some();
 
-  // The surface mirrors `Editor` in code mode: `editor_background`, the theme
-  // radius, an `input` border and the editor's 1.5 line height.
+  // Mirror the editor's page surface, radius, border and 1.5 line height.
   v_flex()
     .w_full()
     .mb(ctx.block_margin())
@@ -1030,7 +1029,8 @@ fn render_image_placeholder(url: &str, title: &str, ctx: &RenderContext<'_>) -> 
 }
 
 /// Returns the canonical highlighter language for a fenced code block's info
-/// string, or `None` when the language is unknown or highlighting is disabled.
+/// string, including custom registrations. Unknown languages and builds without
+/// `tree-sitter-languages` render plain text.
 fn canonical_language(language: &str) -> Option<SharedString> {
   #[cfg(not(feature = "tree-sitter-languages"))]
   {
@@ -1040,8 +1040,7 @@ fn canonical_language(language: &str) -> Option<SharedString> {
 
   #[cfg(feature = "tree-sitter-languages")]
   {
-    let language = crate::Language::from_name(&language.to_ascii_lowercase());
-    (language != crate::Language::Plain).then(|| SharedString::from(language.name()))
+    crate::LanguageRegistry::singleton().highlight_name(language)
   }
 }
 
@@ -1056,7 +1055,7 @@ type HighlightRuns = Arc<Vec<(Range<usize>, HighlightStyle)>>;
 ///
 /// `HighlightTheme` has no cheap content equality (its style fields are the
 /// relevant inputs and live behind a `Deref`), but the theme-derived themes are
-/// one shared `Arc` per theme revision (see `HighlightTheme::from_theme`), so
+/// one shared `Arc` per palette (see `HighlightTheme::from_theme`), so
 /// pointer identity is a correct and collision-free syntax identity.
 struct HighlightCacheKey {
   language: SharedString,

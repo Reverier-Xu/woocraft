@@ -7,7 +7,7 @@ use gpui::{
 
 use super::{Popover, render_markdown};
 use crate::{
-  ActiveTheme as _,
+  ActiveTheme as _, HighlightTheme,
   widgets::editor::{InputState, highlighter::DiagnosticEntry},
 };
 
@@ -67,11 +67,8 @@ impl Render for DiagnosticPopover {
 
     let message = self.diagnostic.message.clone();
 
-    let (border, bg, fg) = (
-      self.diagnostic.severity.border(cx),
-      self.diagnostic.severity.bg(cx),
-      self.diagnostic.severity.fg(cx),
-    );
+    let highlight = HighlightTheme::from_theme(cx.theme());
+    let style = self.diagnostic.severity.style(&highlight.style.status, cx);
 
     Popover::new(
       "diagnostic-popover",
@@ -82,10 +79,10 @@ impl Render for DiagnosticPopover {
     .when(!self.open, |this| this.invisible())
     .px(cx.theme().spacing.x2s)
     .py(cx.theme().spacing.x3s)
-    .bg(bg)
-    .text_color(fg)
+    .bg(style.background)
+    .text_color(style.foreground)
     .border_1()
-    .border_color(border)
+    .border_color(style.border)
     .into_any_element()
   }
 }

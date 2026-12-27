@@ -257,8 +257,6 @@ impl RenderOnce for Editor {
 
     let bg = if state.disabled {
       crate::disabled_surface(cx.theme())
-    } else if state.language.is_some() {
-      cx.theme().editor_background
     } else {
       cx.theme().background
     };
@@ -286,7 +284,7 @@ impl RenderOnce for Editor {
           .rounded(self.size.component_radius())
           .when(self.bordered, |this| {
             this
-              .border_color(cx.theme().input)
+              .border_color(cx.theme().border)
               .border(self.size.component_border())
               .when(focused && self.focus_bordered, |this| {
                 this.border_color(cx.theme().focus_ring)

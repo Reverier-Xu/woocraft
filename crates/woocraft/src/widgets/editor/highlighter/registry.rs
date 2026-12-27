@@ -12,7 +12,7 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 #[cfg(feature = "tree-sitter-languages")]
 use crate::widgets::editor::highlighter::languages;
 use crate::{
-  ActiveTheme, SyntaxTokenHues, ThemeColors, ThemeMode, ThemeTokens,
+  ActiveTheme, SyntaxTokenHues, Theme, ThemeColors, ThemeMode, ThemeTokens,
   widgets::editor::highlighter::Language,
 };
 
@@ -87,7 +87,7 @@ impl LanguageConfig {
 
 /// Theme for Tree-sitter Highlight
 ///
-/// https://docs.rs/tree-sitter-highlight/0.25.4/tree_sitter_highlight/
+/// <https://docs.rs/tree-sitter-highlight/0.25.4/tree_sitter_highlight/>
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, JsonSchema, Serialize, Deserialize)]
 pub struct SyntaxColors {
   pub attribute: Option<ThemeStyle>,
@@ -411,6 +411,10 @@ pub struct StatusColors {
   hint_border: Option<Hsla>,
 }
 
+fn status_background(page: Hsla, foreground: Hsla) -> Hsla {
+  page.blend(foreground.opacity(0.2))
+}
+
 impl StatusColors {
   /// Builds the diagnostic status colours from the active theme's derived
   /// [`ThemeColors`], so a theme-built [`HighlightTheme`] does not fall back to
@@ -418,9 +422,7 @@ impl StatusColors {
   /// these through the `HighlightThemeStyle` status block, but the theme-driven
   /// default is canonical and stays consistent with the theme that built it.
   fn from_theme_colors(colors: &ThemeColors) -> Self {
-    // The default background is the page blended with the status fill at 20%,
-    // matching the long-standing `StatusColors::*_background` fallbacks.
-    let background = |fill: Hsla| colors.background.blend(fill.opacity(0.2));
+    let background = |fill| status_background(colors.background, fill);
     Self {
       error: Some(colors.danger),
       error_background: Some(background(colors.danger)),
@@ -442,92 +444,87 @@ impl StatusColors {
 
   #[inline]
   pub fn error(&self, cx: &App) -> Hsla {
-    self.error.unwrap_or(cx.theme().danger)
+    self.error.unwrap_or_else(|| cx.theme().danger)
   }
 
   #[inline]
   pub fn error_background(&self, cx: &App) -> Hsla {
-    let bg = cx.theme().background;
     self
       .error_background
-      .unwrap_or(bg.blend(self.error(cx).opacity(0.2)))
+      .unwrap_or_else(|| status_background(cx.theme().background, self.error(cx)))
   }
 
   #[inline]
   pub fn error_border(&self, cx: &App) -> Hsla {
-    self.error_border.unwrap_or(self.error(cx))
+    self.error_border.unwrap_or_else(|| self.error(cx))
   }
 
   #[inline]
   pub fn warning(&self, cx: &App) -> Hsla {
-    self.warning.unwrap_or(cx.theme().warning)
+    self.warning.unwrap_or_else(|| cx.theme().warning)
   }
 
   #[inline]
   pub fn warning_background(&self, cx: &App) -> Hsla {
-    let bg = cx.theme().background;
     self
       .warning_background
-      .unwrap_or(bg.blend(self.warning(cx).opacity(0.2)))
+      .unwrap_or_else(|| status_background(cx.theme().background, self.warning(cx)))
   }
 
   #[inline]
   pub fn warning_border(&self, cx: &App) -> Hsla {
-    self.warning_border.unwrap_or(self.warning(cx))
+    self.warning_border.unwrap_or_else(|| self.warning(cx))
   }
 
   #[inline]
   pub fn info(&self, cx: &App) -> Hsla {
-    self.info.unwrap_or(cx.theme().info)
+    self.info.unwrap_or_else(|| cx.theme().info)
   }
 
   #[inline]
   pub fn info_background(&self, cx: &App) -> Hsla {
-    let bg = cx.theme().background;
     self
       .info_background
-      .unwrap_or(bg.blend(self.info(cx).opacity(0.2)))
+      .unwrap_or_else(|| status_background(cx.theme().background, self.info(cx)))
   }
 
   #[inline]
   pub fn info_border(&self, cx: &App) -> Hsla {
-    self.info_border.unwrap_or(self.info(cx))
+    self.info_border.unwrap_or_else(|| self.info(cx))
   }
 
   #[inline]
   pub fn success(&self, cx: &App) -> Hsla {
-    self.success.unwrap_or(cx.theme().success)
+    self.success.unwrap_or_else(|| cx.theme().success)
   }
 
   #[inline]
   pub fn success_background(&self, cx: &App) -> Hsla {
-    let bg = cx.theme().background;
     self
       .success_background
-      .unwrap_or(bg.blend(self.success(cx).opacity(0.2)))
+      .unwrap_or_else(|| status_background(cx.theme().background, self.success(cx)))
   }
 
   #[inline]
   pub fn success_border(&self, cx: &App) -> Hsla {
-    self.success_border.unwrap_or(self.success(cx))
+    self.success_border.unwrap_or_else(|| self.success(cx))
   }
 
   #[inline]
   pub fn hint(&self, cx: &App) -> Hsla {
-    self.hint.unwrap_or(cx.theme().muted_foreground)
+    self.hint.unwrap_or_else(|| cx.theme().muted_foreground)
   }
 
   #[inline]
   pub fn hint_background(&self, cx: &App) -> Hsla {
-    let bg = cx.theme().background;
     self
       .hint_background
-      .unwrap_or(bg.blend(self.hint(cx).opacity(0.2)))
+      .unwrap_or_else(|| status_background(cx.theme().background, self.hint(cx)))
   }
 
   #[inline]
   pub fn hint_border(&self, cx: &App) -> Hsla {
-    self.hint_border.unwrap_or(self.hint(cx))
+    self.hint_border.unwrap_or_else(|| self.hint(cx))
   }
 }
 
@@ -555,7 +552,7 @@ pub struct HighlightThemeStyle {
 ///
 /// This json is compatible with the Zed theme format.
 ///
-/// https://zed.dev/docs/extensions/languages#syntax-highlighting
+/// <https://zed.dev/docs/extensions/languages#syntax-highlighting>
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HighlightTheme {
   pub name: String,
@@ -573,149 +570,97 @@ impl Deref for HighlightTheme {
 }
 
 impl HighlightTheme {
-  pub(crate) fn from_tokens_with_mode(tokens: ThemeTokens, appearance: ThemeMode) -> Self {
-    let colors = ThemeColors::from_tokens(tokens, appearance.is_dark());
+  fn project(
+    tokens: &ThemeTokens, appearance: ThemeMode, colors: &ThemeColors, surface: Option<Hsla>,
+  ) -> Self {
+    let is_dark = appearance.is_dark();
+    let mode = if is_dark { "Dark" } else { "Light" };
+    let (suffix, syntax) = match surface {
+      Some(surface) => (
+        " Diff",
+        SyntaxColors::from_tokens_on_surface(tokens, is_dark, surface),
+      ),
+      None => ("", SyntaxColors::from_tokens(tokens, is_dark)),
+    };
     Self {
-      name: if appearance.is_dark() {
-        "Woocraft Dark".to_string()
-      } else {
-        "Woocraft Light".to_string()
-      },
+      name: format!("Woocraft {mode}{suffix}"),
       appearance,
       style: HighlightThemeStyle {
-        editor_background: Some(colors.editor_background),
-        editor_foreground: Some(colors.editor_foreground),
-        editor_active_line: Some(colors.editor_active_line),
-        editor_line_number: Some(colors.editor_line_number),
-        editor_active_line_number: Some(colors.editor_active_line_number),
-        editor_invisible: Some(colors.editor_invisible),
-        status: StatusColors::from_theme_colors(&colors),
-        syntax: SyntaxColors::from_tokens(&tokens, appearance.is_dark()),
+        editor_background: Some(surface.unwrap_or(colors.background)),
+        editor_foreground: Some(colors.foreground),
+        editor_active_line: Some(colors.muted),
+        editor_line_number: Some(colors.muted_foreground),
+        editor_active_line_number: Some(colors.foreground),
+        editor_invisible: Some(colors.border),
+        status: StatusColors::from_theme_colors(colors),
+        syntax,
       },
     }
   }
 
-  /// The theme-derived highlight theme for `theme`, cached per theme revision.
-  ///
-  /// Building a highlight theme runs the gamut solver once per syntax token, so
-  /// the active theme's result is memoized keyed on [`Theme::revision`]; every
-  /// render-path caller (Markdown, the editor viewport, hover definitions)
-  /// shares the same `Arc` instead of rebuilding it.
-  pub fn from_theme(theme: &crate::Theme) -> Arc<Self> {
-    let revision = theme.revision();
+  /// Shares the page syntax palette across the editor, Markdown and hovers.
+  pub fn from_theme(theme: &Theme) -> Arc<Self> {
+    Self::cached(theme, None)
+  }
+
+  /// Solve glyph tones against a decorated line's surface instead of the page.
+  pub(crate) fn from_theme_on_surface(theme: &Theme, surface: Hsla) -> Arc<Self> {
+    Self::cached(theme, Some(surface))
+  }
+
+  fn cached(theme: &Theme, surface: Option<Hsla>) -> Arc<Self> {
+    let palette_id = theme.palette_id();
     {
       let cached = THEME_HIGHLIGHT_CACHE
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-      if let Some((cached_revision, theme)) = cached.as_ref()
-        && *cached_revision == revision
+      if cached.palette_id == palette_id
+        && let Some(highlight) = cached.entries.get(&surface)
       {
-        return theme.clone();
+        return highlight.clone();
       }
     }
 
-    let built = Arc::new(Self::from_tokens_with_mode(*theme.tokens(), theme.mode()));
-    *THEME_HIGHLIGHT_CACHE
-      .write()
-      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, built.clone()));
-    built
-  }
-
-  /// The theme-derived highlight theme for a decorated surface (a diff line
-  /// wash), cached per theme revision and surface.
-  ///
-  /// Syntax colors are text: on a line that is no longer the page, their tone
-  /// has to be solved against that line's surface to keep the body-text
-  /// contract. The surface comes from a theme token, so there are only a
-  /// handful of distinct surfaces per theme.
-  pub(crate) fn from_theme_on_surface(theme: &crate::Theme, surface: Hsla) -> Arc<Self> {
-    let revision = theme.revision();
-    let key = surface_cache_key(surface);
-    {
-      let cached = SURFACE_HIGHLIGHT_CACHE
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-      if cached.revision == revision
-        && let Some(theme) = cached.entries.get(&key)
-      {
-        return theme.clone();
-      }
-    }
-
-    let tokens = *theme.tokens();
-    let appearance = theme.mode();
-    let colors = ThemeColors::from_tokens(tokens, appearance.is_dark());
-    let built = Arc::new(Self {
-      name: if appearance.is_dark() {
-        "Woocraft Dark Diff".to_string()
-      } else {
-        "Woocraft Light Diff".to_string()
-      },
-      appearance,
-      style: HighlightThemeStyle {
-        editor_background: Some(surface),
-        editor_foreground: Some(colors.editor_foreground),
-        editor_active_line: Some(colors.editor_active_line),
-        editor_line_number: Some(colors.editor_line_number),
-        editor_active_line_number: Some(colors.editor_active_line_number),
-        editor_invisible: Some(colors.editor_invisible),
-        status: StatusColors::from_theme_colors(&colors),
-        syntax: SyntaxColors::from_tokens_on_surface(&tokens, appearance.is_dark(), surface),
-      },
-    });
-
-    let mut cached = SURFACE_HIGHLIGHT_CACHE
+    let built = Arc::new(Self::project(
+      theme.tokens(),
+      theme.mode(),
+      theme.colors(),
+      surface,
+    ));
+    let mut cached = THEME_HIGHLIGHT_CACHE
       .write()
       .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if cached.revision != revision {
-      cached.revision = revision;
+    if cached.palette_id != palette_id {
+      cached.palette_id = palette_id;
       cached.entries.clear();
     }
-    cached.entries.insert(key, built.clone());
-    built
+    cached.entries.entry(surface).or_insert(built).clone()
+  }
+
+  fn default_for_mode(appearance: ThemeMode) -> Arc<Self> {
+    let tokens = ThemeTokens::default();
+    let colors = ThemeColors::from_tokens(tokens, appearance.is_dark());
+    Arc::new(Self::project(&tokens, appearance, &colors, None))
   }
 
   pub fn default_dark() -> Arc<Self> {
-    Arc::new(Self::from_tokens_with_mode(
-      ThemeTokens::default(),
-      ThemeMode::Dark,
-    ))
+    Self::default_for_mode(ThemeMode::Dark)
   }
 
   pub fn default_light() -> Arc<Self> {
-    Arc::new(Self::from_tokens_with_mode(
-      ThemeTokens::default(),
-      ThemeMode::Light,
-    ))
+    Self::default_for_mode(ThemeMode::Light)
   }
 }
 
-/// Global cache of the theme-derived [`HighlightTheme`], keyed by the active
-/// [`Theme::revision`](crate::Theme::revision).
-type ThemeHighlightCache = RwLock<Option<(u64, Arc<HighlightTheme>)>>;
-
-static THEME_HIGHLIGHT_CACHE: LazyLock<ThemeHighlightCache> = LazyLock::new(|| RwLock::new(None));
-
-/// Surface-keyed highlight themes for decorated editor lines.
-struct SurfaceHighlightCache {
-  revision: u64,
-  entries: HashMap<u32, Arc<HighlightTheme>>,
+/// Keep only the active palette's page and its few decorated line surfaces.
+#[derive(Default)]
+struct ThemeHighlightCache {
+  palette_id: u64,
+  entries: HashMap<Option<Hsla>, Arc<HighlightTheme>>,
 }
 
-static SURFACE_HIGHLIGHT_CACHE: LazyLock<RwLock<SurfaceHighlightCache>> = LazyLock::new(|| {
-  RwLock::new(SurfaceHighlightCache {
-    revision: u64::MAX,
-    entries: HashMap::new(),
-  })
-});
-
-/// Quantizes an opaque theme surface to an 8-bit-per-channel key. Diff
-/// surfaces are theme tokens (a small closed set), and the quantization only
-/// distinguishes them from each other, never reconstructs a color.
-fn surface_cache_key(surface: Hsla) -> u32 {
-  let channel = |value: f32| ((value.clamp(0.0, 1.0) * 255.0).round() as u32) & 0xFF;
-  (channel(surface.h) << 16) | (channel(surface.s) << 8) | channel(surface.l)
-}
+static THEME_HIGHLIGHT_CACHE: LazyLock<RwLock<ThemeHighlightCache>> =
+  LazyLock::new(Default::default);
 
 /// Registry for code highlighter languages.
 pub struct LanguageRegistry {
@@ -771,19 +716,36 @@ impl LanguageRegistry {
       .collect()
   }
 
-  /// Returns the language configuration for the given language name.
-  pub fn language(&self, name: &str) -> Option<LanguageConfig> {
-    // Try to get by name first, there may have a custom language registered
-    // Then try to get built-in language to support short language names, e.g.
-    // "js" for "javascript"
+  /// Exact registrations take precedence over case-folded names and built-in
+  /// aliases. Keep the registration key: a custom config's name can differ.
+  fn lookup<T>(
+    &self, name: &str, project: impl FnOnce(&SharedString, &LanguageConfig) -> T,
+  ) -> Option<T> {
     let languages = self
       .languages
       .read()
-      // Same rationale as `register`: the inner map is valid after a poison.
       .unwrap_or_else(|poisoned| poisoned.into_inner());
-    languages
-      .get(name)
-      .or_else(|| languages.get(Language::from_name(name).name()))
-      .cloned()
+    let (key, config) = languages.get_key_value(name).or_else(|| {
+      let lower = name.to_ascii_lowercase();
+      languages
+        .get_key_value(lower.as_str())
+        .or_else(|| languages.get_key_value(Language::from_name(&lower).name()))
+    })?;
+    Some(project(key, config))
+  }
+
+  /// The registry key for a highlightable fence; unknown names fall back to
+  /// plain text and need neither a parser nor a cache entry.
+  #[cfg(feature = "tree-sitter-languages")]
+  pub(crate) fn highlight_name(&self, name: &str) -> Option<SharedString> {
+    self
+      .lookup(name, |key, _| key.clone())
+      .filter(|key| key.as_ref() != Language::Plain.name())
+  }
+
+  /// Returns the language configuration for a registered name or alias,
+  /// falling back to the plain-text configuration when available.
+  pub fn language(&self, name: &str) -> Option<LanguageConfig> {
+    self.lookup(name, |_, config| config.clone())
   }
 }

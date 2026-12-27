@@ -709,7 +709,8 @@ impl ViewportElement {
       .map(|(range, style)| (range.start as usize..range.end as usize, style))
       .collect::<Vec<_>>();
 
-    let diagnostic_styles = diagnostics.styles_for_range(&visible_byte_range, cx);
+    let diagnostic_styles =
+      diagnostics.styles_for_range(&visible_byte_range, &highlight_theme.style.status, cx);
     if let Some(hover_style) = self.layout_hover_definition(cx) {
       styles.push(hover_style);
     }
@@ -752,7 +753,7 @@ impl ViewportElement {
         .into_iter()
         .map(|(range, style)| (range.start as usize..range.end as usize, style))
         .collect();
-      let diagnostic_styles = diagnostics.styles_for_range(&range, cx);
+      let diagnostic_styles = diagnostics.styles_for_range(&range, &theme.style.status, cx);
       if let Some(hover_style) = self.layout_hover_definition(cx)
         && hover_style.0.start >= range.start
         && hover_style.0.end <= range.end
@@ -834,7 +835,7 @@ impl Element for ViewportElement {
     let style = window.text_style();
     let text_size = style.font_size.to_pixels(window.rem_size());
     let font = style.font();
-    let invisible_color = cx.theme().editor_invisible;
+    let invisible_color = cx.theme().border;
     let (line_number_width, whitespace_indicators) = self.state.update(cx, |state, _| {
       (
         state.cached_line_number_width(font.clone(), text_size, window),
@@ -928,7 +929,7 @@ impl Element for ViewportElement {
           range.clone(),
           cx.theme()
             .background
-            .blend(color.opacity(DOCUMENT_COLOR_ALPHA)),
+            .with_overlay(color.opacity(DOCUMENT_COLOR_ALPHA)),
         )
       })
       .collect::<Vec<_>>();
@@ -961,9 +962,8 @@ impl Element for ViewportElement {
     let highlight_active_line = state.highlight_active_line;
     let text_style_key = ContentTextStyleKey::new(&text_style, text_size);
     // Theme revision and the derived highlight theme: the revision invalidates
-    // the cached content on any visible theme mutation, and the theme itself is
-    // an `Arc` clone from the global revision-keyed cache.
-    let theme_revision = cx.theme().revision();
+    // the cached content on any palette change, including a theme replacement.
+    let theme_revision = cx.theme().palette_id();
     let diff_palette = DiffPalette::new(cx.theme());
     let highlight_theme = HighlightTheme::from_theme(cx.theme());
     let added_theme = uses_added.then(|| {
@@ -1147,16 +1147,13 @@ impl Element for ViewportElement {
             .get(ix)
             .and_then(Option::as_ref)
             .map(|decoration| decoration.kind);
-          // The theme solves both line-number steps
-          // (`editor_active_line_number` and `editor_line_number`); a
-          // decorated row uses its own solved foreground instead so the
-          // number stays legible over the line wash.
+          // Decorated rows need their own ink over the line wash.
           let color = if highlight_active_line && current_row == Some(row) {
-            cx.theme().editor_active_line_number
+            cx.theme().foreground
           } else {
             match decoration_kind {
               Some(kind) => diff_palette.foreground(kind),
-              None => cx.theme().editor_line_number,
+              None => cx.theme().muted_foreground,
             }
           };
           let runs = vec![TextRun {
@@ -1333,9 +1330,7 @@ impl Element for ViewportElement {
       |window| {
         let line_height = window.line_height();
         let origin = bounds.origin;
-        let active_line = prepaint
-          .highlight_active_line
-          .then_some(cx.theme().editor_active_line);
+        let active_line = prepaint.highlight_active_line.then_some(cx.theme().muted);
         let palette = DiffPalette::new(cx.theme());
 
         // Semantic line decorations paint first: the row wash sits under the

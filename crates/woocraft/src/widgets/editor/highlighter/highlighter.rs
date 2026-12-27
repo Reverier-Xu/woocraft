@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use gpui::{HighlightStyle, SharedString};
 use gpui_sum_tree::Bias;
 use ropey::{ChunkCursor, Rope};
-use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{InputEdit, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::widgets::editor::{
   RopeExt as _,
@@ -191,7 +191,7 @@ impl<'a> gpui_sum_tree::Dimension<'a, HighlightSummary> for Range<usize> {
 }
 
 impl SyntaxHighlighter {
-  /// Create a new SyntaxHighlighter for HTML.
+  /// Creates a highlighter for a registered language name or alias.
   pub fn new(lang: &str) -> Self {
     match Self::build_combined_injections_query(lang) {
       Ok(result) => result,
@@ -366,24 +366,19 @@ impl SyntaxHighlighter {
   /// Uses incremental parsing by `edit` to efficiently update the highlighter's
   /// state.
   pub fn update(&mut self, edit: Option<InputEdit>, text: &Rope) {
-    if self.text.eq(text) {
+    if self.text.eq(text) && (self.tree.is_some() || self.is_empty()) {
       return;
     }
 
-    let edit = edit.unwrap_or(InputEdit {
-      start_byte: 0,
-      old_end_byte: 0,
-      new_end_byte: text.len(),
-      start_position: Point::new(0, 0),
-      old_end_position: Point::new(0, 0),
-      new_end_position: Point::new(0, 0),
+    // Only an explicit edit makes an old tree valid for incremental parsing.
+    // Initial parses and full replacements start directly from the new text.
+    let old_tree = self.tree.take().zip(edit).map(|(mut tree, edit)| {
+      tree.edit(&edit);
+      tree
     });
-
-    let mut old_tree = self
-      .tree
-      .take()
-      .unwrap_or(self.parser.parse("", None).unwrap());
-    old_tree.edit(&edit);
+    if old_tree.is_none() {
+      self.injection_layers.clear();
+    }
 
     let new_tree = self.parser.parse_with_options(
       &mut move |offset, _| {
@@ -394,17 +389,21 @@ impl SyntaxHighlighter {
           &chunk[offset - chunk_byte_ix..]
         }
       },
-      Some(&old_tree),
+      old_tree.as_ref(),
       None,
     );
 
     let Some(new_tree) = new_tree else {
+      // Render plain text until the next update retries a full parse.
+      self.parser.reset();
+      self.injection_layers.clear();
+      self.text = text.clone();
       return;
     };
 
-    self.tree = Some(new_tree.clone());
     self.text = text.clone();
     self.parse_combined_injections(&new_tree);
+    self.tree = Some(new_tree);
   }
 
   pub fn update_text_change(&mut self, range: Range<usize>, new_text: &str, text: &Rope) {

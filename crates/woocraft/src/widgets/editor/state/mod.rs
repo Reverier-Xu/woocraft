@@ -15,7 +15,7 @@
 //! assigns flags, and any flag can be changed afterwards.
 //!
 //! Based on the `Input` example from the `gpui` crate:
-//! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
+//! <https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs>
 use std::{
   cell::{Cell, RefCell},
   ops::Range,
@@ -104,7 +104,7 @@ const CURSOR_SCROLL_MARGIN_X: Pixels = px(24.0);
 /// this one's.
 fn scrollbar_chrome(theme: &crate::Theme, dragging: bool, hovered: bool) -> (Hsla, Hsla, Hsla) {
   if dragging || hovered {
-    (theme.state.active, theme.scrollbar, theme.border)
+    (theme.state.active, theme.overlay_track(), theme.border)
   } else {
     (theme.state.hover, theme.background, theme.border)
   }

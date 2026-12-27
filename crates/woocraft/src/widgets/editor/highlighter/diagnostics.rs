@@ -7,10 +7,8 @@ use gpui::{App, HighlightStyle, Hsla, SharedString, UnderlineStyle, px};
 use gpui_sum_tree::{Bias, SeekTarget, SumTree};
 use ropey::Rope;
 
-use crate::{
-  ActiveTheme, ColorExt as _,
-  widgets::editor::{Position, RopeExt as _},
-};
+use super::StatusColors;
+use crate::widgets::editor::{Position, RopeExt as _};
 
 pub type DiagnosticRelatedInformation = lsp_types::DiagnosticRelatedInformation;
 pub type CodeDescription = lsp_types::CodeDescription;
@@ -98,49 +96,49 @@ impl From<lsp_types::DiagnosticSeverity> for DiagnosticSeverity {
   }
 }
 
+pub(crate) struct DiagnosticStyle {
+  pub(crate) foreground: Hsla,
+  pub(crate) background: Hsla,
+  pub(crate) border: Hsla,
+}
+
 impl DiagnosticSeverity {
-  pub(crate) fn bg(&self, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    let bg = theme.background;
-    match self {
-      Self::Error => bg.blend(theme.danger.opacity(0.2)),
-      Self::Warning => bg.blend(theme.warning.opacity(0.2)),
-      Self::Info => bg.blend(theme.info.opacity(0.2)),
-      Self::Hint => bg.blend(theme.muted_foreground.opacity(0.2)),
-    }
-  }
-
-  pub(crate) fn fg(&self, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match self {
-      Self::Error => theme.danger,
-      Self::Warning => theme.warning,
-      Self::Info => theme.info,
-      Self::Hint => theme.muted_foreground,
-    }
-  }
-
-  pub(crate) fn border(&self, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match self {
-      Self::Error => theme.danger,
-      Self::Warning => theme.warning,
-      Self::Info => theme.info,
-      Self::Hint => theme.muted_foreground,
-    }
-  }
-
-  pub(crate) fn highlight_style(&self, cx: &App) -> HighlightStyle {
-    let color = match self {
-      Self::Error => Some(cx.theme().danger),
-      Self::Warning => Some(cx.theme().warning),
-      Self::Info => Some(cx.theme().info),
-      Self::Hint => Some(cx.theme().muted_foreground),
+  pub(crate) fn style(self, status: &StatusColors, cx: &App) -> DiagnosticStyle {
+    let (foreground, background, border) = match self {
+      Self::Error => (
+        status.error(cx),
+        status.error_background(cx),
+        status.error_border(cx),
+      ),
+      Self::Warning => (
+        status.warning(cx),
+        status.warning_background(cx),
+        status.warning_border(cx),
+      ),
+      Self::Info => (
+        status.info(cx),
+        status.info_background(cx),
+        status.info_border(cx),
+      ),
+      Self::Hint => (
+        status.hint(cx),
+        status.hint_background(cx),
+        status.hint_border(cx),
+      ),
     };
+    DiagnosticStyle {
+      foreground,
+      background,
+      border,
+    }
+  }
+}
 
+impl DiagnosticStyle {
+  fn highlight_style(&self) -> HighlightStyle {
     HighlightStyle {
       underline: Some(UnderlineStyle {
-        color,
+        color: Some(self.foreground),
         thickness: px(1.),
         wavy: true,
       }),
@@ -310,7 +308,7 @@ impl DiagnosticSet {
   }
 
   pub(crate) fn styles_for_range(
-    &self, range: &Range<usize>, cx: &App,
+    &self, range: &Range<usize>, status: &StatusColors, cx: &App,
   ) -> Vec<(Range<usize>, HighlightStyle)> {
     if self.diagnostics.is_empty() {
       return vec![];
@@ -319,7 +317,8 @@ impl DiagnosticSet {
     let mut styles = vec![];
     for entry in self.range(range.clone()) {
       let range = entry.range.clone();
-      styles.push((range, entry.diagnostic.severity.highlight_style(cx)));
+      let style = entry.diagnostic.severity.style(status, cx);
+      styles.push((range, style.highlight_style()));
     }
 
     styles

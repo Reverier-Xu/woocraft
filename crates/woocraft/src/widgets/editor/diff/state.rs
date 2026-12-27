@@ -504,11 +504,11 @@ impl Render for DiffState {
       .line_height(self.size.text_line_height())
       .when(self.appearance, |this| {
         this
-          .bg(cx.theme().editor_background)
+          .bg(cx.theme().background)
           .rounded(self.size.component_radius())
           .when(self.bordered, |this| {
             this
-              .border_color(cx.theme().input)
+              .border_color(cx.theme().border)
               .border(self.size.component_border())
               .when(focused && self.focus_bordered, |this| {
                 this.border_color(cx.theme().focus_ring)
