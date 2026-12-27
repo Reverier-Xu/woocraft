@@ -60,7 +60,7 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Button, ButtonVariants, CardStyle, Icon, IconLabel, IconName, ShadowLevel, Sizable,
-  Size, StyleSized,
+  Size, StyleSized, StyledExt,
   actions::{Cancel, DIALOG_CONTEXT},
   h_flex, v_flex,
   widgets::window_border::WINDOW_SHADOW_SIZE,
@@ -97,6 +97,8 @@ type DialogCloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 pub struct DialogState {
   focus_handle: FocusHandle,
   open: bool,
+  controlled: bool,
+  on_close: Option<DialogCloseHandler>,
   dismiss_subscription: Option<Subscription>,
 }
 
@@ -105,6 +107,8 @@ impl DialogState {
     Self {
       focus_handle: cx.focus_handle(),
       open: default_open,
+      controlled: false,
+      on_close: None,
       dismiss_subscription: None,
     }
   }
@@ -114,17 +118,27 @@ impl DialogState {
     self.open
   }
 
-  /// Imperatively open the dialog and move focus into it.
+  /// Open an uncontrolled dialog and move focus into it.
   pub fn show(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
-    if !self.open {
-      self.set_open(true, window, cx);
+    if !self.controlled && !self.open {
+      self.apply_open(true, window, cx);
+      cx.notify();
     }
   }
 
-  /// Imperatively close the dialog.
+  /// Request dismissal. A controlled dialog remains open until its owner
+  /// agrees.
   pub fn dismiss(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
-    if self.open {
-      self.set_open(false, window, cx);
+    if !self.open {
+      return;
+    }
+    if !self.controlled {
+      self.apply_open(false, window, cx);
+      cx.notify();
+    }
+    // The callback may access this entity, so release its update lease first.
+    if let Some(callback) = self.on_close.clone() {
+      window.defer(cx, move |window, cx| callback(window, cx));
     }
   }
 
@@ -132,32 +146,23 @@ impl DialogState {
     self.dismiss(window, cx);
   }
 
-  fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut gpui::Context<Self>) {
+  fn apply_open(&mut self, open: bool, window: &mut Window, cx: &mut gpui::Context<Self>) {
     self.open = open;
-
-    if open {
-      self.focus_handle.focus(window, cx);
-
-      // Subscribe to `DismissEvent` so external code can close us via the
-      // event bus (same pattern as `PopoverState`). `dismiss` → `set_open`
-      // already notifies this entity, and the entity is observed by the view
-      // that rendered the `Dialog` (see `use_keyed_state` in `Dialog::render`),
-      // so no window-wide refresh is needed here.
-      let entity = cx.entity().clone();
-      let entity_for_cb = entity.clone();
-      self.dismiss_subscription =
-        Some(
-          window.subscribe(&entity, cx, move |_, _: &DismissEvent, window, cx| {
-            entity_for_cb.update(cx, |state, cx| {
-              state.dismiss(window, cx);
-            });
-          }),
-        );
-    } else {
-      self.dismiss_subscription = None;
+    // Initial-open state also needs focus and a subscription on its first
+    // render.
+    if self.dismiss_subscription.is_some() == open {
+      return;
     }
-
-    cx.notify();
+    self.dismiss_subscription = open.then(|| {
+      self.focus_handle.focus(window, cx);
+      cx.subscribe_in(
+        &cx.entity(),
+        window,
+        |state, _, _: &DismissEvent, window, cx| {
+          state.dismiss(window, cx);
+        },
+      )
+    });
   }
 }
 
@@ -179,7 +184,10 @@ impl EventEmitter<DismissEvent> for DialogState {}
 
 /// A centered modal/non-modal dialog that renders above all other content.
 ///
-/// See the [module-level documentation](self) for usage examples.
+/// `Styled` customizes the panel, not the backdrop. Explicit [`Self::width`]
+/// and [`Self::height`] take precedence over the corresponding style
+/// dimensions. Use [`Dialog::open`] to control visibility and
+/// [`Dialog::on_close`] to handle dismissal requests.
 #[derive(IntoElement)]
 pub struct Dialog {
   id: ElementId,
@@ -309,17 +317,13 @@ impl_styled!(Dialog);
 impl RenderOnce for Dialog {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     // ── Resolve / initialise per-element state ──────────────────────────
-    let default_open = self.default_open;
-    let force_open = self.open;
-
     let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
-      DialogState::new(default_open, cx)
+      DialogState::new(self.default_open, cx)
     });
-
-    state.update(cx, |state, _| {
-      if let Some(forced) = force_open {
-        state.open = forced;
-      }
+    state.update(cx, |state, cx| {
+      state.controlled = self.open.is_some();
+      state.on_close = self.on_close;
+      state.apply_open(self.open.unwrap_or(state.open), window, cx);
     });
 
     let open = state.read(cx).open;
@@ -383,20 +387,6 @@ impl RenderOnce for Dialog {
       },
     };
 
-    // ── Build the close-request handler ─────────────────────────────────
-    let on_close_from_state = {
-      let state = state.clone();
-      let on_close = self.on_close.clone();
-      Rc::new(move |window: &mut Window, cx: &mut App| {
-        state.update(cx, |state, cx| {
-          state.dismiss(window, cx);
-        });
-        if let Some(cb) = on_close.as_ref() {
-          cb(window, cx);
-        }
-      }) as Rc<dyn Fn(&mut Window, &mut App)>
-    };
-
     // ── Dialog panel ────────────────────────────────────────────────────
     let has_title = self.title.is_some();
     let show_close_button = self.show_close_button;
@@ -409,11 +399,8 @@ impl RenderOnce for Dialog {
     let extra_children = self.children;
     let theme_border = cx.theme().border;
 
-    let on_close_btn = on_close_from_state.clone();
-
     // Build the header div first (needs `h_flex()` return type stability).
     let header_el: Option<gpui::AnyElement> = if has_title || show_close_button {
-      let on_close_btn2 = on_close_btn.clone();
       Some(
         h_flex()
           .id("dialog-header")
@@ -440,7 +427,9 @@ impl RenderOnce for Dialog {
                 .flat()
                 .icon(Icon::new(IconName::Dismiss))
                 .with_size(size)
-                .on_click(move |_, window, cx| on_close_btn2(window, cx)),
+                .on_click(
+                  window.listener_for(&state, |state, _, window, cx| state.dismiss(window, cx)),
+                ),
             )
           })
           .into_any_element(),
@@ -470,14 +459,11 @@ impl RenderOnce for Dialog {
       .when(closable_by_escape, |this| {
         this.on_action(window.listener_for(&state, DialogState::on_action_cancel))
       })
-      .card_style(cx.theme())
+      .elevated_style(cx.theme(), ShadowLevel::Lg, window.rem_size())
+      .refine_style(&self.style)
       // Panel size — apply only when set
       .when_some(width, |this: gpui::Stateful<gpui::Div>, w| this.w(w))
       .when_some(height, |this: gpui::Stateful<gpui::Div>, h| this.h(h))
-      // Elevated shadow (dialog = `Lg` elevation).
-      .shadow(vec![
-        cx.theme().box_shadow(ShadowLevel::Lg, window.rem_size()),
-      ])
       .when_some(header_el, |this, hdr| this.child(hdr))
       .child(body_el)
       // Stop click events from bubbling to the backdrop.
@@ -495,10 +481,7 @@ impl RenderOnce for Dialog {
       .w(backdrop_width)
       .h(backdrop_height)
       // Rounded corners matching the window frame.
-      .rounded_tl(overlay_corners.top_left)
-      .rounded_tr(overlay_corners.top_right)
-      .rounded_bl(overlay_corners.bottom_left)
-      .rounded_br(overlay_corners.bottom_right)
+      .corner_radius(overlay_corners)
       // The modal scrim dims arbitrary content, so it is a translucent black
       // overlay rather than the page background.
       .bg(cx.theme().scrim)
@@ -506,15 +489,16 @@ impl RenderOnce for Dialog {
       .occlude()
       // Center the dialog panel.
       .flex()
-      .items_center()
-      .justify_center()
+      .center()
       .child(panel)
       // In Light mode: click outside the panel dismisses the dialog.
       .when(
         mode == DialogMode::Light,
         |this: gpui::Stateful<gpui::Div>| {
-          let cb = on_close_from_state.clone();
-          this.on_mouse_down(MouseButton::Left, move |_, window, cx| cb(window, cx))
+          this.on_mouse_down(
+            MouseButton::Left,
+            window.listener_for(&state, |state, _, window, cx| state.dismiss(window, cx)),
+          )
         },
       );
 
