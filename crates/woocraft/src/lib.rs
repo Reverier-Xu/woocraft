@@ -1,3 +1,23 @@
+//! GPUI components for the Woocraft design system. Import widgets by name
+//! and use the [prelude] for common builder methods. See [editor] for custom
+//! backends and language services, and `woocraft::terminal` for terminal
+//! sessions and views with the `terminal` feature.
+//!
+//! # Choosing a text mode
+//!
+//! [`InputState`] and [`EditorState`] are two names for the **same type**.
+//! Create the state once with `cx.new`, keep its entity across renders, and
+//! pass a reference to the view. The constructor and builders choose the mode:
+//!
+//! | Use | State inside the `cx.new` closure | View |
+//! | --- | --- | --- |
+//! | Single value | [`InputState::text_field(cx)`](InputState::text_field) | `Input::new(&state)` |
+//! | Multiline plain text | [`EditorState::new(cx)`](EditorState::new) | `CodeEditor::new(&state)` |
+//! | Source code | [`EditorState::new(cx).code_editor("rust")`](EditorState::code_editor) | `CodeEditor::new(&state)` |
+//!
+//! [`Input`] provides field chrome; [`CodeEditor`] displays a document.
+//! Switching the view alone does not reconfigure the editing session.
+
 // Re-export the public dependency crates so downstream consumers resolve the
 // exact same versions `woocraft` is built against, and can name the types that
 // appear in public signatures (`ropey::Rope`, `lsp_types::Position`,
@@ -12,6 +32,11 @@ pub use gpui_sum_tree;
 pub use lsp_types;
 pub use ropey;
 pub use tree_sitter;
+/// Color core, including the [`woocraft_colors::Tone`] used by the theme.
+pub use woocraft_colors;
+#[cfg(feature = "terminal")]
+/// Headless session and emulator core used by [`TerminalView`].
+pub use woocraft_terminal;
 
 pub mod actions;
 #[macro_use]
@@ -36,6 +61,68 @@ pub use i18n::{
 pub use widgets::*;
 #[cfg(feature = "terminal")]
 pub use woocraft_terminal::alacritty_terminal;
+
+/// Common Woocraft extension traits. Import widgets and GPUI traits separately.
+///
+/// ```
+/// use woocraft::{Button, Size, prelude::*};
+///
+/// let save = Button::new("save").primary().with_size(Size::Small).disabled(true);
+/// ```
+pub mod prelude {
+  pub use crate::{ActiveTheme, ButtonVariants, Disableable, Selectable, Sizable, StyledExt};
+}
+
+/// Editor backends, snapshots, highlighting and language service providers.
+///
+/// Implement [`EditorBackend`] and its supertraits for a custom document
+/// store, or use [`RopeBufferBackend`] for an in-memory document.
+///
+/// ```
+/// use woocraft::{editor::{EditorBackend, EditorState}, gpui::Context};
+///
+/// fn document(cx: &mut Context<EditorState>, backend: impl EditorBackend + 'static) -> EditorState {
+///   EditorState::new(cx).backend(backend)
+/// }
+/// ```
+pub mod editor {
+  pub use crate::widgets::{
+    CodeActionProvider, CodeEditor, CompletionProvider, DefinitionProvider, Diagnostic,
+    DiagnosticSet, DiagnosticSeverity, DocumentColorProvider, EditorActionSink, EditorBackend,
+    EditorBackendCapabilities, EditorBackendEditRequest, EditorBackendEditResult,
+    EditorContextMenuProvider, EditorEditError, EditorEvent, EditorHighlighter,
+    EditorHighlighterProvider, EditorLine, EditorLineDecoration, EditorLineDecorationKind,
+    EditorPointerButton, EditorSnapshot, EditorState, EditorTextChange, EditorUserAction,
+    FontStyle, FontWeightContent, HighlightTheme, HighlightThemeStyle, HoverProvider, Language,
+    LanguageConfig, LanguageRegistry, Lsp, Position, Rope, RopeBufferBackend, RopeEditorSnapshot,
+    RopeExt, ScrollbarMarker, ScrollbarMarkerKind, ScrollbarPreview, ScrollbarPreviewLine,
+    StatusColors, SyntaxColors, SyntaxHighlighter, ThemeStyle,
+  };
+}
+
+/// Terminal sessions, view configuration and link providers (`terminal`
+/// feature). Pass the session to [`TerminalView::new`]. See
+/// [`crate::woocraft_terminal`] for the full headless API.
+///
+/// ```no_run
+/// use woocraft::terminal::{SpawnOptions, TerminalBounds, TerminalSession};
+///
+/// # fn main() -> woocraft::gpui::Result<()> {
+/// let session = TerminalSession::spawn(
+///     SpawnOptions::default_shell_options(), TerminalBounds::default(),
+/// )?;
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "terminal")]
+pub mod terminal {
+  pub use woocraft_terminal::{SpawnOptions, TerminalBounds, TerminalSession};
+
+  pub use crate::widgets::{
+    GridLink, LineContext, LinkProvider, LinkSpan, TerminalPalette, TerminalView,
+    TerminalViewEvent, TerminalViewOptions,
+  };
+}
 
 /// The embedded primary UI family: Iosevka Term v34.9.0 (subset).
 ///
