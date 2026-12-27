@@ -433,9 +433,8 @@ impl InputState {
     cx.notify();
   }
 
-  /// Disable the kernel (builder form): no edits, caret, or selection while
-  /// disabled. The [`crate::widgets::input::Input`] chrome has its own
-  /// `disabled` flag for the visual chrome; set both for a disabled field.
+  /// Disable editing across all views of this state. To disable a single
+  /// presentation without changing the shared kernel, disable its view.
   pub fn disabled(mut self, disabled: bool) -> Self {
     if disabled {
       self.finish_composition();

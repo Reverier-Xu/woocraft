@@ -15,7 +15,7 @@ use super::{
   highlighter::HighlightTheme,
   rope_ext::RopeExt as _,
   state::{InputState, LastLayout, VisibleLine, WhitespaceIndicators},
-  text_wrapper::LineLayout,
+  text_wrapper::{LineLayout, TextWrapper},
   viewport,
 };
 use crate::{ActiveTheme as _, CURSOR_WIDTH, ColorExt as _, Selection, paint_caret};
@@ -34,6 +34,7 @@ type RowHighlightStyles = Vec<(Range<usize>, HighlightStyle)>;
 
 pub(super) struct ViewportElement {
   pub(crate) state: Entity<InputState>,
+  interactive: bool,
   placeholder: SharedString,
 }
 
@@ -47,7 +48,8 @@ pub(super) struct PrepaintState {
   highlight_active_line: bool,
   selection_path: Option<Path>,
   hover_highlight_path: Option<Path>,
-  search_match_paths: Vec<(Path, bool)>,
+  other_match_paths: Vec<Path>,
+  current_match: Option<CurrentSearchMatch>,
   document_color_paths: Vec<(Path, Hsla)>,
   line_decorations: Vec<Option<EditorLineDecoration>>,
   line_boundaries: Vec<Option<EditorLineDecorationKind>>,
@@ -95,6 +97,8 @@ struct ContentCacheKey {
   hover_locations_revision: u64,
   document_colors_revision: u64,
   search_matched_ranges_revision: u64,
+  // Next/previous changes the runs without replacing the match set.
+  current_match_ix: Option<usize>,
   highlighter_revision: u64,
   /// The theme revision the cached content was shaped/coloured against, so a
   /// mode/token/syntax change invalidates the cached runs (line-number colours,
@@ -148,6 +152,19 @@ struct ContentCache {
   content: Content,
 }
 
+#[derive(Clone, Copy)]
+struct CurrentSearchMatch {
+  range: Selection,
+  background: Hsla,
+  foreground: Hsla,
+}
+
+impl CurrentSearchMatch {
+  fn overlaps(self, line: &VisibleLine) -> bool {
+    self.range.start < line.byte_range.end && self.range.end > line.byte_range.start
+  }
+}
+
 struct LayoutLinesParams<'a> {
   display_text: &'a Rope,
   last_layout: &'a LastLayout,
@@ -155,13 +172,15 @@ struct LayoutLinesParams<'a> {
   font_size: Pixels,
   runs: &'a [TextRun],
   bg_segments: &'a [(Range<usize>, Hsla)],
+  current_match: Option<CurrentSearchMatch>,
   whitespace_indicators: Option<WhitespaceIndicators>,
 }
 
 impl ViewportElement {
-  pub(super) fn new(state: Entity<InputState>) -> Self {
+  pub(super) fn new(state: Entity<InputState>, interactive: bool) -> Self {
     Self {
       state,
+      interactive,
       placeholder: SharedString::default(),
     }
   }
@@ -238,7 +257,7 @@ impl ViewportElement {
   }
 
   fn visible_layout(
-    &self, state: &InputState, viewport_height: Pixels, line_height: Pixels,
+    &self, state: &InputState, wrapper: &TextWrapper, viewport_height: Pixels, line_height: Pixels,
   ) -> VisibleRowLayout {
     let total_logical_rows = state.line_count_u64() as usize;
     if total_logical_rows == 0 {
@@ -249,7 +268,7 @@ impl ViewportElement {
       };
     }
 
-    let total_display_rows = state.display_row_count();
+    let total_display_rows = wrapper.len().max(1);
     let viewport_rows = viewport::viewport_rows(viewport_height, line_height);
     let start_display_row =
       viewport::clamp_top_row(state.top_row, total_display_rows, viewport_rows);
@@ -258,8 +277,10 @@ impl ViewportElement {
     let mut visible_lines = Vec::new();
 
     while display_row < total_display_rows && remaining_display_rows > 0 {
-      let (row, local_row) = state.display_row_to_line_row(display_row);
-      let Some(line) = state.text_wrapper.line(row) else {
+      let (row, local_row) = wrapper
+        .display_row_to_line_row(display_row)
+        .unwrap_or_default();
+      let Some(line) = wrapper.line(row) else {
         break;
       };
 
@@ -448,9 +469,9 @@ impl ViewportElement {
     builder.build().ok()
   }
 
-  fn layout_search_matches(
+  fn layout_other_search_matches(
     &self, last_layout: &LastLayout, bounds: &Bounds<Pixels>, cx: &mut App,
-  ) -> Vec<(Path, bool)> {
+  ) -> Vec<Path> {
     let search_panel = self.state.read(cx).search_panel.clone();
     let Some((ranges, current_match_ix)) = search_panel.and_then(|panel| {
       panel
@@ -472,8 +493,10 @@ impl ViewportElement {
       .enumerate()
     {
       let index = visible_match_start + offset;
-      if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds) {
-        paths.push((path, current_match_ix == index));
+      if index != current_match_ix
+        && let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds)
+      {
+        paths.push(path);
       }
     }
 
@@ -539,7 +562,7 @@ impl ViewportElement {
   }
 
   fn layout_lines(
-    state: &InputState, params: LayoutLinesParams<'_>, window: &mut Window,
+    state: &InputState, wrapper: &TextWrapper, params: LayoutLinesParams<'_>, window: &mut Window,
   ) -> Vec<LineLayout> {
     let LayoutLinesParams {
       display_text,
@@ -548,6 +571,7 @@ impl ViewportElement {
       font_size,
       runs,
       bg_segments,
+      current_match,
       whitespace_indicators,
     } = params;
     let mut lines = vec![];
@@ -605,8 +629,7 @@ impl ViewportElement {
         let line = display_text
           .slice(visible_line.byte_range.start..visible_line.byte_range.end)
           .to_string();
-        let wrapped_ranges = state
-          .text_wrapper
+        let wrapped_ranges = wrapper
           .line(row)
           .map(|line_item| {
             line_item.wrapped_lines[visible_line.wrap_range.clone()]
@@ -624,11 +647,29 @@ impl ViewportElement {
       };
 
       let full_line_runs = runs_for_range(runs, visible_offset, &(0..line.len()));
-      let full_line_runs = if bg_segments.is_empty() {
+      let mut full_line_runs = if bg_segments.is_empty() {
         full_line_runs
       } else {
         split_runs_by_bg_segments(visible_line.byte_range.start, &full_line_runs, bg_segments)
       };
+
+      if let Some(hit) = current_match.filter(|hit| hit.overlaps(visible_line)) {
+        // The editor normally paints backgrounds as paths. Only the current
+        // match uses GPUI's run background so it follows the exact glyphs
+        // across wrap boundaries and stays above document and diff washes.
+        for run in &mut full_line_runs {
+          run.background_color = None;
+        }
+        style_run_range(
+          &mut full_line_runs,
+          visible_line.byte_range.start,
+          hit.range,
+          |run| {
+            run.color = hit.foreground;
+            run.background_color = Some(hit.background);
+          },
+        );
+      }
 
       let shaped_full_line =
         window
@@ -692,7 +733,7 @@ impl ViewportElement {
 
   fn highlight_lines(
     &self, _visible_range: &Range<usize>, visible_byte_range: Range<usize>,
-    highlight_theme: &HighlightTheme, cx: &mut App,
+    highlight_theme: &HighlightTheme, cx: &App,
   ) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
     let state = self.state.read(cx);
     let snapshot = state.current_backend_snapshot()?;
@@ -725,7 +766,7 @@ impl ViewportElement {
   fn highlight_lines_decorated(
     &self, visible_lines: &[VisibleLine], decorations: &[Option<EditorLineDecoration>],
     highlight_theme: &HighlightTheme, added_theme: Option<&HighlightTheme>,
-    removed_theme: Option<&HighlightTheme>, cx: &mut App,
+    removed_theme: Option<&HighlightTheme>, cx: &App,
   ) -> Option<Vec<RowHighlightStyles>> {
     let state = self.state.read(cx);
     let snapshot = state.current_backend_snapshot()?;
@@ -847,14 +888,31 @@ impl Element for ViewportElement {
     // gutter. In no-wrap mode this is only the visible window onto wider
     // content, so it is passed to the wrap sync as the viewport width.
     let viewport_width = (bounds.size.width - line_number_width).max(px(1.0));
-    self.state.update(cx, |state, cx| {
-      state.sync_wrap_metrics_for_view(viewport_width, window, cx);
-      state.clamp_top_row(line_height);
-      state.maintain_follow_output(line_height, cx);
-    });
+    // A disabled mirror can be a different width. Keep its wrap points local
+    // so it never reflows the active editor or moves its scroll position.
+    let passive_wrapper = if self.interactive {
+      self.state.update(cx, |state, cx| {
+        state.sync_wrap_metrics_for_view(viewport_width, window, cx);
+        state.clamp_top_row(line_height);
+        state.maintain_follow_output(line_height, cx);
+      });
+      None
+    } else {
+      let wrapper = window.use_state(cx, |_, _| TextWrapper::default());
+      let state = self.state.read(cx);
+      let text = state.text.clone();
+      let width = state.wrap_width_for(viewport_width);
+      wrapper.update(cx, |wrapper, cx| {
+        wrapper.sync(&text, font.clone(), text_size, width, window, cx);
+      });
+      Some(wrapper)
+    };
 
     let state = self.state.read(cx);
-    let visible_layout = self.visible_layout(state, bounds.size.height, line_height);
+    let wrapper = passive_wrapper
+      .as_ref()
+      .map_or(&state.text_wrapper, |wrapper| wrapper.read(cx));
+    let visible_layout = self.visible_layout(state, wrapper, bounds.size.height, line_height);
     let visible_range = visible_layout.logical_range;
     let visible_start_offset = visible_layout.byte_range.start;
     let visible_end_offset = visible_layout.byte_range.end;
@@ -898,7 +956,7 @@ impl Element for ViewportElement {
     let visible_lines = Rc::new(visible_layout.lines);
 
     let is_text_empty = state.text.len() == 0;
-    let ime_marked_range = state.ime_marked_range;
+    let ime_marked_range = state.ime_marked_range.filter(|_| self.interactive);
     let (display_text, text_color) = if is_text_empty {
       (
         Rope::from(self.placeholder.as_str()),
@@ -937,12 +995,20 @@ impl Element for ViewportElement {
     let (hover_symbol_range, _) = state.hover_definition.cache_key();
     let hover_locations_revision = state.hover_locations_revision;
     let document_colors_revision = state.document_colors_revision;
-    let search_matched_ranges_revision = state
+    let matcher = state
       .search_panel
       .as_ref()
-      .and_then(|panel| panel.read(cx).matcher())
-      .map(|matcher| matcher.matched_ranges_revision())
-      .unwrap_or(0);
+      .and_then(|panel| panel.read(cx).matcher());
+    let search_matched_ranges_revision =
+      matcher.map_or(0, |matcher| matcher.matched_ranges_revision());
+    let current_match_ix = matcher.map(|matcher| matcher.current_match_ix);
+    let current_match = matcher
+      .and_then(|matcher| matcher.matched_ranges.get(matcher.current_match_ix))
+      .map(|range| CurrentSearchMatch {
+        range: range.clone().into(),
+        background: cx.theme().warning,
+        foreground: cx.theme().warning_foreground,
+      });
     let text_align = state.text_align;
     let line_number_enabled = state.line_number;
     // Horizontal offset: always zero while soft wrap is on. In no-wrap mode
@@ -994,6 +1060,7 @@ impl Element for ViewportElement {
       hover_locations_revision,
       document_colors_revision,
       search_matched_ranges_revision,
+      current_match_ix,
       highlighter_revision: state.highlighter_revision,
       theme_revision,
     };
@@ -1108,7 +1175,8 @@ impl Element for ViewportElement {
         content_width: viewport_width,
       };
       let lines = Self::layout_lines(
-        self.state.read(cx),
+        state,
+        wrapper,
         LayoutLinesParams {
           display_text: &display_text,
           last_layout: &content_last_layout,
@@ -1116,6 +1184,7 @@ impl Element for ViewportElement {
           font_size: text_size,
           runs: &runs,
           bg_segments: &document_color_backdrops,
+          current_match,
           whitespace_indicators,
         },
         window,
@@ -1260,16 +1329,21 @@ impl Element for ViewportElement {
       content_width: viewport_width,
     };
 
-    last_layout.cursor_bounds = self.layout_cursor(&last_layout, bounds, window, cx).0;
-
-    let search_match_paths = self.layout_search_matches(&last_layout, &bounds, cx);
-    let selection_path = self.layout_selections(&last_layout, &bounds, window, cx);
-    let hover_highlight_path = self.layout_hover_highlight(&last_layout, &bounds, cx);
+    let (selection_path, hover_highlight_path, hover_definition_hitbox) = if self.interactive {
+      last_layout.cursor_bounds = self.layout_cursor(&last_layout, bounds, window, cx).0;
+      (
+        self.layout_selections(&last_layout, &bounds, window, cx),
+        self.layout_hover_highlight(&last_layout, &bounds, cx),
+        self.layout_hover_definition_hitbox(self.state.read(cx), window, cx),
+      )
+    } else {
+      (None, None, None)
+    };
+    let other_match_paths = self.layout_other_search_matches(&last_layout, &bounds, cx);
     let document_color_paths = self.layout_document_colors(&document_colors, &last_layout, &bounds);
     let line_emphasis_paths = Self::layout_line_emphasis(&line_decorations, &last_layout, &bounds);
 
     let state = self.state.read(cx);
-    let hover_definition_hitbox = self.layout_hover_definition_hitbox(state, window, cx);
     let (indent_guides_path, active_indent_guide_path) =
       self.layout_indent_guides(state, &bounds, &last_layout, &text_style, window);
 
@@ -1281,7 +1355,8 @@ impl Element for ViewportElement {
       highlight_active_line: state.highlight_active_line,
       selection_path,
       hover_highlight_path,
-      search_match_paths,
+      other_match_paths,
+      current_match,
       document_color_paths,
       line_decorations,
       line_boundaries,
@@ -1303,18 +1378,17 @@ impl Element for ViewportElement {
     let focus_handle = state_for_caret.focus_handle.clone();
     let show_cursor = state_for_caret.show_cursor(window, cx);
     let caret_opacity = state_for_caret.caret_opacity(cx);
-    let line_number_width = state_for_caret
-      .last_layout
-      .as_ref()
-      .map_or(px(0.), |layout| layout.line_number_width);
-    let focused = focus_handle.is_focused(window);
+    let line_number_width = prepaint.last_layout.line_number_width;
+    let focused = self.interactive && focus_handle.is_focused(window);
     let bounds = prepaint.bounds;
 
-    window.handle_input(
-      &focus_handle,
-      ElementInputHandler::new(bounds, self.state.clone()),
-      cx,
-    );
+    if focused {
+      window.handle_input(
+        &focus_handle,
+        ElementInputHandler::new(bounds, self.state.clone()),
+        cx,
+      );
+    }
 
     // Text (and everything anchored to it) is clipped to the area right of the
     // line-number gutter, so in no-wrap mode a line scrolled to the left slides
@@ -1424,13 +1498,8 @@ impl Element for ViewportElement {
           if let Some(path) = prepaint.hover_highlight_path.take() {
             window.paint_path(path, cx.theme().selection.opacity(0.35));
           }
-          for (path, is_current) in prepaint.search_match_paths.drain(..) {
-            let color = if is_current {
-              cx.theme().warning
-            } else {
-              cx.theme().warning.opacity(0.35)
-            };
-            window.paint_path(path, color);
+          for path in prepaint.other_match_paths.drain(..) {
+            window.paint_path(path, cx.theme().warning.opacity(0.35));
           }
           for (path, color) in prepaint.document_color_paths.drain(..) {
             window.paint_path(path, color.opacity(DOCUMENT_COLOR_ALPHA));
@@ -1451,9 +1520,23 @@ impl Element for ViewportElement {
           // the line numbers stay pinned.
           let text_origin_x =
             origin.x + prepaint.last_layout.line_number_width - prepaint.last_layout.scroll_x;
-          for line in prepaint.last_layout.lines.iter() {
+          for (ix, line) in prepaint.last_layout.lines.iter().enumerate() {
             let p = point(text_origin_x, origin.y + offset_y);
-
+            if prepaint
+              .current_match
+              .is_some_and(|hit| hit.overlaps(&prepaint.last_layout.visible_lines[ix]))
+            {
+              for (wrap_ix, wrapped) in line.wrapped_lines.iter().enumerate() {
+                _ = wrapped.paint_background(
+                  p + point(px(0.), wrap_ix * line_height),
+                  line_height,
+                  TextAlign::Left,
+                  None,
+                  window,
+                  cx,
+                );
+              }
+            }
             line.paint(p, line_height, window, cx);
 
             offset_y += line.size(line_height).height;
@@ -1515,6 +1598,10 @@ impl Element for ViewportElement {
       },
     );
 
+    // Only an interactive viewport owns hit testing and IME geometry.
+    if !self.interactive {
+      return;
+    }
     self.state.update(cx, |state, _| {
       state.last_layout = Some(prepaint.last_layout.clone());
       state.last_bounds = Some(bounds);
@@ -1682,18 +1769,19 @@ fn build_decorated_runs(params: DecoratedRunsParams<'_>) -> Vec<TextRun> {
   if let (Some(ime), Some(underline)) = (ime_marked_range, ime_underline)
     && !ime.is_empty()
   {
-    apply_ime_underline(&mut runs, visible_start, ime, underline);
+    style_run_range(&mut runs, visible_start, ime, |run| {
+      run.underline = Some(underline)
+    });
   }
   runs
 }
 
-/// Splits runs so the IME marked range carries the composition underline,
-/// without touching the rest of the run's style.
-fn apply_ime_underline(
-  runs: &mut Vec<TextRun>, base_offset: usize, ime: Selection, underline: UnderlineStyle,
+/// Split at absolute byte boundaries, preserving styles outside the range.
+fn style_run_range(
+  runs: &mut Vec<TextRun>, base_offset: usize, range: Selection, style: impl Fn(&mut TextRun),
 ) {
-  let mark_start = ime.start.saturating_sub(base_offset);
-  let mark_end = ime.end.saturating_sub(base_offset);
+  let mark_start = range.start.saturating_sub(base_offset);
+  let mark_end = range.end.saturating_sub(base_offset);
   let mut out = Vec::with_capacity(runs.len() + 2);
   let mut pos = 0;
   for run in runs.drain(..) {
@@ -1713,11 +1801,12 @@ fn apply_ime_underline(
     }
     let marked = (end.min(mark_end)).saturating_sub(start.max(mark_start));
     if marked > 0 {
-      out.push(TextRun {
+      let mut span = TextRun {
         len: marked,
-        underline: Some(underline),
         ..run.clone()
-      });
+      };
+      style(&mut span);
+      out.push(span);
     }
     let after = run.len.saturating_sub(before + marked);
     if after > 0 {
