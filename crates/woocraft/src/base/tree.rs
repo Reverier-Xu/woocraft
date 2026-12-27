@@ -308,6 +308,15 @@ impl TreeModel {
     self.entry(ix).is_some_and(|entry| !entry.is_disabled())
   }
 
+  /// Resolve a stable item ID against the current visible, enabled rows.
+  pub(crate) fn selectable_index_by_id(&self, id: &SharedString) -> Option<usize> {
+    self
+      .entries
+      .iter()
+      .position(|entry| &entry.item.id == id)
+      .filter(|&ix| self.is_selectable(ix))
+  }
+
   /// Replace the selection, ignoring disabled or out-of-bounds indices.
   pub fn set_selected_index(&mut self, ix: Option<usize>) {
     if let Some(ix) = ix {

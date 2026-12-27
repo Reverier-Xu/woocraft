@@ -81,7 +81,7 @@ pub enum TreeEvent {
 #[derive(Clone)]
 pub(crate) struct DragTreeItem {
   pub(crate) entity_id: EntityId,
-  pub(crate) ix: usize,
+  pub(crate) item_id: SharedString,
   pub(crate) label: SharedString,
 }
 
@@ -233,13 +233,7 @@ impl TreeState {
       .and_then(|ix| self.model.entry(ix))
       .map(|entry| entry.item().id.clone());
     self.model.update_items(items);
-    self.right_clicked_ix = target.and_then(|id| {
-      self
-        .entries()
-        .iter()
-        .position(|entry| entry.item().id == id)
-        .filter(|&ix| self.model.is_selectable(ix))
-    });
+    self.right_clicked_ix = target.and_then(|id| self.model.selectable_index_by_id(&id));
     cx.notify();
   }
 
@@ -567,12 +561,19 @@ impl TreeState {
     cx.notify();
   }
 
-  fn on_drop_item(&mut self, from_ix: usize, to_ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-    if from_ix == to_ix {
+  fn on_drop_item(
+    &mut self, drag: &DragTreeItem, target_id: &SharedString, cx: &mut Context<Self>,
+  ) {
+    if !self.draggable || drag.entity_id != cx.entity_id() || &drag.item_id == target_id {
       return;
     }
-    cx.emit(TreeEvent::MoveItem(from_ix, to_ix));
-    cx.notify();
+    // A refresh or expansion may have shifted either row since it was rendered.
+    if let Some(from_ix) = self.model.selectable_index_by_id(&drag.item_id)
+      && let Some(to_ix) = self.model.selectable_index_by_id(target_id)
+    {
+      cx.emit(TreeEvent::MoveItem(from_ix, to_ix));
+      cx.notify();
+    }
   }
 }
 
@@ -632,11 +633,12 @@ impl Render for TreeState {
 
           // Drag-to-reorder support
           if draggable && !disabled {
+            let item_id = entry.item().id.clone();
             row = row
               .on_drag(
                 DragTreeItem {
                   entity_id,
-                  ix,
+                  item_id: item_id.clone(),
                   label: entry.item().label.clone(),
                 },
                 |drag, _, _, cx| {
@@ -647,11 +649,8 @@ impl Render for TreeState {
               .drag_over::<DragTreeItem>(|this, _, _, cx| {
                 this.border_t_2().border_color(cx.theme().focus_ring)
               })
-              .on_drop(cx.listener(move |this, drag: &DragTreeItem, window, cx| {
-                if drag.entity_id != cx.entity_id() {
-                  return;
-                }
-                this.on_drop_item(drag.ix, ix, window, cx);
+              .on_drop(cx.listener(move |this, drag: &DragTreeItem, _, cx| {
+                this.on_drop_item(drag, &item_id, cx);
               }));
           }
 
