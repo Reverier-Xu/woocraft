@@ -263,13 +263,18 @@ impl CalendarState {
     {
       return false;
     }
+    self.apply_accepted_date(date, cx);
+    true
+  }
+
+  /// Restoring a picker selection on cancel must not re-run a custom matcher.
+  pub(super) fn apply_accepted_date(&mut self, date: Date, cx: &mut Context<Self>) {
     self.date = date;
     if let Some(start) = date.start() {
       self.current_month = start.month() as u8;
       self.current_year = i32::from(start.year());
     }
     cx.notify();
-    true
   }
 
   /// Get the currently selected date(s).

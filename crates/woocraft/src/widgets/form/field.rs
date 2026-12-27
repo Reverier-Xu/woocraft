@@ -89,7 +89,7 @@ pub struct Field {
   label_indent: bool,
   description: Option<FieldBuilder>,
   children: Vec<AnyElement>,
-  visible: bool,
+  pub(super) visible: bool,
   required: bool,
   align_items: Option<AlignItems>,
   col_span: u16,
@@ -156,6 +156,7 @@ impl Field {
     self
   }
 
+  /// Hidden fields occupy no cells in the form grid.
   pub fn visible(mut self, visible: bool) -> Self {
     self.visible = visible;
     self

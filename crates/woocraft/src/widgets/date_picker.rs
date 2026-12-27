@@ -291,16 +291,11 @@ impl DatePickerState {
       return;
     }
 
-    self.open = false;
-    self.focus_back_if_need(window, cx);
-    cx.notify();
+    self.set_open(false, window, cx);
   }
 
-  fn on_enter(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-    if !self.open {
-      self.open = true;
-      cx.notify();
-    }
+  fn on_enter(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+    self.set_open(true, window, cx);
   }
 
   fn on_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
@@ -322,6 +317,13 @@ impl DatePickerState {
 
     self.open = open;
     if !open {
+      // The first click in a range edits only the calendar. Dismissing the
+      // popover without a commit discards that draft.
+      if self.calendar.read(cx).date() != self.date {
+        self.calendar.update(cx, |calendar, cx| {
+          calendar.apply_accepted_date(self.date, cx);
+        });
+      }
       self.focus_back_if_need(window, cx);
     }
     cx.notify();

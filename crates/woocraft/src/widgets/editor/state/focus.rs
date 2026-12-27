@@ -31,12 +31,12 @@ impl InputState {
   /// is already running.
   pub(super) fn sync_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
     let focused = self.focus_handle.is_focused(window);
-    if self.focus_seen == Some(focused) {
-      // The same frame-level answer as last time; the blink clock may still
-      // have been paused by an edit, which is handled where it happens.
+    // An initially unfocused input has not lost focus. An initially focused
+    // input still needs to start its blink clock and announce focus.
+    let was_focused = self.focus_seen.replace(focused).unwrap_or(false);
+    if was_focused == focused {
       return;
     }
-    self.focus_seen = Some(focused);
 
     if focused {
       self.shared_context_menu_open = false;
