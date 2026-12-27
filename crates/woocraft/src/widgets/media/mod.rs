@@ -3,7 +3,7 @@
 //! One [`Player`] instance drives one mpv core: video is a mode of that player
 //! ([`PlayerOptions::video`]), not a different component, so an application
 //! that plays both audio and video owns exactly one player and renders it with
-//! [`PlayerView`]. Everything mpv can do stays reachable through
+//! [`PlayerView`]. Playback controls are available through
 //! [`Player::command`], [`Player::command_string`], [`Player::set_property`],
 //! [`Player::get_property`] and the playlist/track/chapter readers that sit on
 //! top of them.
@@ -38,8 +38,8 @@ mod view;
 
 pub use event::{PlayerEvent, PropertyValue};
 pub use player::{
-  Chapter, HwDec, Player, PlayerOptions, PlayerState, PlaylistEntry, SubtitleStyle, Track,
-  TrackKind, VideoTransport, format_time,
+  Chapter, HwDec, MpvControl, Player, PlayerOptions, PlayerState, PlaylistEntry, SubtitleStyle,
+  Track, TrackKind, VideoTransport, format_time,
 };
 pub use playlist::PlayerPlaylist;
 pub use snapshot::PlayerSnapshot;

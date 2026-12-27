@@ -124,6 +124,7 @@ struct RenderThreadArgs {
   size: Arc<Mutex<(u32, u32)>>,
   wake: mpsc::Receiver<()>,
   wake_tx: mpsc::SyncSender<()>,
+  redraw: Arc<AtomicBool>,
   shutdown: Arc<AtomicBool>,
 }
 
@@ -182,15 +183,13 @@ fn render_thread(args: RenderThreadArgs, status: &async_channel::Sender<Result<(
 
   let mut rendered: u64 = 0;
   let mut size = args.initial_size;
-  // Set when the surface was resized: one render without a new decoded frame,
-  // so a resize is visible even while playback is paused.
-  let mut force_render = false;
 
   while let Ok(()) = args.wake.recv() {
     if args.shutdown.load(Ordering::SeqCst) {
       break;
     }
 
+    let mut force_render = args.redraw.swap(false, Ordering::Acquire);
     let target = shared_size(&args.size);
     if target != size {
       size = target;
@@ -213,7 +212,6 @@ fn render_thread(args: RenderThreadArgs, status: &async_channel::Sender<Result<(
     if flags & frame_flag == 0 && !force_render {
       continue;
     }
-    force_render = false;
 
     // fbo = 0 is the default framebuffer — this EGL window surface's
     // drawable; FLIP_Y = 1 because EGL window surfaces use GL bottom-up
@@ -260,13 +258,16 @@ fn render_thread(args: RenderThreadArgs, status: &async_channel::Sender<Result<(
 /// A running GPU video pipeline for one window: the composition surface plus
 /// the render thread that presents into it.
 pub(crate) struct CompositionVideo {
-  /// The composition-tree identity of the surface, for `remove_surface`.
-  id: gpui::CompositionSurfaceId,
+  /// Only this window's tree knows the surface ID. `None` for `view` means
+  /// an explicit host attachment, not a PlayerView.
+  pub(super) window: gpui::AnyWindowHandle,
+  pub(super) view: Option<gpui::EntityId>,
+  visible: bool,
   /// Keeps the platform attachment — the X11 child window or the Wayland
   /// subsurface — alive. Presenting must stop (the render thread must be
   /// joined) before this drops; the platform docs for the attachment require
   /// exactly that.
-  surface: Option<WindowCompositionSurface>,
+  surface: WindowCompositionSurface,
   /// The EGL display, held for lifetime only. glutin requires it to outlive
   /// every context and surface created from it — the render thread owns those
   /// — so this display stays until [`Self::stop`] has joined that thread.
@@ -274,6 +275,7 @@ pub(crate) struct CompositionVideo {
   ready: bool,
   size: Arc<Mutex<(u32, u32)>>,
   wake_tx: mpsc::SyncSender<()>,
+  redraw: Arc<AtomicBool>,
   shutdown: Arc<AtomicBool>,
   thread: Option<JoinHandle<()>>,
   /// The last bounds applied to the composition surface, in device pixels.
@@ -290,7 +292,7 @@ impl CompositionVideo {
   /// surface is removed from the window before returning the error.
   pub(crate) fn attach(
     mpv: &Arc<Mpv>, window: &mut Window, bounds: Bounds<DevicePixels>,
-    status: async_channel::Sender<Result<()>>,
+    view: Option<gpui::EntityId>, visible: bool, status: async_channel::Sender<Result<()>>,
   ) -> Result<Self> {
     // --- composition surface ------------------------------------------------
     // `enable_window_composition` is a capability check plus a controller;
@@ -303,7 +305,7 @@ impl CompositionVideo {
         .create_native_surface()
         .context("create_native_surface failed")?
     };
-    match Self::build(mpv, window, &native, bounds, status) {
+    match Self::build(mpv, window, &native, bounds, view, visible, status) {
       Ok(video) => Ok(video),
       Err(error) => {
         // The tree keeps the platform attachment alive as long as it is
@@ -326,7 +328,8 @@ impl CompositionVideo {
   /// and the window free for its own handles.
   fn build(
     mpv: &Arc<Mpv>, window: &mut Window, native: &WindowCompositionSurface,
-    bounds: Bounds<DevicePixels>, status: async_channel::Sender<Result<()>>,
+    bounds: Bounds<DevicePixels>, view: Option<gpui::EntityId>, visible: bool,
+    status: async_channel::Sender<Result<()>>,
   ) -> Result<Self> {
     // Clamp every axis to one device pixel: an EGL window surface needs a
     // nonzero drawable, and a collapsed stage is invisible either way.
@@ -344,7 +347,7 @@ impl CompositionVideo {
       .set_bounds(bounds)
       .context("set_bounds on the composition surface failed")?;
     attachment
-      .set_visible(true)
+      .set_visible(visible)
       .context("set_visible on the composition surface failed")?;
 
     let (width, height) = (bounds.size.width.0 as u32, bounds.size.height.0 as u32);
@@ -434,6 +437,7 @@ impl CompositionVideo {
 
     let (wake_tx, wake_rx) = mpsc::sync_channel(1);
     let size = Arc::new(Mutex::new((width, height)));
+    let redraw = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(AtomicBool::new(false));
     let args = RenderThreadArgs {
       context,
@@ -444,6 +448,7 @@ impl CompositionVideo {
       size: size.clone(),
       wake: wake_rx,
       wake_tx: wake_tx.clone(),
+      redraw: redraw.clone(),
       shutdown: shutdown.clone(),
     };
     let thread = std::thread::Builder::new()
@@ -457,12 +462,15 @@ impl CompositionVideo {
       .context("failed to spawn the video render thread")?;
 
     Ok(Self {
-      id: native.id(),
-      surface: Some(native.clone()),
+      window: window.window_handle(),
+      view,
+      visible,
+      surface: native.clone(),
       _display: display,
       ready: false,
       size,
       wake_tx,
+      redraw,
       shutdown,
       thread: Some(thread),
       bounds,
@@ -488,20 +496,30 @@ impl CompositionVideo {
 
   /// The composition-tree identity of this surface.
   pub(crate) fn id(&self) -> gpui::CompositionSurfaceId {
-    self.id
+    self.surface.id()
   }
 
-  /// Takes the surface handle out, for a caller that will unregister the
-  /// surface from the composition tree itself. Presenting has stopped by then
-  /// (see [`Self::stop`]), which the platform attachment requires.
-  pub(crate) fn take_surface(&mut self) -> Option<WindowCompositionSurface> {
-    self.surface.take()
+  /// Keep the render context alive for playlist changes even when the
+  /// current entry has no picture. Remapping can lose a paused frame.
+  pub(crate) fn update(&mut self, bounds: Bounds<DevicePixels>, visible: bool) -> Result<()> {
+    if visible {
+      self.update_bounds(bounds)?;
+    }
+    if self.visible != visible {
+      self.surface.platform_surface()?.set_visible(visible)?;
+      self.visible = visible;
+      if visible {
+        self.redraw.store(true, Ordering::Release);
+        let _ = self.wake_tx.try_send(());
+      }
+    }
+    Ok(())
   }
 
   /// Moves the composition surface to new device-pixel `bounds` and asks the
   /// render thread to resize the EGL window with it. A no-op for unchanged
   /// bounds, so steady-state paints cost nothing.
-  pub(crate) fn update_bounds(&mut self, bounds: Bounds<DevicePixels>) -> Result<()> {
+  fn update_bounds(&mut self, bounds: Bounds<DevicePixels>) -> Result<()> {
     if self.thread.as_ref().is_none_or(JoinHandle::is_finished) {
       bail!("the composition render thread stopped");
     }
@@ -520,8 +538,6 @@ impl CompositionVideo {
     self.bounds = bounds;
     self
       .surface
-      .as_ref()
-      .context("the composition surface was already taken")?
       .platform_surface()
       .context("the composition surface has no platform attachment")?
       .set_bounds(bounds)
@@ -540,7 +556,7 @@ impl CompositionVideo {
   /// Stops the render thread. This joins it, which frees the mpv render
   /// context and releases the GL context inside the thread — after which the
   /// EGL surface, context and display can be destroyed safely. Idempotent.
-  pub(crate) fn stop(&mut self) {
+  fn stop(&mut self) {
     self.shutdown.store(true, Ordering::SeqCst);
     // Release a `recv` blocked on the next mpv frame. The channel holds at
     // most one nudge, and any earlier one serves the same purpose.
@@ -554,9 +570,8 @@ impl CompositionVideo {
 
   /// Hides the platform surface without destroying it, for the detach path
   /// that has no window to unregister it with. Harmless if already hidden.
-  pub(crate) fn hide(&self) {
-    if let Some(surface) = self.surface.as_ref()
-      && let Ok(attachment) = surface.platform_surface()
+  fn hide(&self) {
+    if let Ok(attachment) = self.surface.platform_surface()
       && let Err(error) = attachment.set_visible(false)
     {
       tracing::warn!(%error, "woocraft: hiding the video composition surface failed");

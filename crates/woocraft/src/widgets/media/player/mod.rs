@@ -30,6 +30,8 @@ mod transport;
 
 pub(crate) use event_pump::renders_stage_change;
 
+pub use self::core::MpvControl;
+
 /// How video frames reach the screen.
 ///
 /// [`PlayerOptions::video_transport`] requests one; [`Player::video_transport`]
@@ -328,13 +330,10 @@ pub struct Player {
   /// composition transport defers loads, so this is Linux-only.
   #[cfg(target_os = "linux")]
   pending_loads: std::cell::Cell<Vec<PendingLoad>>,
-  /// A surface detached without its window, waiting to be removed from the
-  /// composition tree at the next window-having call — or by the window's own
-  /// destruction, which frees it regardless. At most one entry; see
-  /// `docs/media-gpu.md`. Only the composition path detaches without a
-  /// window, so this state exists on Linux only.
+  /// The view may outlive its window. Release its claim when that window
+  /// closes.
   #[cfg(target_os = "linux")]
-  stale_surface: Option<(gpui::CompositionSurfaceId, gpui::WindowCompositionSurface)>,
+  _window_closed: Option<gpui::Subscription>,
   shutdown: Arc<AtomicBool>,
   event_thread: Option<JoinHandle<()>>,
   event_task: Option<Task<()>>,
@@ -348,7 +347,8 @@ impl Drop for Player {
     // The GL render thread first: joining it frees the mpv render context,
     // and the core below must never see a render context at its own
     // destruction.
-    self.detach_video_surface();
+    #[cfg(target_os = "linux")]
+    self.detach_surface(None);
     self.shutdown.store(true, Ordering::SeqCst);
     if let Some(thread) = self.event_thread.take() {
       let _ = thread.join();

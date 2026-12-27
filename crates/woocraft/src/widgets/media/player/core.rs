@@ -2,6 +2,57 @@
 
 use super::*;
 
+/// Synchronous libmpv controls. The event pump exclusively owns event reads:
+/// another `wait_event` would invalidate data it is still copying.
+#[derive(Clone, Copy)]
+pub struct MpvControl<'a>(&'a Mpv);
+
+impl MpvControl<'_> {
+  /// Runs an mpv command without load deferral. Prefer [`Player::load`] and
+  /// [`Player::enqueue`] for media.
+  pub fn command(&self, name: &str, args: &[&str]) -> libmpv2::Result<()> {
+    self.0.command(name, args)
+  }
+
+  /// Reads an mpv property in the requested format.
+  pub fn get_property<T: libmpv2::GetData>(&self, name: &str) -> libmpv2::Result<T> {
+    self.0.get_property(name)
+  }
+
+  /// Writes an mpv property.
+  pub fn set_property<T: libmpv2::SetData>(&self, name: &str, value: T) -> libmpv2::Result<()> {
+    self.0.set_property(name, value)
+  }
+
+  /// Observes a scalar property through [`PlayerEvent::PropertyChanged`].
+  /// ID zero is reserved for the player's own observations. libmpv2 cannot
+  /// decode node-valued property events.
+  pub fn observe_property(&self, name: &str, format: Format, id: u64) -> libmpv2::Result<()> {
+    if id == 0 || format == Format::Node {
+      return Err(libmpv2::mpv_error::InvalidParameter.into());
+    }
+    self.0.observe_property(name, format, id)
+  }
+
+  /// Removes observations with this nonzero ID.
+  pub fn unobserve_property(&self, id: u64) -> libmpv2::Result<()> {
+    if id == 0 {
+      return Err(libmpv2::mpv_error::InvalidParameter.into());
+    }
+    self.0.unobserve_property(id)
+  }
+
+  /// Reads mpv's monotonic clock in nanoseconds.
+  pub fn get_time_ns(&self) -> i64 {
+    self.0.get_time_ns()
+  }
+
+  /// Reads mpv's monotonic clock in microseconds.
+  pub fn get_time_us(&self) -> i64 {
+    self.0.get_time_us()
+  }
+}
+
 impl Player {
   /// Creates a player. mpv is initialized on the calling thread, and an mpv
   /// initialization failure is returned as `Err` — the sound error path —
@@ -48,7 +99,21 @@ impl Player {
       #[cfg(target_os = "linux")]
       pending_loads: Default::default(),
       #[cfg(target_os = "linux")]
-      stale_surface: None,
+      _window_closed: (transport == VideoTransport::Composition).then(|| {
+        let player = cx.weak_entity();
+        cx.on_window_closed(move |cx, window| {
+          let _ = player.update(cx, |player, cx| {
+            if player
+              .composition
+              .as_ref()
+              .is_some_and(|video| video.window.window_id() == window)
+            {
+              player.composition = None;
+              cx.notify();
+            }
+          });
+        })
+      }),
       shutdown: Arc::new(AtomicBool::new(false)),
       event_thread: None,
       event_task: None,
@@ -77,10 +142,10 @@ impl Player {
     &self.state
   }
 
-  /// The raw mpv handle, for anything this wrapper does not cover. Raw
-  /// commands bypass video readiness; use `load` and `enqueue` for media.
-  pub fn mpv(&self) -> &Mpv {
-    &self.mpv
+  /// Low-level controls without access to the shared event queue. Subscribe
+  /// to [`PlayerEvent`] instead of polling the player's mpv handle.
+  pub fn mpv(&self) -> MpvControl<'_> {
+    MpvControl(&self.mpv)
   }
 
   /// The latest video frame as a gpui image, or `None` when the player is
@@ -109,19 +174,6 @@ impl Player {
   /// through `tracing` at `warn` level, as is the successful negotiation.
   pub fn video_transport(&self) -> VideoTransport {
     self.transport
-  }
-
-  /// Whether a composition surface is currently attached. The view uses this
-  /// to detach when its video stage disappears.
-  pub(crate) fn composition_attached(&self) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-      self.composition.is_some()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-      false
-    }
   }
 
   /// Requests a new render resolution for the video output, in pixels,

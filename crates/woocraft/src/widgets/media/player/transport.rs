@@ -129,8 +129,19 @@ impl Player {
   /// GL errors switch to software. Synchronous software startup errors are
   /// returned here; asynchronous failures are reported via
   /// `PlayerEvent::Error`.
+  ///
+  /// An explicit attachment owns the output until
+  /// [`Self::detach_video_surface`] or window close. It cannot take over a
+  /// different window or a view's output.
   pub fn attach_video_surface(
     &mut self, window: &mut Window, bounds: Bounds<Pixels>,
+  ) -> Result<()> {
+    self.attach_surface(window, bounds, None, true)
+  }
+
+  pub(in crate::widgets::media) fn attach_surface(
+    &mut self, window: &mut Window, bounds: Bounds<Pixels>, view: Option<gpui::EntityId>,
+    visible: bool,
   ) -> Result<()> {
     if !self.options.video {
       return Err(anyhow!(
@@ -148,7 +159,7 @@ impl Player {
       // software return above fires first. The composition path is
       // Linux-only by design (see the platform matrix in `docs/media-gpu.md`);
       // this stub only keeps the parameters used.
-      let _ = (window, bounds);
+      let _ = (window, bounds, view, visible);
       Ok(())
     }
 
@@ -156,38 +167,28 @@ impl Player {
     {
       let device = bounds.to_device_pixels(window.scale_factor());
 
-      // Attached already: this call only moves and resizes. A failure there
-      // (the surface's platform window refusing the new geometry) is a
-      // fallback like any other.
-      let update_failed = match self.composition.as_mut() {
-        Some(video) => video.update_bounds(device).err(),
-        None => None,
-      };
-      if let Some(error) = update_failed {
-        return self.fall_back_to_software(Some(window), format!("{error:#}"));
-      }
-      if self.composition.is_some() {
-        return Ok(());
-      }
-
-      // First attach: unregister any surface a window-less detach left
-      // behind, then build the pipeline. `enable_window_composition` is a
-      // capability check plus a controller and safe to take again.
-      if let Some((stale_id, stale_handle)) = self.stale_surface.take() {
-        if let Ok(composition) = window.enable_window_composition()
-          && let Err(error) = composition.remove_surface(stale_id)
-        {
-          tracing::warn!(%error, "woocraft: removing a detached video surface failed");
+      if let Some(video) = &mut self.composition {
+        if video.view != view || video.window != window.window_handle() {
+          // The first stage owns the only renderer. Other stages can claim
+          // it on a later paint once the owner goes away.
+          return if view.is_some() {
+            Ok(())
+          } else {
+            Err(anyhow!("video output already attached to another host"))
+          };
         }
-        // Dropping the handle now that the tree no longer references it
-        // destroys the hidden platform surface for good.
-        drop(stale_handle);
+        if let Err(error) = video.update(device, visible) {
+          return self.fall_back_to_software(Some(window), format!("{error:#}"));
+        }
+        return Ok(());
       }
 
       // At most one ready and one failure. Never compete with the lossy mpv
       // event queue: even a paused player with unchanged bounds must recover.
       let (tx, status) = async_channel::bounded(2);
-      match super::super::gpu::CompositionVideo::attach(&self.mpv, window, device, tx) {
+      match super::super::gpu::CompositionVideo::attach(
+        &self.mpv, window, device, view, visible, tx,
+      ) {
         Ok(video) => {
           let id = video.thread_id();
           self.composition = Some(video);
@@ -254,51 +255,66 @@ impl Player {
       .detach();
   }
 
-  /// Detaches the player's video surface: stops the render thread (which
-  /// frees the mpv render context and releases the GL context inside it) and
-  /// hides the composition surface. Idempotent, and a no-op for the software
-  /// transport or when nothing is attached.
-  ///
-  /// Without a window the surface's composition-tree entry cannot be removed
-  /// yet; it is kept hidden and unregistered at the next attach, or freed by
-  /// the window's own destruction — at most one such surface exists per
-  /// player (see `docs/media-gpu.md`). When the view still has a window,
-  /// it removes the composition surface immediately.
+  /// Stops an explicit [`Self::attach_video_surface`] attachment. A
+  /// [`crate::PlayerView`] releases its own attachment on removal instead.
   pub fn detach_video_surface(&mut self) {
-    self.detach_surface(None);
-  }
-
-  /// [`Self::detach_video_surface`], removing the composition surface from
-  /// `window`'s composition tree immediately. Used by the view when its video
-  /// stage disappears while the window is at hand.
-  pub(crate) fn detach_video_surface_in_window(&mut self, window: &mut Window) {
-    self.detach_surface(Some(window));
-  }
-
-  /// Tears down the composition pipeline, removing its surface when a window
-  /// is available and parking it as stale otherwise. Linux only; elsewhere
-  /// there is no composition pipeline to tear down.
-  #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-  fn detach_surface(&mut self, window: Option<&mut Window>) {
     #[cfg(target_os = "linux")]
-    if let Some(mut video) = self.composition.take() {
-      video.stop();
-      video.hide();
-      match window {
-        Some(window) => {
-          if let Ok(composition) = window.enable_window_composition()
-            && let Err(error) = composition.remove_surface(video.id())
-          {
-            tracing::warn!(
-              %error,
-              "woocraft: removing the video composition surface failed"
-            );
-          }
-        }
-        None => {
-          self.stale_surface = video.take_surface().map(|surface| (video.id(), surface));
-        }
+    if self
+      .composition
+      .as_ref()
+      .is_some_and(|video| video.view.is_none())
+    {
+      self.detach_surface(None);
+    }
+  }
+
+  /// A release callback has no window; in that case the view ID alone
+  /// identifies its attachment and the stored window handles tree cleanup.
+  #[cfg(target_os = "linux")]
+  pub(in crate::widgets::media) fn release_view_surface(
+    &mut self, view: gpui::EntityId, window: Option<&mut Window>, cx: &mut Context<Self>,
+  ) {
+    if self.composition.as_ref().is_some_and(|video| {
+      video.view == Some(view)
+        && window
+          .as_ref()
+          .is_none_or(|window| video.window == window.window_handle())
+    }) {
+      self.detach_surface(window);
+      cx.notify();
+    }
+  }
+
+  #[cfg(target_os = "linux")]
+  pub(super) fn detach_surface(&mut self, window: Option<&mut Window>) {
+    let Some(video) = self.composition.take() else {
+      return;
+    };
+    let owner = video.window;
+    let id = video.id();
+    // Drop joins the renderer and hides the surface. The tree holds the
+    // platform attachment until removal, even if there is no window here.
+    drop(video);
+    let remove = move |window: &mut Window| {
+      if let Err(error) = window
+        .enable_window_composition()
+        .and_then(|tree| tree.remove_surface(id))
+      {
+        tracing::warn!(%error, "woocraft: removing the video composition surface failed");
       }
+    };
+    if let Some(window) = window.filter(|window| window.window_handle() == owner) {
+      remove(window);
+    } else {
+      // Surface IDs are local to a window. Never defer cleanup to the next
+      // attach, which could be in a completely different composition tree.
+      self
+        .composition_ui
+        .1
+        .spawn(async move |cx| {
+          let _ = owner.update(cx, |_, window, _| remove(window));
+        })
+        .detach();
     }
   }
 
