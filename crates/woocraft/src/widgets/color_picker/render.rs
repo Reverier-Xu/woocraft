@@ -2,10 +2,7 @@
 //! window-level listeners that keep an in-flight channel gesture alive.
 
 use super::{
-  model::{
-    ChannelGradientStop, ColorPickerHct, PickerChannel, format_channel_value, is_out_of_gamut,
-    to_hct,
-  },
+  model::{ChannelGradientStop, PickerChannel, format_channel_value},
   plane::{ROW_GAP_EM, TRACK_PAD_EM},
   *,
 };
@@ -15,30 +12,22 @@ pub(super) fn render_channel_row(
 ) -> impl IntoElement {
   // Refresh (or reuse) the cached gradient color table for this channel so
   // painting below never re-runs color space conversions.
-  let (current_hct, value, stops) = state.update(cx, |state, _| {
+  let (current_hct, achieved, stops) = state.update(cx, |state, _| {
     let current_hct = state.hct();
     (
       current_hct,
-      channel.value(current_hct),
+      state
+        .resolved
+        .out_of_gamut
+        .then(|| channel.value(state.resolved.value.hct)),
       state.channel_gradient(channel),
     )
   });
-  let out_of_gamut = is_out_of_gamut(current_hct);
+  let value = channel.value(current_hct);
 
   // Only the channel that was actually clamped says so. A channel whose value
   // survived the gamut mapping keeps its single figure: showing an arrow with
   // the same number on both sides would suggest a change that did not happen.
-  let achieved = out_of_gamut.then(|| {
-    // `to_hct` re-reads the produced color, so its chroma is what the display
-    // can actually show; hue and tone come through unchanged.
-    let produced = to_hct(current_hct);
-    channel.value(ColorPickerHct {
-      hue: produced.hue() as f32,
-      chroma: produced.chroma() as f32,
-      tone: produced.tone().value() as f32,
-      alpha: current_hct.alpha,
-    })
-  });
   let clamped = achieved.filter(|achieved| (achieved - value).abs() > 0.5);
 
   // One label per row: either the value, or `requested → achieved` when the

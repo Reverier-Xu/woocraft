@@ -63,7 +63,7 @@ impl ColorPickerState {
     }
     self.value = next;
     self.resolved = resolve_value(next);
-    cx.emit(ColorPickerEvent::Change(self.resolved.clone()));
+    cx.emit(ColorPickerEvent::Change(self.value()));
     cx.notify();
   }
 
@@ -78,7 +78,7 @@ impl ColorPickerState {
   /// Clones the cache maintained by [`Self::set_hct`] instead of re-running
   /// color space conversions.
   pub fn value(&self) -> ColorPickerValue {
-    self.resolved.clone()
+    self.resolved.value.clone()
   }
 
   /// Returns the opt hex input field entity (if it has been created).
@@ -93,7 +93,7 @@ impl ColorPickerState {
       return hex_input.clone();
     }
 
-    let initial_hex = self.resolved.rgba_hex.to_string();
+    let initial_hex = self.resolved.value.rgba_hex.to_string();
     let hex_input = cx.new(|cx| {
       InputState::text_field(cx)
         .placeholder(t!("color_picker.hex_placeholder"))
@@ -111,7 +111,7 @@ impl ColorPickerState {
   /// unless the user is mid-edit. Guards by comparing the displayed text with
   /// the expected value, so programmatic writes need no event bookkeeping.
   pub fn sync_hex_input_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let expected = self.resolved.rgba_hex.to_string();
+    let expected = self.resolved.value.rgba_hex.to_string();
     let hex_input = self.ensure_hex_input(window, cx);
     let current = hex_input.read(cx).value().to_string();
     if current == expected {
@@ -137,7 +137,8 @@ impl ColorPickerState {
     match cache {
       Some(entry) if entry.key == cache_key => entry.colors.clone(),
       _ => {
-        let colors: Arc<[ChannelGradientStop]> = build_channel_gradient(channel, current).into();
+        let colors: Arc<[ChannelGradientStop]> =
+          build_channel_gradient(channel, current, &self.resolved).into();
         *cache = Some(ChannelGradient {
           key: cache_key,
           colors: colors.clone(),
@@ -300,7 +301,7 @@ impl ColorPickerState {
     // Skip edits that already denote the current color. Programmatic display
     // syncs write exactly the canonical hex of the current value, so this
     // swallows their echoes without an event counter.
-    if rgba_to_hex(rgba) == *self.resolved.rgba_hex {
+    if rgba_to_hex(rgba) == *self.resolved.value.rgba_hex {
       self.hex_input_dirty = false;
       return;
     }

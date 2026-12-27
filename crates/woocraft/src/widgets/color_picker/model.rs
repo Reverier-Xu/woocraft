@@ -187,23 +187,36 @@ impl Default for ColorPickerHct {
   }
 }
 
-/// Resolves one gradient segment: display color plus gamut warning flag.
-fn resolve_gradient_stop(value: ColorPickerHct) -> ChannelGradientStop {
-  let (rgba, out_of_gamut) = resolve_rgba(value);
-  ChannelGradientStop { rgba, out_of_gamut }
+/// Keep the gamut decision made at solver precision alongside the public f32
+/// value.
+pub(super) struct ResolvedColor {
+  pub(super) value: ColorPickerValue,
+  pub(super) out_of_gamut: bool,
 }
 
 /// Builds the gradient color table for `channel`, sweeping it across its full
 /// range while keeping every other HCT component fixed.
 pub(super) fn build_channel_gradient(
-  channel: PickerChannel, value: ColorPickerHct,
+  channel: PickerChannel, value: ColorPickerHct, resolved: &ResolvedColor,
 ) -> Vec<ChannelGradientStop> {
   let mut colors = Vec::with_capacity(GRADIENT_STEPS);
   for step in 0..GRADIENT_STEPS {
     let sample_ratio = (step as f32 + 0.5) / GRADIENT_STEPS as f32;
     let mut sample = value;
     channel.assign(&mut sample, channel.value_from_ratio(sample_ratio));
-    colors.push(resolve_gradient_stop(sample));
+    // Alpha changes neither the solved RGB nor the gamut decision.
+    let stop = if channel == PickerChannel::Alpha {
+      ChannelGradientStop {
+        rgba: ColorPickerRgba {
+          a: sample.alpha,
+          ..resolved.value.rgba
+        },
+        out_of_gamut: resolved.out_of_gamut,
+      }
+    } else {
+      resolve_sample(sample).1
+    };
+    colors.push(stop);
   }
   colors
 }
@@ -217,38 +230,17 @@ pub(super) fn sanitize_hct(value: ColorPickerHct) -> ColorPickerHct {
   }
 }
 
-/// The HCT color as the crate's type.
-pub(super) fn to_hct(value: ColorPickerHct) -> Hct {
+/// Solve the request once, keeping the achieved HCT for the other encoders.
+fn resolve_sample(value: ColorPickerHct) -> (Hct, ChannelGradientStop) {
   let value = sanitize_hct(value);
-  Hct::new(
+  let requested = f64::from(value.chroma);
+  let color = Hct::new(
     f64::from(value.hue),
-    f64::from(value.chroma),
+    requested,
     Tone::new(f64::from(value.tone)),
-  )
-}
-
-/// Whether the request fell outside the sRGB gamut.
-///
-/// The solver always returns a displayable color, so the honest signal is how
-/// much chroma it had to give up: if the produced color carries meaningfully
-/// less chroma than asked for, the request was out of gamut.
-pub(super) fn is_out_of_gamut(value: ColorPickerHct) -> bool {
-  let requested = f64::from(sanitize_hct(value).chroma);
-  if requested < 0.5 {
-    return false;
-  }
-  let produced = to_hct(value).chroma();
-  requested - produced > 1.0
-}
-
-/// Converts `value` to a displayable sRGB color.
-///
-/// HCT has no out-of-gamut representation to clamp: the solver keeps hue and
-/// tone and reduces chroma until the color fits, so this is a plain conversion
-/// and the gamut flag is a report rather than a correction.
-fn resolve_rgba(value: ColorPickerHct) -> (ColorPickerRgba, bool) {
-  let value = sanitize_hct(value);
-  let color = to_hct(value);
+  );
+  // Report only a meaningful loss of chroma after sRGB gamut mapping.
+  let out_of_gamut = requested >= 0.5 && requested - color.chroma() > 1.0;
   let srgb = color.srgb();
   let rgba = ColorPickerRgba {
     r: srgb.r as f32,
@@ -256,32 +248,34 @@ fn resolve_rgba(value: ColorPickerHct) -> (ColorPickerRgba, bool) {
     b: srgb.b as f32,
     a: value.alpha,
   };
-  (rgba, is_out_of_gamut(value))
+  (color, ChannelGradientStop { rgba, out_of_gamut })
 }
 
-pub(super) fn resolve_value(value: ColorPickerHct) -> ColorPickerValue {
-  let value = sanitize_hct(value);
-  let (clamped, _) = resolve_rgba(value);
-  let hct = to_hct(value);
+pub(super) fn resolve_value(value: ColorPickerHct) -> ResolvedColor {
+  let (hct, ChannelGradientStop { rgba, out_of_gamut }) = resolve_sample(value);
   let hsl = hct.hsl();
 
   let hsla = ColorPickerHsla {
     hue: normalize_degrees(hsl.h as f32),
     saturation: (hsl.s as f32).clamp(0.0, 1.0),
     lightness: (hsl.l as f32).clamp(0.0, 1.0),
-    alpha: clamped.a,
+    alpha: rgba.a,
   };
 
-  ColorPickerValue {
-    rgba_hex: rgba_to_hex(clamped).into(),
-    rgba: clamped,
+  let value = ColorPickerValue {
+    rgba_hex: rgba_to_hex(rgba).into(),
+    rgba,
     hct: ColorPickerHct {
       hue: hct.hue() as f32,
       chroma: hct.chroma() as f32,
       tone: hct.tone().value() as f32,
-      alpha: value.alpha,
+      alpha: rgba.a,
     },
     hsla,
+  };
+  ResolvedColor {
+    value,
+    out_of_gamut,
   }
 }
 
