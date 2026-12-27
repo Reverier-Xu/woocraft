@@ -1,6 +1,21 @@
 //! Column groups, width estimation, resizing, sorting and moving.
 use super::*;
 
+/// Delegate indices in display order. Both strips preserve delegate order, so
+/// a logical column can be located within its strip by binary search.
+#[derive(Default)]
+pub(super) struct ColumnOrder {
+  fixed_enabled: bool,
+  pub(super) fixed: Vec<usize>,
+  pub(super) scrolled: Vec<usize>,
+}
+
+impl ColumnOrder {
+  pub(super) fn indices(&self) -> impl DoubleEndedIterator<Item = usize> + Clone {
+    self.fixed.iter().chain(&self.scrolled).copied()
+  }
+}
+
 impl<D> TableState<D>
 where
   D: TableDelegate,
@@ -47,6 +62,7 @@ where
       })
       .collect();
     self.pending_auto_detect_col_width = self.options.auto_detect_col_width && needs_measurement;
+    self.rebuild_column_order();
     self.remap_columns(&old);
     self.validate_selection(cx);
     cx.notify();
@@ -127,16 +143,27 @@ where
     self.pending_auto_detect_col_width = false;
   }
 
-  pub(super) fn fixed_left_cols_count(&self) -> usize {
-    if !self.col_fixed {
-      return 0;
+  fn rebuild_column_order(&mut self) {
+    let (fixed, scrolled) = (0..self.col_groups.len()).partition(|&ix| {
+      self.col_fixed && self.col_groups[ix].column.fixed == Some(ColumnFixed::Left)
+    });
+    self.column_order = Rc::new(ColumnOrder {
+      fixed_enabled: self.col_fixed,
+      fixed,
+      scrolled,
+    });
+    // An empty virtual list never calls its visible-range callback.
+    if self.column_order.scrolled.is_empty() {
+      self.visible_range.cols = 0..0;
     }
+  }
 
-    self
-      .col_groups
-      .iter()
-      .filter(|col| col.column.fixed == Some(ColumnFixed::Left))
-      .count()
+  pub(super) fn column_order(&mut self) -> Rc<ColumnOrder> {
+    // `col_fixed` is public and can change without a delegate refresh.
+    if self.column_order.fixed_enabled != self.col_fixed {
+      self.rebuild_column_order();
+    }
+    self.column_order.clone()
   }
 
   pub(super) fn page_item_count(&self, window: &Window) -> usize {
@@ -267,29 +294,15 @@ where
   ///
   /// The `Rc` is cached on the state and rebuilt only when some scrolled
   /// column's bounds size changed since the previous frame.
-  pub(super) fn scrolled_col_sizes(
-    &mut self, left_columns_count: usize,
-  ) -> Rc<Vec<gpui::Size<Pixels>>> {
-    let cached = self.col_sizes.as_ref().filter(|cached| {
-      cached.len() == self.col_groups.len().saturating_sub(left_columns_count)
-        && cached
-          .iter()
-          .enumerate()
-          .all(|(ix, size)| self.col_groups[left_columns_count + ix].bounds.size == *size)
-    });
-
-    if let Some(cached) = cached {
+  pub(super) fn scrolled_col_sizes(&mut self, scrolled: &[usize]) -> Rc<Vec<gpui::Size<Pixels>>> {
+    let sizes = scrolled.iter().map(|&ix| self.col_groups[ix].bounds.size);
+    if let Some(cached) = &self.col_sizes
+      && sizes.clone().eq(cached.iter().copied())
+    {
       return cached.clone();
     }
 
-    let sizes: Rc<Vec<gpui::Size<Pixels>>> = Rc::new(
-      self
-        .col_groups
-        .iter()
-        .skip(left_columns_count)
-        .map(|col| col.bounds.size)
-        .collect(),
-    );
+    let sizes = Rc::new(sizes.collect::<Vec<_>>());
     self.col_sizes = Some(sizes.clone());
     sizes
   }

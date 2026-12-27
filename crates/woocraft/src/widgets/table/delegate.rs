@@ -86,6 +86,8 @@ pub trait TableDelegate: Sized + 'static {
   /// given `to_ix`. Both indices refer to the order before the move: after
   /// removing the source, subtract one from `to_ix` when `col_ix < to_ix`.
   /// The delegate owns the order; the table reads it back by column key.
+  /// Fixed columns display first, preserving the delegate order within each
+  /// strip.
   fn move_column(
     &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>,
   ) {
@@ -164,7 +166,8 @@ pub trait TableDelegate: Sized + 'static {
   ) {
   }
 
-  /// Called when the visible range of the columns changed.
+  /// Called when the visible range in the scrolling strip changes.
+  /// Positions are relative to the delegate order excluding fixed columns.
   ///
   /// NOTE: Make sure this method is fast, because it will be called frequently.
   ///

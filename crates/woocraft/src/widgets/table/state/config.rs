@@ -12,6 +12,7 @@ where
       options: TableOptions::default(),
       delegate,
       col_groups: Vec::new(),
+      column_order: Rc::default(),
       horizontal_scroll_handle: VirtualListScrollHandle::new(),
       vertical_scroll_handle: UniformListScrollHandle::new(),
       selection: None,
@@ -148,7 +149,9 @@ where
     let columns_changed = self.col_groups.len() != self.delegate.columns_count(cx)
       || self.col_groups.iter().enumerate().any(|(ix, group)| {
         let column = self.delegate.column(ix, cx);
-        group.column.key != column.key || group.column.selectable != column.selectable
+        group.column.key != column.key
+          || group.column.selectable != column.selectable
+          || group.column.fixed != column.fixed
       });
     if columns_changed {
       self.rebuild_columns(true, cx);

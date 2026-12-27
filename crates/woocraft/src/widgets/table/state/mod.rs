@@ -86,7 +86,7 @@ impl TableVisibleRange {
     &self.rows
   }
 
-  /// Returns the visible range of the columns.
+  /// Returns positions in the scrolling strip, excluding fixed columns.
   pub fn cols(&self) -> &Range<usize> {
     &self.cols
   }
@@ -140,6 +140,7 @@ pub struct TableState<D: TableDelegate> {
   fixed_head_cols_bounds: Bounds<Pixels>,
 
   col_groups: Vec<ColGroup>,
+  column_order: Rc<columns::ColumnOrder>,
 
   /// Whether the table can loop selection, default is true.
   ///

@@ -284,13 +284,13 @@ where
   }
 
   fn render_table_header(
-    &mut self, left_columns_count: usize, window: &mut Window, cx: &mut Context<Self>,
+    &mut self, order: &columns::ColumnOrder, window: &mut Window, cx: &mut Context<Self>,
   ) -> impl IntoElement {
     let view = cx.entity().clone();
     let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
 
     // Reset fixed head columns bounds when there are no fixed columns.
-    if left_columns_count == 0 {
+    if order.fixed.is_empty() {
       self.fixed_head_cols_bounds = Bounds::default();
     }
 
@@ -307,7 +307,7 @@ where
       .when(self.cell_selectable, |this| {
         this.child(self.render_row_selector_cell(0, true, window, cx))
       })
-      .when(left_columns_count > 0, |this| {
+      .when(!order.fixed.is_empty(), |this| {
         let view = view.clone();
         // Render left fixed columns
         this.child(
@@ -316,9 +316,10 @@ where
             .h_full()
             .bg(cx.theme().table_head())
             .children(
-              // Only the count of fixed groups is used: render the first
-              // `left_columns_count` columns directly.
-              (0..left_columns_count).map(|col_ix| self.render_th(col_ix, window, cx)),
+              order
+                .fixed
+                .iter()
+                .map(|&col_ix| self.render_th(col_ix, window, cx)),
             )
             .child(
               // The pinned-column seam is a real 1px div, not a border on the
@@ -355,8 +356,10 @@ where
             h_flex()
               .relative()
               .children(
-                (left_columns_count..self.col_groups.len())
-                  .map(|col_ix| self.render_th(col_ix, window, cx)),
+                order
+                  .scrolled
+                  .iter()
+                  .map(|&col_ix| self.render_th(col_ix, window, cx)),
               )
               .child(self.delegate.render_last_empty_col(window, cx)),
           ),
@@ -400,11 +403,9 @@ where
       )
   }
 
-  #[allow(clippy::too_many_arguments)]
   fn render_table_row(
-    &mut self, row_ix: usize, rows_count: usize, left_columns_count: usize,
-    col_sizes: Rc<Vec<gpui::Size<Pixels>>>, columns_count: usize, window: &mut Window,
-    cx: &mut Context<Self>,
+    &mut self, row_ix: usize, rows_count: usize, order: Rc<columns::ColumnOrder>,
+    col_sizes: Rc<Vec<gpui::Size<Pixels>>>, window: &mut Window, cx: &mut Context<Self>,
   ) -> Stateful<Div> {
     let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
     let is_stripe_row = self.options.stripe && !row_ix.is_multiple_of(2);
@@ -437,15 +438,17 @@ where
         .when(self.cell_selectable, |this| {
           this.child(self.render_row_selector_cell(row_ix, false, window, cx))
         })
-        .when(left_columns_count > 0, |this| {
+        .when(!order.fixed.is_empty(), |this| {
           // Left fixed columns
           this.child(
             h_flex()
               .relative()
               .h_full()
               .children(
-                (0..left_columns_count)
-                  .map(|col_ix| self.render_table_cell(row_ix, col_ix, window, cx)),
+                order
+                  .fixed
+                  .iter()
+                  .map(|&col_ix| self.render_table_cell(row_ix, col_ix, window, cx)),
               )
               .child(
                 // The pinned-column seam, as its own 1px box — see the header
@@ -482,14 +485,10 @@ where
                     cx,
                   );
 
-                  let mut items = Vec::with_capacity(visible_range.end - visible_range.start);
-
-                  visible_range.for_each(|col_ix| {
-                    let col_ix = col_ix + left_columns_count;
-                    items.push(table.render_table_cell(row_ix, col_ix, window, cx));
-                  });
-
-                  items
+                  order.scrolled[visible_range]
+                    .iter()
+                    .map(|&col_ix| table.render_table_cell(row_ix, col_ix, window, cx))
+                    .collect()
                 }
               },
             ))
@@ -527,11 +526,23 @@ where
               .component_size(self.options.size),
           )
         })
-        .children((0..columns_count).map(|col_ix| {
+        .children(
+          order
+            .fixed
+            .iter()
+            .map(|&col_ix| self.render_cell(None, col_ix, window, cx)),
+        )
+        .child(
           h_flex()
-            .left(horizontal_scroll_handle.offset().x)
-            .child(self.render_cell(None, col_ix, window, cx))
-        }))
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .children(order.scrolled.iter().map(|&col_ix| {
+              self
+                .render_cell(None, col_ix, window, cx)
+                .left(horizontal_scroll_handle.offset().x)
+            })),
+        )
         .child(self.delegate.render_last_empty_col(window, cx))
     }
   }
@@ -609,12 +620,7 @@ where
     let vertical_wheel_handle = self.vertical_scroll_handle.clone();
     let horizontal_wheel_handle = self.horizontal_scroll_handle.clone();
 
-    let columns_count = self.delegate.columns_count(cx);
-    let left_columns_count = self
-      .col_groups
-      .iter()
-      .filter(|col| self.col_fixed && col.column.fixed == Some(ColumnFixed::Left))
-      .count();
+    let order = self.column_order();
     let rows_count = self.delegate.rows_count(cx);
     let loading = self.delegate.loading(cx);
     let bordered = self.options.bordered;
@@ -682,7 +688,7 @@ where
           this.on_blank_right_click(e, window, cx);
         }),
       )
-      .child(self.render_table_header(left_columns_count, window, cx))
+      .child(self.render_table_header(&order, window, cx))
       // The header rule is its own 1px box: a border on the header row would
       // make it `table_row_height + 1` tall and push every row below it out of
       // step with the body's own row grid.
@@ -710,7 +716,7 @@ where
                   "table-uniform-list",
                   render_rows_count,
                   cx.processor(move |table, visible_range: Range<usize>, window, cx| {
-                    let col_sizes = table.scrolled_col_sizes(left_columns_count);
+                    let col_sizes = table.scrolled_col_sizes(&order.scrolled);
 
                     table.load_more_if_need(rows_count, visible_range.end, window, cx);
                     table.update_visible_range_if_need(
@@ -750,9 +756,8 @@ where
                           .render_table_row(
                             row_ix,
                             rows_count,
-                            left_columns_count,
+                            order.clone(),
                             col_sizes.clone(),
-                            columns_count,
                             window,
                             cx,
                           )

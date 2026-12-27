@@ -13,13 +13,15 @@ where
     cx.notify();
   }
 
-  /// Scroll to the column at the given index.
+  /// Reveal a delegate column. Fixed columns never move the scrolling strip.
   pub fn scroll_to_col(&mut self, col_ix: usize, cx: &mut Context<Self>) {
-    let col_ix = col_ix.saturating_sub(self.fixed_left_cols_count());
+    let Ok(position) = self.column_order().scrolled.binary_search(&col_ix) else {
+      return;
+    };
 
     self
       .horizontal_scroll_handle
-      .scroll_to_item(col_ix, ScrollStrategy::Top);
+      .scroll_to_item(position, ScrollStrategy::Top);
     cx.notify();
   }
 

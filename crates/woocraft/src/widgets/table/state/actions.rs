@@ -8,6 +8,19 @@ enum ColumnNavigation {
   Next,
 }
 
+fn adjacent_column(
+  mut columns: impl Iterator<Item = usize> + Clone, current: Option<usize>, wrap: bool,
+) -> Option<usize> {
+  let Some(current) = current else {
+    return columns.next();
+  };
+  let mut from_start = columns.clone();
+  columns.find(|&ix| ix == current)?;
+  columns
+    .next()
+    .or_else(|| from_start.next().filter(|&ix| wrap && ix != current))
+}
+
 impl<D> TableState<D>
 where
   D: TableDelegate,
@@ -41,9 +54,12 @@ where
       (Some(row), step) => row.saturating_sub(step.unwrap_or(1)),
     };
     if self.navigate_cells() {
-      let col = cell
-        .map(|(_, col)| col)
-        .or_else(|| (0..self.col_groups.len()).find(|&ix| self.selectable_column(ix)));
+      let col = cell.map(|(_, col)| col).or_else(|| {
+        self
+          .column_order()
+          .indices()
+          .find(|&ix| self.selectable_column(ix))
+      });
       if let Some(col) = col {
         self.set_selected_cell(row, col, cx);
       }
@@ -53,30 +69,18 @@ where
   }
 
   fn move_column_selection(&mut self, direction: ColumnNavigation, cx: &mut Context<Self>) {
-    let count = self.col_groups.len().min(self.delegate.columns_count(cx));
+    let count = self.delegate.columns_count(cx);
     let cell = self.selected_cell();
     let current = cell.map(|(_, col)| col).or_else(|| self.selected_col());
-    let selectable = |&ix: &usize| self.selectable_column(ix);
-    let col = match (direction, current.filter(|&ix| ix < count)) {
-      (ColumnNavigation::First, _) | (ColumnNavigation::Next, None) => (0..count).find(selectable),
-      (ColumnNavigation::Last, _) | (ColumnNavigation::Previous, None) => {
-        (0..count).rev().find(selectable)
-      }
-      (ColumnNavigation::Next, Some(current)) => {
-        let wrap_end = if self.loop_selection { current } else { 0 };
-        (current + 1..count).chain(0..wrap_end).find(selectable)
-      }
-      (ColumnNavigation::Previous, Some(current)) => {
-        let wrap_start = if self.loop_selection {
-          current + 1
-        } else {
-          count
-        };
-        (0..current)
-          .rev()
-          .chain((wrap_start..count).rev())
-          .find(selectable)
-      }
+    let order = self.column_order();
+    let mut columns = order
+      .indices()
+      .filter(|&ix| ix < count && self.selectable_column(ix));
+    let col = match direction {
+      ColumnNavigation::First => columns.next(),
+      ColumnNavigation::Last => columns.next_back(),
+      ColumnNavigation::Next => adjacent_column(columns, current, self.loop_selection),
+      ColumnNavigation::Previous => adjacent_column(columns.rev(), current, self.loop_selection),
     };
     let Some(col) = col else {
       return;

@@ -23,14 +23,8 @@ where
   pub(super) fn update_visible_range_if_need(
     &mut self, visible_range: Range<usize>, axis: Axis, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    // Skip when the visible range is only 1 item: the virtual list uses the
-    // first item to measure.
-    if visible_range.len() <= 1 {
-      return;
-    }
-
     if axis == Axis::Vertical {
-      if self.visible_range.rows == visible_range {
+      if visible_range.len() <= 1 || self.visible_range.rows == visible_range {
         return;
       }
       self
@@ -38,7 +32,11 @@ where
         .visible_rows_changed(visible_range.clone(), window, cx);
       self.visible_range.rows = visible_range;
     } else {
-      if self.visible_range.cols == visible_range {
+      // The horizontal list probes 0..1 for measurement. When all but one
+      // column are fixed, that is also the actual visible range.
+      if self.visible_range.cols == visible_range
+        || (visible_range == (0..1) && self.column_order.scrolled.len() > 1)
+      {
         return;
       }
       self
