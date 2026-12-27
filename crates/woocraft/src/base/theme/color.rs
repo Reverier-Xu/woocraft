@@ -523,11 +523,17 @@ impl ThemeTokens {
     )
   }
 
+  fn page(&self, is_dark: bool) -> Hct {
+    neutral_surface(self, self.bg_tone(is_dark), self.primary)
+  }
+
   fn text_color_in_mode(&self, hue: f32, chroma: f64, is_dark: bool) -> Hsla {
-    hct_to_hsla(
-      Hct::new(f64::from(hue), chroma, self.text_tone(is_dark)),
-      1.0,
-    )
+    text_color_on(self.page(is_dark), hue, chroma)
+  }
+
+  /// Text in a semantic role's hue, not the fill or the ink on that fill.
+  pub(crate) fn semantic_ink_on(&self, hue: f32, surface: Hsla) -> Hsla {
+    text_color_on(hct_of_hsla(surface), hue, f64::from(self.chroma))
   }
 
   /// A syntax color for `hue` on an arbitrary surface, keeping the token's
@@ -535,8 +541,7 @@ impl ThemeTokens {
   /// `surface`. Used by diff views, where decorated rows sit on their own wash
   /// rather than on the page.
   pub(crate) fn syntax_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
-    let tone = against(tone_of_hsla(surface), Contrast::BODY_TEXT);
-    hct_to_hsla(Hct::new(f64::from(hue), chroma, tone), 1.0)
+    text_color_on(hct_of_hsla(surface), hue, chroma)
   }
 
   /// The comment derivation of [`Self::syntax_color_on_surface`].
@@ -557,9 +562,10 @@ impl ThemeTokens {
     against(ink, Contrast::FILL)
   }
 
-  /// The tone body text — including syntax tokens — is readable at.
+  /// The nominal text tone for the shared chroma budget. Individual colors
+  /// may need a further adjustment after 8-bit quantization.
   pub fn text_tone(&self, is_dark: bool) -> Tone {
-    against(self.bg_tone(is_dark), Contrast::BODY_TEXT)
+    against(self.page(is_dark).tone(), Contrast::BODY_TEXT)
   }
 
   /// The chroma every fill is built at: the request, capped by the largest
@@ -866,6 +872,12 @@ fn scale_alpha(color: Hsla, factor: f32) -> Hsla {
   }
 }
 
+/// Solve on the realized surface and check the quantized glyph color.
+fn text_color_on(surface: Hct, hue: f32, chroma: f64) -> Hsla {
+  let ink = surface.foreground_with(Contrast::BODY_TEXT, f64::from(hue), chroma);
+  hct_to_hsla(ink, 1.0)
+}
+
 /// A neutral surface at `tone`, tinted with `hue` by the theme's surface
 /// chroma.
 ///
@@ -943,7 +955,7 @@ impl ThemeColors {
   pub fn from_tokens(tokens: ThemeTokens, is_dark: bool) -> Self {
     let opaque = |color: Hct| hct_to_hsla(color, 1.0);
     let bg_tone = tokens.bg_tone(is_dark);
-    let page = neutral_surface(&tokens, bg_tone, tokens.primary);
+    let page = tokens.page(is_dark);
     let background = opaque(page);
     let foreground = opaque(page.foreground(Contrast::INK));
     let muted_foreground = opaque(page.foreground(Contrast::SECONDARY_TEXT));
@@ -2223,7 +2235,7 @@ mod tests {
         };
         let achieved = ratio(color, colors.editor_background);
         assert!(
-          achieved >= Contrast::BODY_TEXT - 0.1,
+          achieved >= Contrast::BODY_TEXT,
           "{name} only reaches {achieved:.2}:1 in the editor (dark: {is_dark})"
         );
       }
@@ -2236,6 +2248,55 @@ mod tests {
       .abs()
         > 5.0
     );
+  }
+
+  #[test]
+  fn syntax_checks_contrast_after_grey_quantization() {
+    let tokens = ThemeTokens {
+      dark_bg_tone: 0.0,
+      chroma: 0.0,
+      ..ThemeTokens::default()
+    };
+    let page = ThemeColors::from_tokens(tokens, true).editor_background;
+    let hue = tokens.syntax.keyword;
+    let chroma = tokens.text_chroma(true);
+    // The uncorrected continuous solve rounds to #747474, only 4.493:1.
+    for ink in [
+      tokens.syntax_color_with_chroma(hue, chroma, true),
+      tokens.comment_color_with_chroma(hue, chroma, true),
+      tokens.syntax_color_on_surface(hue, chroma, page),
+      tokens.comment_color_on_surface(hue, chroma, page),
+    ] {
+      assert!(ratio(ink, page) >= Contrast::BODY_TEXT);
+    }
+  }
+
+  #[test]
+  fn semantic_ink_clears_body_text_on_each_surface() {
+    let tokens = ThemeTokens::default();
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(tokens, is_dark);
+      for surface in [colors.background, colors.muted, colors.sunken] {
+        for hue in tokens.fill_hues() {
+          let ink = tokens.semantic_ink_on(hue, surface);
+          assert!(ratio(ink, surface) >= Contrast::BODY_TEXT);
+          assert!((hct_of_hsla(ink).hue() - f64::from(hue)).abs() < 2.0);
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn color_interpolation_preserves_endpoints_and_crosses_the_red_seam() {
+    use crate::Interpolate as _;
+    let from = gpui::hsla(0.99, 1.0, 0.5, 0.25);
+    let to = gpui::hsla(0.01, 1.0, 0.5, 0.75);
+    assert_eq!(from.interpolate(&to, 0.0), from);
+    assert_eq!(from.interpolate(&to, 1.0), to);
+    let middle = from.interpolate(&to, 0.5);
+    assert_eq!(middle.a, 0.5);
+    assert!(middle.s > 0.9);
+    assert!(!(0.05..=0.95).contains(&middle.h));
   }
 
   /// A comment keeps its hue but drops most of the chroma, so it recedes

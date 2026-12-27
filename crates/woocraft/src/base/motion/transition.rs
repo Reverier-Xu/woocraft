@@ -266,7 +266,7 @@ where
 
   if cx.reduce_motion() {
     return MotionValue {
-      value: keyframes.sample(1.0),
+      value: keyframes.sample(timing.reduced_progress()),
       status: MotionStatus::Finished,
     };
   }

@@ -13,10 +13,10 @@ use std::{
 /// Y = 100 * f((T + 16) / 116),  f(t) = t^3 if t^3 > 216/24389 else (116t - 16) / (24389/27)
 /// ```
 ///
-/// That is the whole reason HCT can state contrast in its coordinates: because
-/// `Y` and tone determine each other, a difference in tone determines a
-/// contrast ratio regardless of hue or chroma. A tone difference of 40
-/// guarantees at least 3:1, and 50 guarantees at least 4.5:1.
+/// Since `Y` and tone determine each other, a pair of tones determines the
+/// contrast ratio regardless of hue or chroma. Their difference alone does
+/// not: tones 0 and 50 clear 4.5:1, but tones 50 and 100 fall just short.
+/// Use [`crate::Contrast::contrasting_tone`] to solve for a specific ratio.
 ///
 /// The type exists so a tone cannot be confused with a chroma or an angle. It
 /// is `Copy`, ordered, and clamps on construction.

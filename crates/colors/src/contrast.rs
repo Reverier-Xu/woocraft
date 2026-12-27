@@ -8,8 +8,9 @@
 //!
 //! `Y` and tone determine each other, so the same ratio can be stated in tone
 //! units — and, unlike `Y`, tone is linear to perception, which is what makes
-//! "make it 40 tones lighter" a meaningful instruction. A tone difference of 40
-//! guarantees at least 3:1 and 50 guarantees at least 4.5:1.
+//! "make it 40 tones lighter" a meaningful instruction. A fixed tone gap is
+//! only a rule of thumb for contrast: a 50-tone gap can fall below 4.5:1.
+//! For a minimum ratio after quantization, use [`crate::Hct::foreground_with`].
 
 use crate::tone::Tone;
 
@@ -313,12 +314,7 @@ mod tests {
   }
 
   #[test]
-  fn tone_difference_guarantees_a_ratio() {
-    // The property that makes HCT usable as an accessibility contract: a
-    // difference of 40 in tone guarantees at least 3:1, and 50 guarantees at
-    // least 4.5:1. Both are lower bounds over the whole scale, so they hold
-    // where there is room for them — the guarantee is stated for the range the
-    // tone axis can actually span.
+  fn forty_tone_steps_clear_large_text_contrast() {
     for base in [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0] {
       let darker = Tone::new(base);
       let plus_40 = Tone::new(base + 40.0);
@@ -328,16 +324,13 @@ mod tests {
         Contrast::ratio_of_tones(darker, plus_40)
       );
     }
+  }
 
-    for base in [0.0, 10.0, 20.0, 30.0, 40.0] {
-      let darker = Tone::new(base);
-      let plus_50 = Tone::new(base + 50.0);
-      assert!(
-        Contrast::ratio_of_tones(darker, plus_50) >= 4.5,
-        "tone {base} + 50 is {}:1",
-        Contrast::ratio_of_tones(darker, plus_50)
-      );
-    }
+  #[test]
+  fn fifty_tones_do_not_guarantee_body_text_contrast() {
+    let middle = Tone::new(50.0);
+    assert!(Contrast::ratio_of_tones(Tone::MIN, middle) >= Contrast::BODY_TEXT);
+    assert!(Contrast::ratio_of_tones(middle, Tone::MAX) < Contrast::BODY_TEXT);
   }
 
   #[test]

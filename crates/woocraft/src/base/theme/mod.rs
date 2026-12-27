@@ -158,22 +158,13 @@ impl Palette {
   fn new(tokens: ThemeTokens, mode: ThemeMode) -> Self {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let colors = ThemeColors::from_tokens(tokens, mode.is_dark());
-    let emphasis = |surface| Self::solve_emphasis(&tokens, surface);
+    let emphasis = |surface| tokens.semantic_ink_on(tokens.primary, surface);
     Self {
       id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
       emphasis: emphasis(colors.background),
       raised_emphasis: emphasis(colors.card),
       colors,
     }
-  }
-
-  fn solve_emphasis(tokens: &ThemeTokens, surface: Hsla) -> Hsla {
-    let ink = hct_of_hsla(surface).foreground_with(
-      woocraft_colors::Contrast::BODY_TEXT,
-      f64::from(tokens.primary),
-      f64::from(tokens.chroma),
-    );
-    hct_to_hsla(ink, 1.0)
   }
 }
 
@@ -393,7 +384,7 @@ impl Theme {
     } else if surface == self.card {
       self.palette.raised_emphasis
     } else {
-      Palette::solve_emphasis(&self.tokens, surface)
+      self.tokens.semantic_ink_on(self.tokens.primary, surface)
     }
   }
 

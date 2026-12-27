@@ -363,6 +363,8 @@ pub(crate) struct ButtonColors {
   pub(crate) fg: Hsla,
   pub(crate) border: Hsla,
   pub(crate) hover_bg: Hsla,
+  hover_fg: Option<Hsla>,
+  active_fg: Option<Hsla>,
   /// Hover for an already-selected button: one step past `selected_bg` rather
   /// than back down to `hover_bg`.
   pub(crate) selected_hover_bg: Hsla,
@@ -371,32 +373,52 @@ pub(crate) struct ButtonColors {
   pub(crate) selected_fg: Hsla,
 }
 
-/// The filled-button interaction colors, precomputed per palette.
-///
-/// [`InteractionColors::solid`] runs two tone-axis solves (hover and press) per
-/// filled variant, and every filled button on screen would repeat them every
-/// render. The filled variants depend only on the theme, so their interaction
-/// colors are memoized by palette identity and shared by every
-/// button. Flat and outline variants stay derived per render: they only read
-/// already-solved state layers, so there is nothing to cache.
+/// A semantic fill doubles as the outline border, but not as text. Solve
+/// label ink against each surface the outlined control actually paints.
 #[derive(Clone, Copy)]
-struct FilledButtonColors {
-  primary: InteractionColors,
-  success: InteractionColors,
-  warning: InteractionColors,
-  info: InteractionColors,
-  danger: InteractionColors,
+struct OutlineInk {
+  page: Hsla,
+  hover: Hsla,
+  active: Hsla,
 }
 
-fn filled_interaction_colors(theme: &crate::Theme) -> FilledButtonColors {
+#[derive(Clone, Copy)]
+struct SemanticButtonColors {
+  solid: InteractionColors,
+  outline: OutlineInk,
+}
+
+#[derive(Clone, Copy)]
+struct ButtonPalette {
+  primary: SemanticButtonColors,
+  success: SemanticButtonColors,
+  warning: SemanticButtonColors,
+  info: SemanticButtonColors,
+  danger: SemanticButtonColors,
+}
+
+/// Both solid state tones and outline inks need gamut solves. Share them
+/// across all buttons, leaving flat and neutral variants uncached.
+fn button_palette(theme: &crate::Theme) -> ButtonPalette {
   use crate::base::PaletteCache;
-  static CACHE: PaletteCache<FilledButtonColors> = PaletteCache::new();
-  CACHE.get_or_build(theme.palette_id(), || FilledButtonColors {
-    primary: InteractionColors::solid(theme.background, theme.primary, theme.primary_foreground),
-    success: InteractionColors::solid(theme.background, theme.success, theme.success_foreground),
-    warning: InteractionColors::solid(theme.background, theme.warning, theme.warning_foreground),
-    info: InteractionColors::solid(theme.background, theme.info, theme.info_foreground),
-    danger: InteractionColors::solid(theme.background, theme.danger, theme.danger_foreground),
+  static CACHE: PaletteCache<ButtonPalette> = PaletteCache::new();
+  CACHE.get_or_build(theme.palette_id(), || {
+    let tokens = theme.tokens();
+    let role = |hue, fill, foreground| SemanticButtonColors {
+      solid: InteractionColors::solid(theme.background, fill, foreground),
+      outline: OutlineInk {
+        page: tokens.semantic_ink_on(hue, theme.background),
+        hover: tokens.semantic_ink_on(hue, theme.muted),
+        active: tokens.semantic_ink_on(hue, theme.sunken),
+      },
+    };
+    ButtonPalette {
+      primary: role(tokens.primary, theme.primary, theme.primary_foreground),
+      success: role(tokens.success, theme.success, theme.success_foreground),
+      warning: role(tokens.warning, theme.warning, theme.warning_foreground),
+      info: role(tokens.info, theme.info, theme.info_foreground),
+      danger: role(tokens.error, theme.danger, theme.danger_foreground),
+    }
   })
 }
 
@@ -409,23 +431,17 @@ pub(crate) fn compute_button_colors(
   let state = theme.state;
   let is_flat = matches!(variant, ButtonVariant::Flat | ButtonVariant::Link);
 
-  let interaction_colors = match variant {
-    // Each variant pairs its own fill with that fill's foreground, so a role's
-    // readability depends only on its own tone.
-    ButtonVariant::Primary => filled_interaction_colors(theme).primary,
-    ButtonVariant::Success => filled_interaction_colors(theme).success,
-    ButtonVariant::Warning => filled_interaction_colors(theme).warning,
-    ButtonVariant::Info => filled_interaction_colors(theme).info,
-    ButtonVariant::Danger => filled_interaction_colors(theme).danger,
-    ButtonVariant::Default => {
-      InteractionColors::flat(theme.foreground, state.hover, state.active).with_border(theme.border)
-    }
-    // A flat button has no fill of its own: its states are translucent layers
-    // that composite onto whatever surface it sits on.
-    ButtonVariant::Link => {
-      InteractionColors::flat(theme.emphasis_foreground(), state.hover, state.active)
-    }
-    ButtonVariant::Flat => InteractionColors::flat(theme.foreground, state.hover, state.active),
+  let semantic = |role: SemanticButtonColors| (role.solid, outline.then_some(role.outline));
+  let flat = |ink| InteractionColors::flat(ink, state.hover, state.active);
+  let (interaction_colors, outline_ink) = match variant {
+    ButtonVariant::Primary => semantic(button_palette(theme).primary),
+    ButtonVariant::Success => semantic(button_palette(theme).success),
+    ButtonVariant::Warning => semantic(button_palette(theme).warning),
+    ButtonVariant::Info => semantic(button_palette(theme).info),
+    ButtonVariant::Danger => semantic(button_palette(theme).danger),
+    ButtonVariant::Default => (flat(theme.foreground).with_border(theme.border), None),
+    ButtonVariant::Link => (flat(theme.emphasis_foreground()), None),
+    ButtonVariant::Flat => (flat(theme.foreground), None),
   };
 
   // `border` is resolved once and never swapped per state. gpui paints a style
@@ -434,13 +450,11 @@ pub(crate) fn compute_button_colors(
   // transparent and opaque would make that quad appear and disappear as the
   // pointer moved. `component_size` supplies the 1px width, so the box is
   // identical in every state either way.
-  let (bg, fg, border) = if outline {
+  let (bg, fg, border) = if let Some(ink) = outline_ink {
+    (Hsla::transparent_black(), ink.page, interaction_colors.base)
+  } else if outline {
     // Unfilled variants have no base to turn into an outline.
-    let ink = if is_flat || variant == ButtonVariant::Default {
-      interaction_colors.foreground
-    } else {
-      interaction_colors.base
-    };
+    let ink = interaction_colors.foreground;
     (Hsla::transparent_black(), ink, ink)
   } else {
     (
@@ -484,7 +498,9 @@ pub(crate) fn compute_button_colors(
   } else {
     active_bg
   };
-  let selected_fg = if is_flat && !outline {
+  let selected_fg = if let Some(ink) = outline_ink {
+    ink.hover
+  } else if is_flat && !outline {
     theme.foreground
   } else {
     fg
@@ -495,6 +511,8 @@ pub(crate) fn compute_button_colors(
     fg,
     border,
     hover_bg,
+    hover_fg: outline_ink.map(|ink| ink.hover),
+    active_fg: outline_ink.map(|ink| ink.active),
     selected_hover_bg,
     active_bg,
     selected_bg,
@@ -514,6 +532,8 @@ pub(crate) fn compute_button_colors(
     fg: dim(colors.fg),
     border: dim(colors.border),
     hover_bg: dim(colors.hover_bg),
+    hover_fg: colors.hover_fg.map(dim),
+    active_fg: colors.active_fg.map(dim),
     selected_hover_bg: dim(colors.selected_hover_bg),
     active_bg: dim(colors.active_bg),
     selected_bg: dim(colors.selected_bg),
@@ -530,6 +550,8 @@ impl RenderOnce for Button {
       fg,
       border,
       hover_bg,
+      hover_fg,
+      active_fg,
       selected_hover_bg,
       active_bg,
       selected_bg,
@@ -604,8 +626,14 @@ impl RenderOnce for Button {
           hover_bg
         };
         this
-          .hover(move |this| this.bg(hover))
-          .active(move |this| this.bg(active_bg))
+          .hover(move |this| match hover_fg {
+            Some(ink) => this.bg(hover).text_color(ink),
+            None => this.bg(hover),
+          })
+          .active(move |this| match active_fg {
+            Some(ink) => this.bg(active_bg).text_color(ink),
+            None => this.bg(active_bg),
+          })
       })
       .when(self.disabled, |this| this.cursor_not_allowed())
       .when_some(self.on_hover.filter(|_| can_activate), |this, on_hover| {
