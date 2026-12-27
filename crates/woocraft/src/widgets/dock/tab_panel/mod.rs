@@ -7,6 +7,7 @@ use gpui::{
   Pixels, Point, Rems, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
   StyleRefinement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, rems,
 };
+use smallvec::SmallVec;
 
 use super::{
   super::{
@@ -14,7 +15,7 @@ use super::{
     menu::PopupMenu,
     tab::{Tab, TabBar},
   },
-  ClosePanel, DockArea, InsertTarget, NodeId, Panel, PanelControl, PanelEvent, PanelInfo,
+  ClosePanel, DockArea, InsertTarget, NodeId, Panel, PanelControl, PanelEvent, PanelId, PanelInfo,
   PanelState, PanelStyle, PanelView, StackPanel, ToggleZoom,
 };
 use crate::{
@@ -38,8 +39,8 @@ struct TabState {
   draggable: bool,
   droppable: bool,
   active_panel: Option<Arc<dyn PanelView>>,
-  /// Number of visible panels, computed once per render.
-  visible_count: usize,
+  /// Structural indices in the same order as the rendered tab slots.
+  visible_indices: SmallVec<[usize; 8]>,
   /// Whether the owning dock is collapsed, computed once per render.
   is_dock_collapsed: bool,
 }
@@ -70,6 +71,13 @@ pub(crate) enum TabPanelDropZone {
   TabBar,
   VerticalTabBar,
   PanelContent,
+}
+
+/// A visible slot identifies the panel to insert before, not a layout index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabInsertion {
+  Before(PanelId),
+  Append,
 }
 
 /// Width of the panel drag ghost, so a dragged tab reads as a mini tab
@@ -125,8 +133,7 @@ pub struct TabPanel {
   zoomed: bool,
   /// When drag move, will get the placement of the panel to be split
   will_split_placement: Option<Placement>,
-  /// Computed drop index from on_drag_move on the tab bar container
-  pending_drop_index: Option<usize>,
+  pending_tab_drop: Option<TabInsertion>,
   /// Whether the mouse is in the center drop zone of this panel
   center_drop_active: bool,
   /// Is TabPanel used in Tiles.

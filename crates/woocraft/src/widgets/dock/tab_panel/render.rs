@@ -247,7 +247,7 @@ impl TabPanel {
 
     let panel_style = dock_area.read(cx).panel_style;
     let tab_bar_direction = self.get_tab_bar_direction(cx);
-    let visible_panel_count = state.visible_count;
+    let visible_panel_count = state.visible_indices.len();
 
     let show_single_title = is_vertical_rail(tab_bar_direction)
       || (visible_panel_count <= 1 && panel_style == PanelStyle::default());
@@ -255,6 +255,7 @@ impl TabPanel {
     let show_bottom_divider = !is_bottom_dock_collapsed || tab_bar_direction == Placement::Bottom;
 
     if show_single_title {
+      let insertion = self.tab_insertion(&state.visible_indices, 0, cx);
       let Some(panel) = state.active_panel.clone() else {
         if !self.is_empty_tab_panel() {
           return div().into_any_element();
@@ -285,9 +286,9 @@ impl TabPanel {
                       .border_r_0()
                       .border_color(cx.theme().focus_ring)
                   })
-                  .on_drop(cx.listener(|this, drag: &DragPanel, window, cx| {
+                  .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
                     this.clear_split_preview(cx);
-                    this.on_drop(drag, Some(0), true, window, cx)
+                    this.on_drop(drag, Some(insertion), true, window, cx)
                   }))
               }),
           );
@@ -346,7 +347,7 @@ impl TabPanel {
                 })
                 .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
                   this.clear_split_preview(cx);
-                  this.on_drop(drag, Some(0), true, window, cx)
+                  this.on_drop(drag, Some(insertion), true, window, cx)
                 }))
             }),
         )
@@ -368,11 +369,11 @@ impl TabPanel {
       .when(state.droppable, |this| {
         this.on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
           this.clear_split_preview(cx);
-          let ix = this.pending_drop_index.take();
-          this.on_drop(drag, ix, false, window, cx)
+          let insertion = this.pending_tab_drop.take();
+          this.on_drop(drag, insertion, false, window, cx)
         }))
       })
-      .when(self.pending_drop_index.is_some(), |this| {
+      .when(self.pending_tab_drop.is_some(), |this| {
         this.child(
           div()
             .absolute()
@@ -388,7 +389,7 @@ impl TabPanel {
           .when_some(bottom_dock_button, |this, btn| {
             this.prefix(h_flex().items_center().top_0().right_0().child(btn))
           })
-          .children(self.visible_panel_indices(cx).map(|panel_ix| {
+          .children(state.visible_indices.iter().map(|&panel_ix| {
             let panel = &self.panels[panel_ix];
             let active = !is_collapsed && state.active_panel.as_ref() == Some(panel);
 
@@ -469,7 +470,7 @@ impl TabPanel {
       .track_scroll(&self.tab_bar_scroll_handle)
       .h_full()
       .when_some(collapse_button, |this, btn| this.suffix(btn))
-      .children(self.visible_panel_indices(cx).map(|panel_ix| {
+      .children(state.visible_indices.iter().map(|&panel_ix| {
         let panel = &self.panels[panel_ix];
         let is_active = !is_dock_collapsed && state.active_panel.as_ref() == Some(panel);
 
@@ -513,11 +514,11 @@ impl TabPanel {
       .when(state.droppable, |this| {
         this.on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
           this.clear_split_preview(cx);
-          let ix = this.pending_drop_index.take();
-          this.on_drop(drag, ix, false, window, cx);
+          let insertion = this.pending_tab_drop.take();
+          this.on_drop(drag, insertion, false, window, cx);
         }))
       })
-      .when(self.pending_drop_index.is_some(), |this| {
+      .when(self.pending_tab_drop.is_some(), |this| {
         this.child(
           div()
             .absolute()
@@ -686,7 +687,7 @@ impl Render for TabPanel {
       draggable: self.draggable(cx),
       droppable: self.droppable(cx),
       active_panel,
-      visible_count: self.visible_panel_indices(cx).count(),
+      visible_indices: self.visible_panel_indices(cx).collect(),
       is_dock_collapsed: self.is_dock_collapsed(cx),
     };
 

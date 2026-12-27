@@ -802,6 +802,13 @@ impl DockArea {
     }
   }
 
+  fn region_tree<'a>(&'a self, region: RegionKind, cx: &'a App) -> &'a PaneTree {
+    match region {
+      RegionKind::Center => &self.center_region.tree,
+      _ => &self.dock(region).read(cx).region.tree,
+    }
+  }
+
   /// Inserts `panel` into the region at `target`. If the panel lives in
   /// another region, it is detached there first (a drag is not a close, so
   /// no `on_removed` hook fires). A panel already in the target region moves
@@ -818,10 +825,7 @@ impl DockArea {
       let target_node = match &target {
         InsertTarget::Tabs { node, .. } | InsertTarget::Split { node, .. } => *node,
       };
-      let tree = match region {
-        RegionKind::Center => &self.center_region.tree,
-        _ => &self.dock(region).read(cx).region.tree,
-      };
+      let tree = self.region_tree(region, cx);
       if tree.path_of_node(target_node).is_none() {
         match tree.tab_groups().first().copied() {
           Some(node) => InsertTarget::Tabs {
@@ -838,16 +842,7 @@ impl DockArea {
 
     // A panel already in the target region moves atomically; otherwise
     // detach it from whichever region currently holds it.
-    let in_target = match region {
-      RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-      _ => self
-        .dock(region)
-        .read(cx)
-        .region
-        .tree
-        .contains_panel(panel_id),
-    };
-    if in_target {
+    if self.region_tree(region, cx).contains_panel(panel_id) {
       self.edit_region(region, window, cx, |tree| tree.move_panel(panel_id, target));
     } else {
       for kind in [
@@ -859,16 +854,7 @@ impl DockArea {
         if kind == region {
           continue;
         }
-        let holds = match kind {
-          RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-          _ => self
-            .dock(kind)
-            .read(cx)
-            .region
-            .tree
-            .contains_panel(panel_id),
-        };
-        if holds {
+        if self.region_tree(kind, cx).contains_panel(panel_id) {
           self.detach_panel(kind, panel.clone(), window, cx);
         }
       }

@@ -1,6 +1,21 @@
 //! Panel drag-and-drop previews and drop handling.
 use super::*;
 
+impl TabInsertion {
+  /// The tree detaches the moving panel before inserting, even for reorders.
+  /// Append if the anchor disappeared while the edit was queued.
+  fn index_after_detach(
+    self, panels: impl Iterator<Item = PanelId>, moving: PanelId,
+  ) -> Option<usize> {
+    let Self::Before(anchor) = self else {
+      return None;
+    };
+    panels
+      .filter(|&id| id != moving)
+      .position(|id| id == anchor)
+  }
+}
+
 impl TabPanel {
   pub(crate) fn clear_split_preview(&mut self, cx: &mut Context<Self>) {
     if self.will_split_placement.is_none() && !self.center_drop_active {
@@ -67,57 +82,43 @@ impl TabPanel {
   pub(crate) fn on_tab_bar_drag_move(
     &mut self, position: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>,
   ) {
-    self.clear_split_preview(cx);
-    let relative_x = position.x - bounds.left();
-    let visible_tabs = self.visible_panel_indices(cx).count();
-    if visible_tabs == 0 {
-      if self.pending_drop_index != Some(0) {
-        self.pending_drop_index = Some(0);
-      }
-      return;
-    }
-
-    let slot_width = bounds.size.width / (visible_tabs + 1) as f32;
-    let ix = ((relative_x / slot_width) as usize).min(visible_tabs);
-    if self.pending_drop_index != Some(ix) {
-      self.pending_drop_index = Some(ix);
-    }
+    self.preview_tab_drop(position.x - bounds.left(), bounds.size.width, cx);
   }
 
   pub(crate) fn on_vertical_tab_bar_drag_move(
     &mut self, position: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>,
   ) {
-    self.clear_split_preview(cx);
-    let relative_y = position.y - bounds.top();
-    let visible_tabs = self.visible_panel_indices(cx).count();
-    if visible_tabs == 0 {
-      if self.pending_drop_index != Some(0) {
-        self.pending_drop_index = Some(0);
-      }
-      return;
-    }
+    self.preview_tab_drop(position.y - bounds.top(), bounds.size.height, cx);
+  }
 
-    let slot_height = bounds.size.height / (visible_tabs + 1) as f32;
-    let ix = ((relative_y / slot_height) as usize).min(visible_tabs);
-    if self.pending_drop_index != Some(ix) {
-      self.pending_drop_index = Some(ix);
+  fn preview_tab_drop(&mut self, offset: Pixels, extent: Pixels, cx: &mut Context<Self>) {
+    self.clear_split_preview(cx);
+    let visible: SmallVec<[usize; 8]> = self.visible_panel_indices(cx).collect();
+    let slot_size = extent / (visible.len() + 1) as f32;
+    let slot = (offset / slot_size) as usize;
+    self.pending_tab_drop = Some(self.tab_insertion(&visible, slot, cx));
+  }
+
+  pub(super) fn tab_insertion(&self, visible: &[usize], slot: usize, cx: &App) -> TabInsertion {
+    match visible.get(slot) {
+      Some(&ix) => TabInsertion::Before(self.panels[ix].entity_id(cx).into()),
+      None => TabInsertion::Append,
     }
   }
 
   pub(crate) fn clear_tab_drop_preview(&mut self) {
-    if self.pending_drop_index.is_some() {
-      self.pending_drop_index = None;
-    }
+    self.pending_tab_drop = None;
   }
 
   /// Handle the drop event when dragging a panel
   ///
   /// - `active` - When true, the panel will be active after the drop
-  pub(crate) fn on_drop(
-    &mut self, drag: &DragPanel, ix: Option<usize>, active: bool, window: &mut Window,
-    cx: &mut Context<Self>,
+  pub(super) fn on_drop(
+    &mut self, drag: &DragPanel, insertion: Option<TabInsertion>, active: bool,
+    window: &mut Window, cx: &mut Context<Self>,
   ) {
     let panel = drag.panel.clone();
+    let panel_id = PanelId::from(panel.entity_id(cx));
     let is_same_tab = drag.tab_panel == cx.entity();
     let split_placement = if self.allows_split_drop() {
       self.will_split_placement
@@ -126,8 +127,11 @@ impl TabPanel {
     };
     self.clear_split_preview(cx);
 
-    // If target is same tab, and it is only one panel, do nothing.
-    if is_same_tab && ix.is_none() && (split_placement.is_none() || self.panels.len() == 1) {
+    if insertion == Some(TabInsertion::Before(panel_id))
+      || (is_same_tab
+        && insertion.is_none()
+        && (split_placement.is_none() || self.panels.len() == 1))
+    {
       return;
     }
 
@@ -155,19 +159,22 @@ impl TabPanel {
           view.detach_panel(panel.clone(), window, cx);
         });
       }
-      let target = match split_placement {
-        Some(placement) => InsertTarget::Split {
-          node: target_node,
-          placement,
-          size: None,
-        },
-        None => InsertTarget::Tabs {
-          node: target_node,
-          ix,
-          activate: active,
-        },
-      };
       self.edit_tree_later(window, cx, move |dock, window, cx| {
+        let target = match split_placement {
+          Some(placement) => InsertTarget::Split {
+            node: target_node,
+            placement,
+            size: None,
+          },
+          None => InsertTarget::Tabs {
+            node: target_node,
+            ix: insertion.and_then(|insertion| {
+              let (panels, _) = dock.region_tree(region, cx).tabs_of(target_node)?;
+              insertion.index_after_detach(panels.iter().copied(), panel_id)
+            }),
+            activate: active,
+          },
+        };
         dock.place_panel(panel, region, target, window, cx);
       });
       return;
@@ -185,7 +192,11 @@ impl TabPanel {
     // Insert into new tabs
     if let Some(placement) = split_placement {
       self.split_panel(panel, placement, None, window, cx);
-    } else if let Some(ix) = ix {
+    } else if let Some(insertion) = insertion {
+      let panels = self.panels.iter().map(|p| PanelId::from(p.entity_id(cx)));
+      let ix = insertion
+        .index_after_detach(panels, panel_id)
+        .unwrap_or(self.panels.len());
       self.insert_panel_at(panel, ix, window, cx)
     } else {
       self.add_panel_with_active(panel, active, window, cx)
