@@ -334,7 +334,9 @@ impl InputState {
         // History transfers the entire group before replay. If nothing was
         // applied, transfer it back. A backend can also reject a later edit;
         // then neither stack can safely describe the partially applied group.
-        if cursor.is_some() {
+        if cursor.take().is_some() {
+          // A conflict may also have installed a new snapshot. Never move
+          // its caret back to a byte offset from a previous replay step.
           self.history.clear();
         } else if undo {
           let _ = self.history.redo();
@@ -352,7 +354,7 @@ impl InputState {
     self.silent_replace_text = false;
 
     if let Some(offset) = cursor {
-      let offset = offset.min(self.text.len());
+      let offset = self.text.clip_offset(offset, Bias::Left);
       self.selected_range = (offset..offset).into();
       self.update_preferred_column();
     }
