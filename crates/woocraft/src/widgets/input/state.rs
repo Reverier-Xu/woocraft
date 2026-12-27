@@ -17,7 +17,7 @@ use gpui::{
 pub use crate::widgets::editor::{InputEvent, InputState};
 use crate::{
   ActiveTheme as _, Button, ButtonVariants as _, Icon, IconName, MenuExt, PopupMenu, PopupMenuItem,
-  Sizable, Size, StyleSized as _, StyledExt as _, h_flex, t,
+  Sizable, Size, StyleSized as _, StyledExt as _, h_flex, masked_radii, t,
   widgets::editor::{Copy, Cut, Paste, SelectAll},
 };
 
@@ -128,9 +128,15 @@ impl Input {
     self
   }
 
-  pub(crate) fn is_active(&self, window: &Window, cx: &App) -> bool {
-    let state = self.state.read(cx);
-    self.selected || (state.focus_handle.is_focused(window) && !self.disabled)
+  /// The group paints this same edge where a neighbouring control meets the
+  /// field.
+  pub(crate) fn focus_border_color(&self, window: &Window, cx: &App) -> Option<Hsla> {
+    (self.appearance
+      && self.bordered
+      && self.focus_bordered
+      && !self.disabled
+      && self.state.read(cx).focus_handle.is_focused(window))
+    .then(|| cx.theme().focus_ring)
   }
 
   fn render_toggle_mask_button(state: Entity<InputState>, size: Size) -> impl IntoElement {
@@ -166,7 +172,6 @@ impl RenderOnce for Input {
     // Configure the kernel (input acceptance, caret tier) through
     // `InputState::disabled`/`InputState::with_size` instead.
     let state_view = self.state.read(cx);
-    let focused = state_view.focus_handle.is_focused(window) && !self.disabled;
     let gap_x = self.size.component_gap();
 
     let bg = if self.disabled {
@@ -219,39 +224,17 @@ impl RenderOnce for Input {
       .when(self.appearance, |this| {
         this
           .bg(bg)
-          .corner_radius(Corners {
-            top_left: if self.border_corners.top_left {
-              self.size.component_radius()
-            } else {
-              rems(0.)
-            },
-            top_right: if self.border_corners.top_right {
-              self.size.component_radius()
-            } else {
-              rems(0.)
-            },
-            bottom_left: if self.border_corners.bottom_left {
-              self.size.component_radius()
-            } else {
-              rems(0.)
-            },
-            bottom_right: if self.border_corners.bottom_right {
-              self.size.component_radius()
-            } else {
-              rems(0.)
-            },
-          })
-          // The border is always there, only transparent when the input is
-          // unbordered: `component_size` declares the rem border and
-          // `component_py` reserves it, so dropping it would make an
-          // unbordered input 2px shorter than a bordered one.
+          .corner_radius(masked_radii(
+            self.border_corners,
+            self.size.component_radius(),
+          ))
+          // Keep the border's space even when the field is unbordered.
           .border_color(if self.bordered {
-            cx.theme().input
+            self
+              .focus_border_color(window, cx)
+              .unwrap_or(cx.theme().border)
           } else {
             Hsla::transparent_black()
-          })
-          .when(self.bordered && focused && self.focus_bordered, |this| {
-            this.border_color(cx.theme().focus_ring)
           })
       })
       .refine_style(&self.style)

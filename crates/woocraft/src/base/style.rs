@@ -84,6 +84,13 @@ pub fn v_flex() -> Div {
   div().v_flex().font(default_font())
 }
 
+/// Keep the caller's radius and unit on exposed corners only.
+pub(crate) fn masked_radii<L>(corners: Corners<bool>, radius: L) -> Corners<L>
+where
+  L: Copy + Default + std::fmt::Debug + PartialEq, {
+  corners.map(|&rounded| if rounded { radius } else { L::default() })
+}
+
 macro_rules! font_weight {
   ($fn:ident, $const:ident) => {
     #[inline]
@@ -670,22 +677,12 @@ impl<T: Styled> StyleSized<T> for T {
 
   #[inline]
   fn component_padding(self, size: Size) -> Self {
-    let padding = size.component_padding();
-    self
-      .pt(padding.top)
-      .pb(padding.bottom)
-      .pl(padding.left)
-      .pr(padding.right)
+    self.paddings(size.component_padding())
   }
 
   #[inline]
   fn container_padding(self, size: Size) -> Self {
-    let padding = size.container_padding();
-    self
-      .pt(padding.top)
-      .pb(padding.bottom)
-      .pl(padding.left)
-      .pr(padding.right)
+    self.paddings(size.container_padding())
   }
 }
 

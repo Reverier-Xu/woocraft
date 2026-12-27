@@ -2,13 +2,14 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
   AnyElement, App, Axis, Corners, ElementId, Hsla, InteractiveElement as _, IntoElement,
-  ParentElement as _, Rems, RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled,
-  Window, div, prelude::FluentBuilder, px, rems,
+  ParentElement as _, RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+  div, prelude::FluentBuilder, px,
 };
 
 use crate::{
-  ActiveTheme, Button, ButtonVariant, ButtonVariants as _, Disableable, Icon, IconLabel, Input,
-  Label, Selectable, Sizable, Size, StyleSized as _, StyledExt, h_flex, opacity,
+  ActiveTheme, Button, ButtonVariant, ButtonVariants as _, Disableable, Divider, Icon, IconLabel,
+  Input, Label, Selectable, Sizable, Size, StyleSized as _, StyledExt, h_flex, masked_radii,
+  opacity,
 };
 
 type WidgetGroupClickHandler = Box<dyn Fn(&Vec<usize>, &mut Window, &mut App) + 'static>;
@@ -110,34 +111,13 @@ impl WidgetGroupChildStyle {
 
   /// Applies this child's group presentation to a button.
   pub fn apply_button(self, button: Button) -> Button {
-    let horizontal = matches!(self.layout, Axis::Horizontal);
     let button = button
-      .disabled(self.disabled)
+      .when(self.disabled, |button| button.disabled(true))
       .border_corners(self.corners)
       .when_some(self.variant, |this, variant| this.with_variant(variant))
       .when_some(self.size, |this, size| this.with_size(size))
       .when(self.outline, |this| this.outline(true));
-    // A middle child faces a neighbour on both sides, so the two strips are
-    // independent, not exclusive: `else if` would leave the trailing border
-    // in place and stack it on top of the group's divider.
-    let button = if self.hide_leading {
-      if horizontal {
-        button.border_l_0()
-      } else {
-        button.border_t_0()
-      }
-    } else {
-      button
-    };
-    if self.hide_trailing {
-      if horizontal {
-        button.border_r(px(0.))
-      } else {
-        button.border_b(px(0.))
-      }
-    } else {
-      button
-    }
+    WidgetGroup::strip_facing_borders(button, self.hide_leading, self.hide_trailing, self.layout)
   }
 }
 
@@ -242,15 +222,6 @@ impl WidgetGroup {
   fn corners_for(ix: usize, len: usize, layout: Axis) -> Corners<bool> {
     let is_first = ix == 0;
     let is_last = ix + 1 == len;
-    if len == 1 {
-      return Corners {
-        top_left: true,
-        top_right: true,
-        bottom_left: true,
-        bottom_right: true,
-      };
-    }
-
     if matches!(layout, Axis::Horizontal) {
       Corners {
         top_left: is_first,
@@ -268,98 +239,35 @@ impl WidgetGroup {
     }
   }
 
-  fn corner_pixels(corners: Corners<bool>, radius: Rems) -> Corners<Rems> {
-    Corners {
-      top_left: if corners.top_left { radius } else { rems(0.) },
-      top_right: if corners.top_right { radius } else { rems(0.) },
-      bottom_left: if corners.bottom_left {
-        radius
-      } else {
-        rems(0.)
-      },
-      bottom_right: if corners.bottom_right {
-        radius
-      } else {
-        rems(0.)
-      },
+  fn resting_divider_color(&self, cx: &App) -> Hsla {
+    let variant = self.variant.unwrap_or_default();
+    if self.outline {
+      return crate::widgets::button::compute_button_colors(
+        variant,
+        true,
+        self.disabled,
+        cx.theme(),
+      )
+      .border;
     }
-  }
-
-  /// The divider between two children is the border they would have drawn.
-  ///
-  /// Both neighbours have their facing borders stripped, so the group owes the
-  /// seam exactly one 1px line: an active neighbour's accent, else the group's
-  /// resting border, else nothing for a variant with no border (flat, link).
-  fn divider_color(
-    left_active: Option<Hsla>, right_active: Option<Hsla>, bordered: bool, disabled: bool, cx: &App,
-  ) -> Hsla {
-    if let Some(color) = right_active {
-      return color;
-    }
-
-    if let Some(color) = left_active {
-      return color;
-    }
-
-    if !bordered {
+    if matches!(variant, ButtonVariant::Flat | ButtonVariant::Link) {
       return Hsla::transparent_black();
     }
-
-    let mut base = cx.theme().input;
-    if disabled {
-      base = base.opacity(opacity::DISABLED);
-    }
-    base
-  }
-
-  fn button_active_border_color(
-    variant: ButtonVariant, outline: bool, disabled: bool, cx: &App,
-  ) -> Hsla {
-    // Reuse the button's own variant→role resolution so the group's active
-    // seam always matches the button it borders; the disabled dimming comes
-    // from the same computed palette.
-    crate::widgets::button::compute_button_colors(variant, outline, disabled, cx.theme()).border
-  }
-
-  fn input_active_border_color(disabled: bool, cx: &App) -> Hsla {
-    let color = cx.theme().info;
-    if disabled {
-      color.opacity(opacity::DISABLED)
+    let border = cx.theme().border;
+    if self.disabled {
+      border.opacity(opacity::DISABLED)
     } else {
-      color
-    }
-  }
-
-  fn active_border_color(
-    child: &WidgetGroupChild, variant: ButtonVariant, outline: bool, disabled: bool,
-    window: &Window, cx: &App,
-  ) -> Option<Hsla> {
-    match child {
-      WidgetGroupChild::Button(button) if button.is_selected() => Some(
-        Self::button_active_border_color(variant, outline, disabled, cx),
-      ),
-      WidgetGroupChild::Input(input) if input.is_active(window, cx) => {
-        Some(Self::input_active_border_color(disabled, cx))
-      }
-      _ => None,
+      border
     }
   }
 
   fn divider(layout: Axis, color: Hsla, size: Size) -> AnyElement {
     match layout {
-      Axis::Horizontal => div()
-        .w(px(1.))
-        .h(size.component_height())
-        .flex_shrink_0()
-        .bg(color)
-        .into_any_element(),
-      Axis::Vertical => div()
-        .h(px(1.))
-        .w_full()
-        .flex_shrink_0()
-        .bg(color)
-        .into_any_element(),
+      Axis::Horizontal => Divider::vertical().h(size.component_height()),
+      Axis::Vertical => Divider::horizontal(),
     }
+    .color(color)
+    .into_any_element()
   }
 
   /// Hides the facing borders of adjacent children so two neighbors never stack
@@ -397,7 +305,6 @@ impl crate::ButtonVariants for WidgetGroup {
 
 impl RenderOnce for WidgetGroup {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let effective_variant = self.variant.unwrap_or_default();
     // Selection is only needed when a group click handler is attached.
     let selected_ixs = if self.on_click.is_some() && !self.disabled {
       Some(
@@ -415,26 +322,9 @@ impl RenderOnce for WidgetGroup {
 
     let children_len = self.children.len();
     let effective_size = self.size.unwrap_or_default();
-    // Every variant gets a divider slot, so a borderless group and a bordered
-    // one lay out to the same widths. A flat or link variant draws a
-    // transparent border, so its seam is transparent too.
-    let show_dividers = true;
-    let bordered = !matches!(effective_variant, ButtonVariant::Flat | ButtonVariant::Link);
-
-    let active_colors: Vec<Option<Hsla>> = self
-      .children
-      .iter()
-      .map(|child| {
-        Self::active_border_color(
-          child,
-          effective_variant,
-          self.outline,
-          self.disabled,
-          window,
-          cx,
-        )
-      })
-      .collect();
+    let resting_border = self.resting_divider_color(cx);
+    let mut previous_focus = None;
+    let mut previous_selection = None;
 
     div()
       .id(self.id)
@@ -472,56 +362,45 @@ impl RenderOnce for WidgetGroup {
               hide_trailing: !is_last,
               layout: self.layout,
             };
-            let mut elements = Vec::with_capacity(2);
-
-            if ix > 0 && show_dividers {
-              let color = Self::divider_color(
-                active_colors[ix - 1],
-                active_colors[ix],
-                bordered,
-                self.disabled,
-                cx,
-              );
-              elements.push(Self::divider(self.layout, color, effective_size));
-            }
-
+            let mut focus = None;
+            let mut selection = None;
             let child = match child {
-              WidgetGroupChild::Button(button) => child_style
-                .apply_button(*button)
-                .when(self.on_click.is_some() && !self.disabled, |this| {
-                  this.on_click(move |_, _, _| {
-                    clicked_ix.set(Some(ix));
+              WidgetGroupChild::Button(button) => {
+                let button = child_style.apply_button(*button);
+                if button.is_selected() {
+                  selection = Some(button.resolved_border(cx.theme()));
+                }
+                button
+                  .when(self.on_click.is_some() && !self.disabled, |this| {
+                    this.on_click(move |_, _, _| {
+                      clicked_ix.set(Some(ix));
+                    })
                   })
-                })
-                .into_any_element(),
-              WidgetGroupChild::Input(input) => Self::strip_facing_borders(
-                input
-                  .disabled(self.disabled)
+                  .into_any_element()
+              }
+              WidgetGroupChild::Input(input) => {
+                let input = (*input)
+                  .when(self.disabled, |input| input.disabled(true))
                   .border_corners(corners)
-                  .with_size(effective_size),
-                !is_first,
-                !is_last,
-                self.layout,
-              )
-              .into_any_element(),
+                  .with_size(effective_size);
+                focus = input.focus_border_color(window, cx);
+                Self::strip_facing_borders(input, !is_first, !is_last, self.layout)
+                  .into_any_element()
+              }
               WidgetGroupChild::Custom(build) => build(child_style),
               WidgetGroupChild::Raw(element) => element,
               WidgetGroupChild::Element(element) => Self::strip_facing_borders(
                 h_flex()
-                  .items_center()
                   .component_h(effective_size)
-                  .px(effective_size.component_px())
+                  .component_px(effective_size)
                   .bg(if self.disabled {
                     crate::disabled_surface(cx.theme())
                   } else {
                     cx.theme().background
                   })
-                  .border_1()
-                  .border_color(cx.theme().input)
-                  .corner_radius(Self::corner_pixels(
-                    corners,
-                    effective_size.component_radius(),
-                  )),
+                  .component_border(effective_size)
+                  .border_color(cx.theme().border)
+                  .corner_radius(masked_radii(corners, effective_size.component_radius())),
                 !is_first,
                 !is_last,
                 self.layout,
@@ -530,8 +409,19 @@ impl RenderOnce for WidgetGroup {
               .into_any_element(),
             };
 
-            elements.push(child);
-            elements
+            // Focus wins over a selected neighbour on either side. Keep the
+            // divider slot even when its resting colour is transparent.
+            let divider = (!is_first).then(|| {
+              let color = focus
+                .or(previous_focus)
+                .or(selection)
+                .or(previous_selection)
+                .unwrap_or(resting_border);
+              Self::divider(self.layout, color, effective_size)
+            });
+            previous_focus = focus;
+            previous_selection = selection;
+            divider.into_iter().chain([child])
           }),
       )
       .when_some(

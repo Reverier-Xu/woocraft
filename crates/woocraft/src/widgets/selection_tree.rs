@@ -6,9 +6,11 @@
 //! focus-id assignment and nested layout live here so the groups only differ in
 //! the leaf widget they render and the payload they report.
 
-use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, SharedString, Styled};
+use gpui::{
+  AnyElement, App, Axis, Div, ElementId, IntoElement, ParentElement, SharedString, Styled,
+};
 
-use crate::{ActiveTheme, Size, v_flex};
+use crate::{ActiveTheme, Size, h_flex, v_flex};
 
 /// A node of an option tree, implemented by
 /// [`CheckboxOption`](crate::CheckboxOption) and
@@ -131,6 +133,14 @@ impl NodeIds {
     self.next += 1;
     (self.name.clone(), position).into()
   }
+}
+
+pub(super) fn option_group(layout: Axis, size: Size) -> Div {
+  match layout {
+    Axis::Vertical => v_flex(),
+    Axis::Horizontal => h_flex().flex_wrap(),
+  }
+  .gap(size.em(0.75))
 }
 
 /// Lay out one rendered option node: a leaf on its own, or a branch with its

@@ -96,7 +96,7 @@ impl RenderOnce for SelectionIndicator {
       if marked {
         cx.theme().primary
       } else {
-        cx.theme().input
+        cx.theme().border
       },
       policy.clone(),
       window,
@@ -115,8 +115,8 @@ impl RenderOnce for SelectionIndicator {
 
     h_flex()
       .id(id)
-      .items_center()
       .component_gap(size)
+      .text_size(size.text_size())
       .text_color(if disabled {
         cx.theme().muted_foreground
       } else {

@@ -32,13 +32,13 @@ use std::rc::Rc;
 
 use gpui::{
   AnyElement, App, Axis, IntoElement, ParentElement, RenderOnce, SharedString, StyleRefinement,
-  Styled, Window, prelude::FluentBuilder as _,
+  Window, prelude::FluentBuilder as _,
 };
 
 use super::selection_tree::{
-  NodeIds, OptionNode, SubtreeSelection, first_leaf, layout_option_node,
+  NodeIds, OptionNode, SubtreeSelection, first_leaf, layout_option_node, option_group,
 };
-use crate::{Disableable, Radio, Sizable, Size, StyledExt, h_flex, v_flex};
+use crate::{Disableable, Radio, Sizable, Size, StyledExt};
 
 type RadioGroupChangeHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
 
@@ -100,8 +100,8 @@ impl OptionNode for RadioOption {
 /// Group of radios with flat or nested (tree) layout.
 ///
 /// RadioGroup is a controlled component: it renders `selected` and reports
-/// changes through [`RadioGroup::on_change`]. See the [module
-/// documentation](self) for tree semantics.
+/// changes through [`RadioGroup::on_change`]. In a tree, clicking a parent
+/// selects the first leaf in its subtree.
 pub struct RadioGroup {
   name: SharedString,
   style: StyleRefinement,
@@ -207,17 +207,13 @@ impl_styled!(RadioGroup);
 impl RenderOnce for RadioGroup {
   fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let mut ids = NodeIds::new(self.name.clone());
-    match self.layout {
-      Axis::Vertical => v_flex(),
-      Axis::Horizontal => h_flex().flex_wrap(),
-    }
-    .gap(self.size.em(0.75))
-    .children(
-      self
-        .options
-        .iter()
-        .map(|option| self.render_option(&mut ids, option, cx)),
-    )
-    .refine_style(&self.style)
+    option_group(self.layout, self.size)
+      .children(
+        self
+          .options
+          .iter()
+          .map(|option| self.render_option(&mut ids, option, cx)),
+      )
+      .refine_style(&self.style)
   }
 }

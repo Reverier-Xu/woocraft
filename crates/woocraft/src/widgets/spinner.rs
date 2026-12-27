@@ -15,7 +15,7 @@ use gpui::{
   Transformation, Window, div, linear, percentage, prelude::FluentBuilder as _,
 };
 
-use crate::{Icon, IconName, Sizable, Size, duration};
+use crate::{Icon, IconName, Sizable, Size, duration, spinner_animation};
 
 #[derive(IntoElement)]
 /// Animated rotating icon indicating loading or processing state.
@@ -64,21 +64,35 @@ impl Spinner {
     self.speed = speed;
     self
   }
+
+  /// The inline glyph occupies exactly the slot of the icon it replaces.
+  pub(super) fn inline(size: Size, icon: Option<Icon>) -> impl IntoElement {
+    Self::new()
+      .with_size(size)
+      .when_some(icon, |this, icon| this.icon(icon))
+      .glyph("loading-spin")
+  }
+
+  fn glyph(self, id: &'static str) -> impl IntoElement {
+    let animation = if self.speed == duration::SPINNER {
+      spinner_animation()
+    } else {
+      Animation::new(self.speed).repeat().with_easing(linear)
+    };
+    self
+      .icon
+      .with_size(self.size)
+      .when_some(self.color, |this, color| this.text_color(color))
+      .with_animation(id, animation, |this, delta| {
+        this.transform(Transformation::rotate(percentage(delta)))
+      })
+  }
 }
 
 impl_sizable!(Spinner);
 
 impl RenderOnce for Spinner {
   fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-    let icon = self
-      .icon
-      .with_size(self.size)
-      .when_some(self.color, |this, color| this.text_color(color));
-
-    div().child(icon.with_animation(
-      "spinner-rotate",
-      Animation::new(self.speed).repeat().with_easing(linear),
-      |this, delta| this.transform(Transformation::rotate(percentage(delta))),
-    ))
+    div().child(self.glyph("spinner-rotate"))
   }
 }
