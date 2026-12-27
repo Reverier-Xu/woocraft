@@ -16,7 +16,26 @@ impl TabInsertion {
   }
 }
 
+impl DragPanel {
+  pub(crate) fn belongs_to(&self, area: gpui::EntityId, cx: &App) -> bool {
+    self.tab_panel.read(cx).dock_area.entity_id() == area
+  }
+}
+
 impl TabPanel {
+  /// `place_panel` can only detach a source in the same DockArea. Filter
+  /// both GPUI's drag-over styling and drop dispatch before entering a tab.
+  pub(super) fn can_drop_panel(
+    &self,
+  ) -> impl Fn(&dyn std::any::Any, &mut Window, &mut App) -> bool + use<> {
+    let area = self.dock_area.entity_id();
+    move |item, _, cx| {
+      item
+        .downcast_ref::<DragPanel>()
+        .is_some_and(|drag| drag.belongs_to(area, cx))
+    }
+  }
+
   pub(crate) fn clear_split_preview(&mut self, cx: &mut Context<Self>) {
     if self.will_split_placement.is_none() && !self.center_drop_active {
       return;

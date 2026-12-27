@@ -92,6 +92,7 @@ pub struct DockArea {
 
   _subscriptions: Vec<Subscription>,
   subscribed_panel_ids: HashSet<EntityId>,
+  layout_generation: u64,
   pending_layout_change: bool,
 
   /// Tracks which [`TabPanel`] drop zone the mouse was over during the last
@@ -156,28 +157,14 @@ impl DockArea {
       center_placeholder: None,
       _subscriptions: vec![],
       subscribed_panel_ids: HashSet::new(),
+      layout_generation: 0,
       pending_layout_change: false,
       last_drag_hover: None,
       pending_drag_position: None,
     };
 
-    for mirror in created {
-      match mirror {
-        CreatedMirror::Tab(tp) => this.subscribe_panel(&tp, window, cx),
-        CreatedMirror::Split(sp) => this.subscribe_panel(&sp, window, cx),
-      }
-    }
-    // The dock/center dividers depend on each dock's collapsed state, so the
-    // area re-renders whenever a dock changes.
-    for dock in [
-      this.left_dock.clone(),
-      this.right_dock.clone(),
-      this.bottom_dock.clone(),
-    ] {
-      this
-        ._subscriptions
-        .push(cx.observe(&dock, |_, _, cx| cx.notify()));
-    }
+    this.subscribe_created(created, window, cx);
+    this.subscribe_docks(window, cx);
     this.update_toggle_button_tab_panels(window, cx);
 
     this
@@ -436,8 +423,11 @@ impl DockArea {
   /// deferred to the next frame render via
   /// [`DockArea::apply_pending_drag_move`].
   fn handle_drag_move(
-    &mut self, drag: &gpui::DragMoveEvent<DragPanel>, _window: &mut Window, _cx: &mut Context<Self>,
+    &mut self, drag: &gpui::DragMoveEvent<DragPanel>, _window: &mut Window, cx: &mut Context<Self>,
   ) {
+    if !drag.drag(cx).belongs_to(cx.entity_id(), cx) {
+      return;
+    }
     let position = drag.event.position;
     if self.pending_drag_position != Some(position) {
       self.pending_drag_position = Some(position);
@@ -623,8 +613,16 @@ impl DockArea {
   ///
   /// See also [DockArea::dump].
   pub fn load(&mut self, state: DockAreaState, window: &mut Window, cx: &mut Context<Self>) {
+    self.layout_generation += 1;
+    self.pending_layout_change = false;
     self._subscriptions.clear();
     self.subscribed_panel_ids.clear();
+    if let Some(view) = self.zoom_view.take()
+      && let Ok(tab) = view.downcast::<TabPanel>()
+    {
+      // A side dock omitted from the saved state keeps its tab mirrors.
+      tab.update(cx, |tab, cx| tab.reset_zoom(cx));
+    }
     self.version = state.version;
     self.center_enabled = state.center_enabled;
     let weak_self = cx.entity().downgrade();
@@ -647,8 +645,9 @@ impl DockArea {
       DockRegion::from_panel_state(&state.center, RootKind::Split, &weak_self, window, cx);
     let created = self.center_region.sync(&weak_self, window, cx);
     self.subscribe_created(created, window, cx);
-
+    self.subscribe_docks(window, cx);
     self.update_toggle_button_tab_panels(window, cx);
+    cx.notify();
   }
 
   /// Dump the dock panels layout to PanelState.
@@ -665,6 +664,35 @@ impl DockArea {
     }
   }
 
+  fn side_docks(&self) -> [&Entity<Dock>; 3] {
+    [&self.left_dock, &self.right_dock, &self.bottom_dock]
+  }
+
+  /// Observe the current docks and their mirrors together, including any
+  /// retained side docks when loading a partial layout.
+  fn subscribe_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    for dock in self.side_docks().map(Clone::clone) {
+      self
+        ._subscriptions
+        .push(cx.observe(&dock, |_, _, cx| cx.notify()));
+      let region = &dock.read(cx).region;
+      let mirrors = region
+        .tab_mirrors
+        .values()
+        .cloned()
+        .map(CreatedMirror::Tab)
+        .chain(
+          region
+            .split_mirrors
+            .values()
+            .cloned()
+            .map(CreatedMirror::Split),
+        )
+        .collect();
+      self.subscribe_created(mirrors, window, cx);
+    }
+  }
+
   /// Subscribe zoom event on the panel
   pub(crate) fn subscribe_panel<P: Panel>(
     &mut self, view: &Entity<P>, window: &mut Window, cx: &mut Context<DockArea>,
@@ -673,43 +701,33 @@ impl DockArea {
       return;
     }
 
-    let subscription =
-      cx.subscribe_in(
-        view,
-        window,
-        move |this, panel, event, window, cx| match event {
-          PanelEvent::ZoomIn => {
-            let panel = panel.clone();
+    let generation = self.layout_generation;
+    let subscription = cx.subscribe_in(view, window, move |this, panel, event, window, cx| {
+      if this.layout_generation != generation {
+        return;
+      }
+      // The callback already owns the area update. Never enqueue a zoom
+      // that could reattach an old mirror after `load`.
+      match event {
+        PanelEvent::ZoomIn => this.set_zoomed_in(panel.clone(), window, cx),
+        PanelEvent::ZoomOut => this.set_zoomed_out(window, cx),
+        PanelEvent::LayoutChanged => {
+          if !this.pending_layout_change {
+            this.pending_layout_change = true;
             cx.spawn_in(window, async move |view, window| {
               _ = view.update_in(window, |view, window, cx| {
-                view.set_zoomed_in(panel, window, cx);
-                cx.notify();
+                if view.layout_generation == generation {
+                  view.pending_layout_change = false;
+                  view.update_toggle_button_tab_panels(window, cx);
+                }
               });
             })
             .detach();
+            cx.emit(DockEvent::LayoutChanged);
           }
-          PanelEvent::ZoomOut => cx
-            .spawn_in(window, async move |view, window| {
-              _ = view.update_in(window, |view, window, cx| {
-                view.set_zoomed_out(window, cx);
-              });
-            })
-            .detach(),
-          PanelEvent::LayoutChanged => {
-            if !this.pending_layout_change {
-              this.pending_layout_change = true;
-              cx.spawn_in(window, async move |view, window| {
-                _ = view.update_in(window, |view, window, cx| {
-                  view.pending_layout_change = false;
-                  view.update_toggle_button_tab_panels(window, cx);
-                });
-              })
-              .detach();
-              cx.emit(DockEvent::LayoutChanged);
-            }
-          }
-        },
-      );
+        }
+      }
+    });
 
     self._subscriptions.push(subscription);
   }

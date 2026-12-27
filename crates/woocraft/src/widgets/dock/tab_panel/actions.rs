@@ -2,6 +2,11 @@
 use super::*;
 
 impl TabPanel {
+  pub(crate) fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+    self.zoomed = false;
+    cx.notify();
+  }
+
   pub(super) fn on_action_toggle_zoom(
     &mut self, _: &ToggleZoom, window: &mut Window, cx: &mut Context<Self>,
   ) {

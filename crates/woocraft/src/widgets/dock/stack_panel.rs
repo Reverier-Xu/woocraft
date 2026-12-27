@@ -87,24 +87,24 @@ impl StackPanel {
     self.state.read(cx).sizes().clone()
   }
 
-  /// Sync this stack's children from the layout tree: replaces the child
-  /// view list and re-syncs the resizable state. Preserves the user's current
-  /// divider positions when only the child set changes proportionally.
+  /// Sync the split's ordered child mirrors. The tree supplies initial sizes;
+  /// the resizable state owns the live dividers until this split changes.
   pub(crate) fn sync_children(
     &mut self, axis: Axis, children: Vec<Arc<dyn PanelView>>, sizes: &[Option<Pixels>],
     cx: &mut Context<Self>,
   ) {
-    // Split nodes hold children in order; the resizable state mirrors that
-    // order with one slot per child.
-    let children_changed = self.panels.as_slice() != children.as_slice();
+    if self.axis == axis && self.panels.as_slice() == children.as_slice() {
+      // A tab edit can change visibility, but must not reset a resize.
+      cx.notify();
+      return;
+    }
+
     self.panels = children.into_iter().collect();
     self.axis = axis;
     let panels_len = self.panels.len();
     self.state.update(cx, |state, cx| {
       // A replacement can invalidate a drag even with the same slot count.
-      if children_changed {
-        state.cancel_resize();
-      }
+      state.cancel_resize();
       state.sync_layout(axis, panels_len, Some(sizes.to_vec()), cx);
     });
     cx.notify();

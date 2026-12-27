@@ -291,6 +291,7 @@ impl TabPanel {
                       .border_r_0()
                       .border_color(cx.theme().focus_ring)
                   })
+                  .can_drop(self.can_drop_panel())
                   .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
                     this.clear_split_preview(cx);
                     this.on_drop(drag, Some(insertion), true, window, cx)
@@ -350,6 +351,7 @@ impl TabPanel {
                     .border_r_0()
                     .border_color(cx.theme().focus_ring)
                 })
+                .can_drop(self.can_drop_panel())
                 .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
                   this.clear_split_preview(cx);
                   this.on_drop(drag, Some(insertion), true, window, cx)
@@ -372,7 +374,9 @@ impl TabPanel {
         }
       })
       .when(state.droppable, |this| {
-        this.on_drop(self.tab_drop_listener(state, Axis::Horizontal, cx))
+        this
+          .can_drop(self.can_drop_panel())
+          .on_drop(self.tab_drop_listener(state, Axis::Horizontal, cx))
       })
       .when(self.tab_drop_active, |this| {
         this.child(
@@ -513,7 +517,9 @@ impl TabPanel {
         }
       })
       .when(state.droppable, |this| {
-        this.on_drop(self.tab_drop_listener(state, Axis::Vertical, cx))
+        this
+          .can_drop(self.can_drop_panel())
+          .on_drop(self.tab_drop_listener(state, Axis::Vertical, cx))
       })
       .when(self.tab_drop_active, |this| {
         this.child(
@@ -602,6 +608,7 @@ impl TabPanel {
               .left_0()
               .size_full()
               .drag_over::<DragPanel>(move |this, _, _, _| this.bg(drop_target))
+              .can_drop(self.can_drop_panel())
               .on_drop(cx.listener(|this, drag: &DragPanel, window, cx| {
                 this.clear_split_preview(cx);
                 this.on_drop(drag, None, true, window, cx)
@@ -656,6 +663,7 @@ impl TabPanel {
               .when(!allows_split_drop, |this| {
                 this.drag_over::<DragPanel>(|style, _, _, cx| style.bg(cx.theme().drop_target))
               })
+              .can_drop(self.can_drop_panel())
               .on_drop(cx.listener(|this, drag: &DragPanel, window, cx| {
                 this.on_drop(drag, None, true, window, cx)
               })),

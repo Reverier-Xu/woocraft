@@ -103,8 +103,7 @@ impl Dock {
 
     let mut region = DockRegion::new(RootKind::Any);
     region.set_dock(cx.entity().downgrade());
-    let created = region.sync(&dock_area, window, cx);
-    Self::defer_subscribe_created(dock_area.clone(), created, window, cx);
+    region.sync(&dock_area, window, cx);
     // A fresh side dock starts at least as wide as its minimum, so an
     // un-resized dump survives `load` unchanged (`from_state` clamps to the
     // same minimum rather than growing the default under the side rail).
@@ -167,43 +166,25 @@ impl Dock {
       return;
     }
     let created = self.region.sync(&self.dock_area, window, cx);
-    Self::defer_subscribe_created(self.dock_area.clone(), created, window, cx);
-    // Emit the layout change on the owning DockArea once this update
-    // completes (the DockArea may be the entity currently being updated).
+    // The area may be mid-update. A load can replace this dock before
+    // registration runs, so check ownership before subscribing or emitting.
     let dock_area = self.dock_area.clone();
+    let dock_id = cx.entity_id();
     window.defer(cx, move |window, cx| {
-      if let Some(dock_area) = dock_area.upgrade() {
-        dock_area.update(cx, |dock_area, cx| {
-          dock_area.update_toggle_button_tab_panels(window, cx);
-          cx.emit(super::DockEvent::LayoutChanged);
-        });
-      }
+      _ = dock_area.update(cx, |area, cx| {
+        if !area
+          .side_docks()
+          .iter()
+          .any(|dock| dock.entity_id() == dock_id)
+        {
+          return;
+        }
+        area.subscribe_created(created, window, cx);
+        area.update_toggle_button_tab_panels(window, cx);
+        cx.emit(super::DockEvent::LayoutChanged);
+      });
     });
     cx.notify();
-  }
-
-  /// Subscribes freshly created mirror entities via the owning `DockArea`,
-  /// deferred until the current update completes (the `DockArea` may be the
-  /// entity currently being updated).
-  fn defer_subscribe_created(
-    dock_area: WeakEntity<DockArea>, created: Vec<super::CreatedMirror>, window: &mut Window,
-    cx: &mut Context<Self>,
-  ) {
-    if created.is_empty() {
-      return;
-    }
-    window.defer(cx, move |window, cx| {
-      if let Some(dock_area) = dock_area.upgrade() {
-        dock_area.update(cx, |dock_area, cx| {
-          for mirror in created {
-            match mirror {
-              super::CreatedMirror::Tab(tp) => dock_area.subscribe_panel(&tp, window, cx),
-              super::CreatedMirror::Split(sp) => dock_area.subscribe_panel(&sp, window, cx),
-            }
-          }
-        });
-      }
-    });
   }
 
   pub(super) fn from_state(
@@ -221,8 +202,7 @@ impl Dock {
 
     let mut region = DockRegion::from_panel_state(panel, RootKind::Any, &dock_area, window, cx);
     region.set_dock(cx.entity().downgrade());
-    let created = region.sync(&dock_area, window, cx);
-    Self::defer_subscribe_created(dock_area.clone(), created, window, cx);
+    region.sync(&dock_area, window, cx);
 
     Self {
       placement,
