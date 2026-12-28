@@ -167,8 +167,10 @@ impl RenderOnce for ResizablePanelGroup {
                       move |drag_panel, _, _, cx| {
                         cx.stop_propagation();
                         drag_state.update(cx, |state, cx| {
-                          state.resizing_panel_ix = Some(divider_ix);
-                          cx.notify();
+                          if state.has_divider(divider_ix) {
+                            state.resizing_panel_ix = Some(divider_ix);
+                            cx.notify();
+                          }
                         });
                         cx.new(|_| drag_panel.deref().clone())
                       },
@@ -354,13 +356,14 @@ impl Element for ResizePanelGroupElement {
           return;
         }
 
-        let current_ix = state.read(cx).resizing_panel_ix;
-        let Some(ix) = current_ix else {
+        let state_read = state.read(cx);
+        let Some(ix) = state_read.resizing_panel_ix else {
           return;
         };
-
-        let state_read = state.read(cx);
-        let panel = state_read.panels.get(ix).expect("BUG: invalid panel index");
+        if !state_read.has_divider(ix) {
+          return;
+        }
+        let panel = &state_read.panels[ix];
         let new_size = match axis {
           Axis::Horizontal => e.position.x - panel.bounds.left(),
           Axis::Vertical => e.position.y - panel.bounds.top(),

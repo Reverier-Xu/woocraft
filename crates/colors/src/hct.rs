@@ -139,26 +139,26 @@ impl Hct {
     self.srgb.to_hsl()
   }
 
-  /// This color at another tone, keeping hue and chroma intent.
+  /// This color at another tone, keeping alpha and the hue and chroma intent.
   ///
   /// Chroma may shrink if the new tone cannot hold it — a saturated blue at
   /// tone 95 is not representable. Hue is preserved, so the result still reads
   /// as the same color, only lighter or darker.
   pub fn with_tone(&self, tone: Tone) -> Self {
-    Self::new(self.hue, self.chroma, tone)
+    Self::new(self.hue, self.chroma, tone).with_alpha(self.srgb.a)
   }
 
-  /// This color with another hue, keeping chroma and tone.
+  /// This color with another hue, keeping chroma, tone and alpha.
   pub fn with_hue(&self, hue: f64) -> Self {
-    Self::new(hue, self.chroma, self.tone)
+    Self::new(hue, self.chroma, self.tone).with_alpha(self.srgb.a)
   }
 
-  /// This color with another chroma, keeping hue and tone.
+  /// This color with another chroma, keeping hue, tone and alpha.
   ///
   /// Chroma is clamped by the gamut at this hue and tone, so the result may be
   /// less saturated than requested.
   pub fn with_chroma(&self, chroma: f64) -> Self {
-    Self::new(self.hue, chroma, self.tone)
+    Self::new(self.hue, chroma, self.tone).with_alpha(self.srgb.a)
   }
 
   /// The color with its alpha replaced.
@@ -170,6 +170,7 @@ impl Hct {
   }
 
   /// The WCAG contrast ratio between this color and `other`, `1.0..=21.0`.
+  /// Both colors are treated as opaque; composite translucent surfaces first.
   pub fn contrast_ratio(&self, other: Self) -> f64 {
     Contrast::ratio_of_tones(self.tone, other.tone)
   }
@@ -179,8 +180,8 @@ impl Hct {
     self.contrast_ratio(other) >= ratio
   }
 
-  /// The tone of the same hue and chroma that reaches `ratio` against this
-  /// color, preferring the lighter option.
+  /// The tone that reaches `ratio` against this color before quantization,
+  /// preferring light ink on dark surfaces and dark ink on light ones.
   ///
   /// This is how a foreground gets chosen without a search: the answer follows
   /// from the surface's tone alone.
@@ -188,21 +189,39 @@ impl Hct {
     Contrast::contrasting_tone(self.tone, ratio)
   }
 
-  /// A foreground color for this one: same hue, chroma limited by the gamut,
-  /// tone chosen to reach `ratio`.
+  /// An opaque foreground with this color's hue and gamut-limited chroma.
   ///
-  /// Falls back to the extreme of the tone scale when no tone can reach the
-  /// ratio, so a caller always gets a color — check
-  /// [`Hct::has_contrast`] if the exact ratio matters.
+  /// Reaches `ratio` after 8-bit rounding whenever possible. Otherwise returns
+  /// whichever of black and white has the higher contrast. As with
+  /// [`Hct::contrast_ratio`], the surface is treated as opaque.
   pub fn foreground(&self, ratio: f64) -> Self {
-    let tone = self.contrasting_tone(ratio).unwrap_or_else(|| {
-      if self.tone.value() >= Tone::pivot().value() {
-        Tone::MIN
-      } else {
-        Tone::MAX
+    self.foreground_with(ratio, self.hue, self.chroma)
+  }
+
+  /// Like [`Self::foreground`], but with an explicit foreground hue and
+  /// chroma, for example brand text on a neutral surface.
+  pub fn foreground_with(&self, ratio: f64, hue: f64, chroma: f64) -> Self {
+    if let Some(tone) = self.contrasting_tone(ratio) {
+      // Only retry a miss. A grey code step spans up to about half an L*,
+      // so move outward in quarter-tone steps, keeping the original chroma
+      // request rather than the possibly gamut-mapped result of the last try.
+      let direction = if tone > self.tone { 1.0 } else { -1.0 };
+      for offset in [0.0, 0.25, 0.5] {
+        let color = Self::new(hue, chroma, tone + direction * offset);
+        if color.has_contrast(*self, ratio) {
+          return color;
+        }
       }
-    });
-    self.with_tone(tone)
+    }
+
+    let extreme = if Contrast::ratio_of_tones(self.tone, Tone::MIN)
+      > Contrast::ratio_of_tones(self.tone, Tone::MAX)
+    {
+      Tone::MIN
+    } else {
+      Tone::MAX
+    };
+    Self::new(hue, chroma, extreme)
   }
 
   /// The perceptual distance to `other`, in CAM16-UCS.
@@ -213,23 +232,30 @@ impl Hct {
     a.distance(&b)
   }
 
-  /// Whether this color is a neutral, i.e. has no meaningful hue.
+  /// Whether this color has no meaningful hue: equal sRGB channels or
+  /// negligible CAM16 chroma. Even white has nonzero CAM16 chroma.
   pub fn is_neutral(&self) -> bool {
-    self.chroma < 0.5
+    self.chroma < 0.5 || (self.srgb.r == self.srgb.g && self.srgb.g == self.srgb.b)
   }
 
   /// Interpolates toward `other` in HCT.
   ///
-  /// Hue takes the shorter way around the circle and chroma and tone
-  /// interpolate linearly, which keeps a gradient between two brand colors on
-  /// the hue path a viewer expects rather than through grey.
+  /// Returns `self` exactly for `t <= 0` and `other` exactly for `t >= 1`.
+  /// Hue takes the shorter path around the circle, borrowing the chromatic
+  /// endpoint's hue for a neutral. Chroma, tone and alpha interpolate linearly,
+  /// except that two neutrals interpolate through greys.
   pub fn lerp(&self, other: Self, t: f64) -> Self {
-    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+      return *self;
+    }
+    if t >= 1.0 {
+      return other;
+    }
 
-    // A neutral has no meaningful hue, so it takes the other color's hue
-    // instead of dragging the interpolation toward an arbitrary angle.
+    let tone = self.tone.toward(other.tone, t);
+    let alpha = lerp(self.srgb.a, other.srgb.a, t);
     let hue = match (self.is_neutral(), other.is_neutral()) {
-      (true, true) => self.hue,
+      (true, true) => return Self::new(0.0, 0.0, tone).with_alpha(alpha),
       (true, false) => other.hue,
       (false, true) => self.hue,
       (false, false) => {
@@ -238,11 +264,7 @@ impl Hct {
       }
     };
 
-    Self::new(
-      hue,
-      lerp(self.chroma, other.chroma, t),
-      Tone::new(lerp(self.tone.value(), other.tone.value(), t)),
-    )
+    Self::new(hue, lerp(self.chroma, other.chroma, t), tone).with_alpha(alpha)
   }
 }
 
@@ -408,6 +430,49 @@ mod tests {
   }
 
   #[test]
+  fn foreground_corrects_8_bit_rounding_without_jumping_to_an_extreme() {
+    let black = Hct::from_hex("#000").unwrap();
+    let white = Hct::from_hex("#fff").unwrap();
+    assert_eq!(black.foreground(4.5).srgb().to_hex(), "#757575");
+
+    let greys = (0..=255).map(|v| Hct::from_srgb(Srgb::from_rgb8(v, v, v)));
+    let colors = ["#6750A480", "#ff0000", "#00ff00", "#0000ff", "#ffcc00"]
+      .map(|hex| Hct::from_hex(hex).unwrap());
+    for surface in greys.chain(colors) {
+      let maximum = surface
+        .contrast_ratio(black)
+        .max(surface.contrast_ratio(white));
+      for ratio in [1.06, 1.35, 3.0, 4.5, 7.0, 14.0, 21.0, maximum] {
+        let foreground = surface.foreground(ratio);
+        assert_eq!(foreground.srgb().a, 1.0);
+        assert!(
+          foreground.has_contrast(surface, ratio.min(maximum)),
+          "{surface} against {foreground}: requested {ratio}, got {}",
+          foreground.contrast_ratio(surface)
+        );
+        if let Some(tone) = surface.contrasting_tone(ratio) {
+          assert!(
+            almost_eq(foreground.tone().value(), tone.value(), 0.75),
+            "{surface} at {ratio}: expected near {tone}, got {}",
+            foreground.tone()
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn darker_foreground_keeps_the_surface_hue_and_chroma_after_rounding() {
+    // The first solve rounds to #583A1D, just short of 4.5:1.
+    let surface = Hct::from_hex("#CEA37F").unwrap();
+    let foreground = surface.foreground(4.5);
+    assert!(foreground.has_contrast(surface, 4.5));
+    assert!(foreground.tone() < surface.tone());
+    assert!(cyclic_delta(foreground.hue(), surface.hue()) < 1.0);
+    assert!(almost_eq(foreground.chroma(), surface.chroma(), 0.5));
+  }
+
+  #[test]
   fn contrast_is_independent_of_hue_and_chroma() {
     // The property the whole system exists for: tone decides contrast, nothing
     // else. Two colors at the same tone, whatever their hue and chroma, have
@@ -426,6 +491,58 @@ mod tests {
     // from the tone axis: the same request at different hues rounds to a
     // slightly different Y. It must stay well under a tenth of a ratio.
     assert!(max - min < 0.1, "same tone gave ratios from {min} to {max}");
+  }
+
+  #[test]
+  fn single_axis_changes_preserve_alpha() {
+    let color = Hct::from_hex("#6750A480").unwrap();
+    assert_eq!(color.with_tone(color.tone()), color);
+    for changed in [
+      color.with_tone(Tone::new(65.0)),
+      color.with_hue(90.0),
+      color.with_chroma(12.0),
+    ] {
+      assert_ne!(changed.srgb().to_rgb8(), color.srgb().to_rgb8());
+      assert_eq!(changed.srgb().a, color.srgb().a);
+    }
+  }
+
+  #[test]
+  fn lerp_preserves_exact_endpoints_and_interpolates_alpha() {
+    let start = Hct::from_hex("#6750A480").unwrap();
+    // This endpoint would lose precision if sent back through the 8-bit solver.
+    let end = Hct::from_srgb(Srgb::with_alpha(0.13, 0.27, 0.48, 0.1));
+    assert_eq!(start.lerp(end, -1.0), start);
+    assert_eq!(start.lerp(end, 0.0), start);
+    assert_eq!(start.lerp(end, 1.0), end);
+    assert_eq!(start.lerp(end, 2.0), end);
+    let quarter = start.lerp(end, 0.25);
+    assert!(almost_eq(
+      quarter.srgb().a,
+      0.75 * 128.0 / 255.0 + 0.025,
+      1e-12
+    ));
+  }
+
+  #[test]
+  fn grey_has_no_hue_in_either_interpolation_direction() {
+    let red = Hct::from_hex("#ff0000").unwrap();
+    assert!(!red.is_neutral());
+    for hex in ["#000", "#808080", "#fff"] {
+      let grey = Hct::from_hex(hex).unwrap();
+      assert!(grey.is_neutral(), "{hex}");
+      for middle in [grey.lerp(red, 0.5), red.lerp(grey, 0.5)] {
+        assert!(
+          cyclic_delta(middle.hue(), red.hue()) < 2.0,
+          "{hex}: {middle}"
+        );
+      }
+    }
+    let middle = Hct::from_hex("#000")
+      .unwrap()
+      .lerp(Hct::from_hex("#fff").unwrap(), 0.5);
+    let (r, g, b) = middle.srgb().to_rgb8();
+    assert_eq!((r, g, b), (g, g, g));
   }
 
   #[test]

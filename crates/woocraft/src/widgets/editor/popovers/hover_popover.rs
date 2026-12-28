@@ -74,11 +74,7 @@ pub(crate) struct Popover {
   content_builder: Box<ContentBuilder>,
 }
 
-impl Styled for Popover {
-  fn style(&mut self) -> &mut StyleRefinement {
-    &mut self.style
-  }
-}
+impl_styled!(Popover);
 
 impl Popover {
   pub fn new<F, E>(

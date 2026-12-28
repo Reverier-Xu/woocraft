@@ -153,11 +153,8 @@ impl RenderOnce for ListItem {
       .component_size(self.size)
       .component_gap(self.size)
       .component_min_h(self.size)
-      .component_rounded(self.size)
       .text_size(self.size.text_size())
       .text_color(base_fg)
-      .relative()
-      .items_center()
       .justify_between()
       .refine_style(&self.style)
       .when(is_loading, |this| {
@@ -192,7 +189,6 @@ impl RenderOnce for ListItem {
         h_flex()
           .flex_1()
           .min_w_0()
-          .items_center()
           .gap_x(self.size.component_gap())
           .children(self.children)
           .when_some(self.check_icon, |this, icon| {
@@ -216,7 +212,9 @@ impl RenderOnce for ListItem {
           }),
       )
       .when_some(self.suffix, |this, suffix| this.child(suffix(window, cx)))
-      .when(is_loading, |this| this.child(Spinner::new()))
+      .when(is_loading, |this| {
+        this.child(Spinner::new().with_size(self.size))
+      })
       .map(|this| {
         if !is_loading && is_selectable && self.selected {
           this.bg(states.selected).text_color(selected_fg)

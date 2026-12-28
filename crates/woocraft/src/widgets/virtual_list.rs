@@ -5,25 +5,25 @@
 //! Only visible range are rendered for performance reasons.
 //!
 //! Inspired by `gpui::uniform_list`.
-//! https://github.com/zed-industries/zed/blob/0ae1603610ab6b265bdfbee7b8dbc23c5ab06edc/crates/gpui/src/elements/uniform_list.rs
+//! <https://github.com/zed-industries/zed/blob/0ae1603610ab6b265bdfbee7b8dbc23c5ab06edc/crates/gpui/src/elements/uniform_list.rs>
 //!
 //! Unlike the `uniform_list`, the each item can have different size.
 //!
 //! This is useful for more complex layout, for example, a table with different
 //! row height.
 use std::{
-  cell::RefCell,
+  cell::Cell,
   cmp,
   ops::{Deref, Range},
   rc::Rc,
 };
 
 use gpui::{
-  Along, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, Context, DeferredScrollToItem,
-  DispatchPhase, Div, Element, ElementId, Entity, GlobalElementId, Half, Hitbox,
-  InteractiveElement, IntoElement, IsZero as _, ListSizingBehavior, Pixels, Point, Render,
-  ScrollEvent, ScrollHandle, ScrollStrategy, Size, Stateful, StatefulInteractiveElement,
-  StyleRefinement, Styled, Window, div, point, px, size,
+  Along, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, Context, DispatchPhase, Div,
+  Element, ElementId, Entity, GlobalElementId, Half, Hitbox, InteractiveElement, IntoElement,
+  IsZero as _, ListSizingBehavior, Pixels, Point, Render, ScrollEvent, ScrollHandle,
+  ScrollStrategy, Size, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+  point, px, size,
 };
 use smallvec::SmallVec;
 
@@ -32,10 +32,12 @@ use crate::{PixelsExt, ScrollbarHandle, widgets::WheelRoute};
 type RenderItemsCallback =
   dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>;
 
-struct VirtualListScrollHandleState {
-  axis: Axis,
-  items_count: usize,
-  pub deferred_scroll_to_item: Option<DeferredScrollToItem>,
+enum DeferredScroll {
+  Item {
+    index: usize,
+    strategy: ScrollStrategy,
+  },
+  Bottom,
 }
 
 /// A scroll handle for [`VirtualList`].
@@ -43,7 +45,7 @@ struct VirtualListScrollHandleState {
 /// See also [`ScrollHandle`].
 #[derive(Clone)]
 pub struct VirtualListScrollHandle {
-  state: Rc<RefCell<VirtualListScrollHandleState>>,
+  deferred_scroll: Rc<Cell<Option<DeferredScroll>>>,
   base_handle: ScrollHandle,
 }
 
@@ -87,11 +89,7 @@ impl VirtualListScrollHandle {
   /// Create a new VirtualListScrollHandle.
   pub fn new() -> Self {
     VirtualListScrollHandle {
-      state: Rc::new(RefCell::new(VirtualListScrollHandleState {
-        axis: Axis::Vertical,
-        items_count: 0,
-        deferred_scroll_to_item: None,
-      })),
+      deferred_scroll: Rc::new(Cell::new(None)),
       base_handle: ScrollHandle::default(),
     }
   }
@@ -103,24 +101,15 @@ impl VirtualListScrollHandle {
 
   /// Scroll to the item at the given index.
   pub fn scroll_to_item(&self, ix: usize, strategy: ScrollStrategy) {
-    self.scroll_to_item_with_offset(ix, strategy, 0);
-  }
-
-  /// Scroll to the item at the given index, with an additional offset items.
-  fn scroll_to_item_with_offset(&self, ix: usize, strategy: ScrollStrategy, offset: usize) {
-    let mut state = self.state.borrow_mut();
-    state.deferred_scroll_to_item = Some(DeferredScrollToItem {
-      item_index: ix,
+    self.deferred_scroll.set(Some(DeferredScroll::Item {
+      index: ix,
       strategy,
-      offset,
-      scroll_strict: false,
-    });
+    }));
   }
 
-  /// Scrolls to the bottom of the list.
+  /// Scrolls to the end of the list using the next layout's content size.
   pub fn scroll_to_bottom(&self) {
-    let items_count = self.state.borrow().items_count;
-    self.scroll_to_item(items_count.saturating_sub(1), ScrollStrategy::Top);
+    self.deferred_scroll.set(Some(DeferredScroll::Bottom));
   }
 }
 
@@ -221,16 +210,10 @@ where
     })
   };
 
-  // `item_sizes` is immutable once the `VirtualList` is built, so its hash
-  // is computed once here instead of on every layout pass.
-  let size_hash = VirtualList::compute_size_hash(&item_sizes);
-  let wheel_route = WheelRoute::new(scroll_handle.offset());
-
   VirtualList {
     id: id.clone(),
     axis,
     wheel_scrollable: track_scroll,
-    wheel_route,
     base: if track_scroll {
       div()
         .id(id)
@@ -243,7 +226,6 @@ where
     scroll_handle,
     items_count: item_sizes.len(),
     item_sizes,
-    size_hash,
     render_items: Box::new(render_range),
     sizing_behavior: ListSizingBehavior::default(),
   }
@@ -259,10 +241,8 @@ pub struct VirtualList {
   /// Whether this list owns a GPUI overflow viewport (false for the table's
   /// per-row horizontal mirror driven by an external handle).
   wheel_scrollable: bool,
-  wheel_route: WheelRoute,
   items_count: usize,
   item_sizes: Rc<Vec<Size<Pixels>>>,
-  size_hash: u64,
   render_items: Box<RenderItemsCallback>,
   sizing_behavior: ListSizingBehavior,
 }
@@ -326,16 +306,6 @@ impl Styled for VirtualList {
 }
 
 impl VirtualList {
-  fn compute_size_hash(sizes: &[Size<Pixels>]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for size in sizes {
-      (size.width.as_f32().to_bits() as u64).hash(&mut hasher);
-      (size.height.as_f32().to_bits() as u64).hash(&mut hasher);
-    }
-    hasher.finish()
-  }
-
   pub fn track_scroll(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
     self.base = self.base.track_scroll(scroll_handle);
     self.scroll_handle = scroll_handle.clone();
@@ -350,14 +320,14 @@ impl VirtualList {
 
   fn scroll_to_deferred_item(
     &self, scroll_offset: Point<Pixels>, target_bounds: Option<Bounds<Pixels>>,
-    content_bounds: &Bounds<Pixels>, scroll_to_item: DeferredScrollToItem,
+    content_bounds: &Bounds<Pixels>, strategy: ScrollStrategy,
   ) -> Point<Pixels> {
     let Some(bounds) = target_bounds else {
       return scroll_offset;
     };
 
     let mut scroll_offset = scroll_offset;
-    match scroll_to_item.strategy {
+    match strategy {
       ScrollStrategy::Center => {
         if matches!(self.axis, Axis::Vertical) {
           scroll_offset.y = content_bounds.top() + content_bounds.size.height.half()
@@ -417,7 +387,7 @@ impl VirtualList {
   }
 }
 
-/// Frame state used by the [VirtualItem].
+/// Frame state used by [`VirtualList`].
 pub struct VirtualListFrameState {
   /// Visible items to be painted.
   items: SmallVec<[AnyElement; 32]>,
@@ -429,8 +399,9 @@ pub struct VirtualListFrameState {
 /// stays O(1).
 #[derive(Default, Clone)]
 pub struct ItemSizeLayout {
-  size_hash: u64,
-  items_count: usize,
+  item_sizes: Rc<Vec<Size<Pixels>>>,
+  axis: Option<Axis>,
+  gap: Pixels,
   content_size: Size<Pixels>,
   sizes: Rc<[Pixels]>,
   origins: Rc<[Pixels]>,
@@ -469,21 +440,21 @@ impl Element for VirtualList {
           |state: Option<ItemSizeLayout>, window| {
             let mut state = state.unwrap_or_default();
 
-            // Including the gap between items for calculate the item size
             let gap = style
               .gap
               .along(self.axis)
               .to_pixels(font_size.into(), rem_size);
 
-            // `item_sizes` is immutable once the `VirtualList` is built, so
-            // its hash is computed once at construction time.
-            let current_hash = self.size_hash;
-            if state.size_hash != current_hash || state.items_count != self.items_count {
-              // Re-measure the first item only when the item data changed.
+            // Shared immutable sizes (notably table columns) are their own
+            // revision. Only compare values for a freshly allocated vector.
+            let sizes_changed = !Rc::ptr_eq(&state.item_sizes, &self.item_sizes)
+              && state.item_sizes != self.item_sizes;
+            state.item_sizes = self.item_sizes.clone();
+            if sizes_changed || state.axis != Some(self.axis) || state.gap != gap {
+              state.axis = Some(self.axis);
+              state.gap = gap;
               state.longest_item_size =
                 Self::measure_item(&self.render_items, self.items_count, None, window, cx);
-              state.items_count = self.items_count;
-              state.size_hash = current_hash;
 
               // Prepare each item's size by axis
               state.sizes = self
@@ -591,48 +562,45 @@ impl Element for VirtualList {
 
     let axis = self.axis;
 
-    let mut scroll_state = self.scroll_handle.state.borrow_mut();
-    scroll_state.axis = axis;
-    scroll_state.items_count = self.items_count;
-
+    let min_offset = point(
+      content_bounds.size.width - layout.size_layout.content_size.width,
+      content_bounds.size.height - layout.size_layout.content_size.height,
+    );
     let mut scroll_offset = self.scroll_handle.offset();
-    if let Some(scroll_to_item) = scroll_state.deferred_scroll_to_item.take() {
-      // Only the deferred target's bounds are needed, so build them lazily
-      // instead of collecting the bounds of every item on each frame.
-      let target_ix = scroll_to_item.item_index + scroll_to_item.offset;
-      let target_bounds = item_origins
-        .get(target_ix)
-        .zip(item_sizes.get(target_ix))
-        .map(|(&origin, &item_size)| Bounds {
-          origin: match axis {
-            Axis::Horizontal => point(content_bounds.left() + origin, px(0.)),
-            Axis::Vertical => point(px(0.), content_bounds.top() + origin),
-          },
-          size: match axis {
-            Axis::Horizontal => size(item_size, content_bounds.size.height),
-            Axis::Vertical => size(content_bounds.size.width, item_size),
-          },
-        });
+    match self.scroll_handle.deferred_scroll.take() {
+      Some(DeferredScroll::Bottom) => {
+        scroll_offset = scroll_offset.apply_along(axis, |_| min_offset.along(axis));
+      }
+      Some(DeferredScroll::Item { index, strategy }) => {
+        // Only the deferred target's bounds are needed, so build them lazily
+        // instead of collecting the bounds of every item on each frame.
+        let target_bounds =
+          item_origins
+            .get(index)
+            .zip(item_sizes.get(index))
+            .map(|(&origin, &item_size)| Bounds {
+              origin: match axis {
+                Axis::Horizontal => point(content_bounds.left() + origin, px(0.)),
+                Axis::Vertical => point(px(0.), content_bounds.top() + origin),
+              },
+              size: match axis {
+                Axis::Horizontal => size(item_size, content_bounds.size.height),
+                Axis::Vertical => size(content_bounds.size.width, item_size),
+              },
+            });
 
-      scroll_offset = self.scroll_to_deferred_item(
-        scroll_offset,
-        target_bounds,
-        &content_bounds,
-        scroll_to_item,
-      );
+        scroll_offset =
+          self.scroll_to_deferred_item(scroll_offset, target_bounds, &content_bounds, strategy);
+      }
+      None => {}
     }
 
-    scroll_offset = scroll_offset
-      .max(&point(
-        content_bounds.size.width - layout.size_layout.content_size.width,
-        content_bounds.size.height - layout.size_layout.content_size.height,
-      ))
-      .min(&point(px(0.), px(0.)));
+    scroll_offset = scroll_offset.max(&min_offset).min(&point(px(0.), px(0.)));
     if scroll_offset != self.scroll_handle.offset() {
       self.scroll_handle.set_offset(scroll_offset);
     }
 
-    let prepaint_state = self.base.interactivity().prepaint(
+    self.base.interactivity().prepaint(
       global_id,
       inspector_id,
       bounds,
@@ -712,9 +680,7 @@ impl Element for VirtualList {
 
         hitbox
       },
-    );
-    self.wheel_route.sync(self.scroll_handle.offset());
-    prepaint_state
+    )
   }
 
   fn paint(
@@ -725,8 +691,10 @@ impl Element for VirtualList {
   ) {
     if self.wheel_scrollable {
       let wheel_hitbox = hitbox.clone();
-      let wheel_route = self.wheel_route.clone();
+      // Sample after prepaint applies any deferred scroll. Mirrored table
+      // rows have no wheel listener and need no route state.
       let scroll_handle = self.scroll_handle.clone();
+      let wheel_route = WheelRoute::new(scroll_handle.offset());
       window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble {
           return;
@@ -737,9 +705,7 @@ impl Element for VirtualList {
         if !hitbox.should_handle_scroll(window) {
           return;
         }
-        if wheel_route.moved(scroll_handle.offset()) {
-          cx.stop_propagation();
-        }
+        wheel_route.consume_if_moved(scroll_handle.offset(), cx);
       });
     }
 

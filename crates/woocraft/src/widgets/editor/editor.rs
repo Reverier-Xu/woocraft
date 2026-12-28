@@ -14,7 +14,8 @@ use crate::{
 type ContextMenuBuilder =
   Rc<dyn Fn(PopupMenu, &Entity<InputState>, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// Editor element bind to an [`InputState`].
+/// Editor bound to an [`InputState`]. Disabling this view leaves other views
+/// interactive; disabling the state disables every view.
 #[derive(IntoElement)]
 pub struct Editor {
   state: Entity<InputState>,
@@ -128,11 +129,20 @@ impl Editor {
   /// The kernel's own chrome: the search panel above the text.
   ///
   /// Call it after `refine_style`, so the panel inherits the refined style.
-  fn render_editor(input_state: &Entity<InputState>, state: &InputState) -> impl IntoElement {
+  fn render_editor(
+    input_state: &Entity<InputState>, disabled: bool, window: &mut Window, cx: &mut App,
+  ) -> impl IntoElement {
     v_flex()
       .size_full()
-      .children(state.search_panel.clone())
-      .child(div().flex_1().min_h_0().child(input_state.clone()))
+      .when(!disabled, |this| {
+        this.children(input_state.read(cx).search_panel.clone())
+      })
+      .child(
+        div()
+          .flex_1()
+          .min_h_0()
+          .child(InputState::view(input_state, disabled, window, cx)),
+      )
   }
 
   /// Register the text-editing actions of the kernel on an element.
@@ -144,10 +154,8 @@ impl Editor {
     this: T, state: &Entity<InputState>, snapshot: &InputState, window: &mut Window,
   ) -> T {
     this
-      .when(!snapshot.disabled, |this| {
-        this.on_action(window.listener_for(state, InputState::escape))
-      })
-      .when(!snapshot.disabled && !snapshot.read_only, |this| {
+      .on_action(window.listener_for(state, InputState::escape))
+      .when(!snapshot.read_only, |this| {
         this
           .on_action(window.listener_for(state, InputState::backspace))
           .on_action(window.listener_for(state, InputState::delete))
@@ -237,28 +245,17 @@ impl_styled!(Editor);
 
 impl RenderOnce for Editor {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    // Write the runtime-updatable fields only when they changed: calling
-    // `update` (which notifies the entity) every frame invalidates the
-    // retained-render dependency and forces a repaint for no visible change.
-    let needs_update = {
-      let state = self.state.read(cx);
-      state.disabled != self.disabled || state.size != self.size
-    };
-    if needs_update {
-      self.state.update(cx, |state, _| {
-        state.disabled = self.disabled;
-        state.size = self.size;
-      });
+    let disabled = self.disabled || self.state.read(cx).disabled;
+    if !disabled && self.state.read(cx).size != self.size {
+      self.state.update(cx, |state, _| state.size = self.size);
     }
 
     let state = self.state.read(cx);
-    let focused = state.focus_handle.is_focused(window) && !state.disabled;
+    let focused = !disabled && state.focus_handle.is_focused(window);
     let gap_x = self.size.component_gap();
 
-    let bg = if state.disabled {
+    let bg = if disabled {
       crate::disabled_surface(cx.theme())
-    } else if state.language.is_some() {
-      cx.theme().editor_background
     } else {
       cx.theme().background
     };
@@ -268,15 +265,19 @@ impl RenderOnce for Editor {
     let input = div()
       .id(("input", self.state.entity_id()))
       .flex()
-      .key_context(CONTEXT)
-      .track_focus(&state.focus_handle.clone())
-      .tab_index(self.tab_index)
-      .map(|this| Self::bind_text_actions(this, &self.state, state, window))
+      .when(!disabled, |this| {
+        let this = this
+          .key_context(CONTEXT)
+          .track_focus(&state.focus_handle)
+          .tab_index(self.tab_index)
+          .cursor_text();
+        Self::bind_text_actions(this, &self.state, state, window)
+      })
+      .when(disabled, |this| this.cursor_not_allowed())
       .size_full()
       .line_height(self.size.text_line_height())
       .component_h(self.size)
       .text_size(self.size.text_size())
-      .cursor_text()
       .items_center()
       .h_auto()
       .when_some(self.height, |this, height| this.h(height))
@@ -286,7 +287,7 @@ impl RenderOnce for Editor {
           .rounded(self.size.component_radius())
           .when(self.bordered, |this| {
             this
-              .border_color(cx.theme().input)
+              .border_color(cx.theme().border)
               .border(self.size.component_border())
               .when(focused && self.focus_bordered, |this| {
                 this.border_color(cx.theme().focus_ring)
@@ -297,9 +298,9 @@ impl RenderOnce for Editor {
       .gap(gap_x)
       .refine_style(&self.style)
       .children(prefix)
-      .map(|this| this.child(Self::render_editor(&self.state, state)));
+      .child(Self::render_editor(&self.state, disabled, window, cx));
 
-    if !self.context_menu_enabled {
+    if disabled || !self.context_menu_enabled {
       return input.into_any_element();
     }
 

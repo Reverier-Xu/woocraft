@@ -168,12 +168,12 @@ pub trait RopeExt {
 
   /// Get the byte offset from the given line, column [`Position`] (0-based).
   ///
-  /// The column is in characters.
+  /// The column counts Unicode scalar values, not LSP UTF-16 code units.
   fn position_to_offset(&self, line_col: &Position) -> usize;
 
   /// Get the line, column [`Position`] (0-based) from the given byte offset.
   ///
-  /// The column is in characters.
+  /// The column counts Unicode scalar values, not LSP UTF-16 code units.
   fn offset_to_position(&self, offset: usize) -> Position;
 
   /// Get point (row, column) from the given byte offset.
@@ -415,6 +415,31 @@ impl RopeExt for Rope {
     let offset = self.clip_offset(offset, Bias::Right);
     self.slice(..offset).chars().count()
   }
+}
+
+/// LSP columns count UTF-16 code units and stop before LF, CR or CRLF.
+/// Clamp long columns to the line end, but never split a surrogate pair.
+fn lsp_position_to_offset(text: &Rope, position: Position) -> Option<usize> {
+  let row = position.line as usize;
+  let line = text.get_line(row, LineType::LF_CR)?;
+  let ending = line
+    .bytes_at(line.len())
+    .reversed()
+    .take_while(|b| matches!(b, b'\r' | b'\n'))
+    .count();
+  let column = (position.character as usize).min(line.len_utf16() - ending);
+  let byte = line.utf16_to_byte_idx(column);
+  if line.byte_to_utf16_idx(byte) != column {
+    return None;
+  }
+  Some(text.line_to_byte_idx(row, LineType::LF_CR) + byte)
+}
+
+pub(super) fn lsp_range_to_bytes(text: &Rope, range: lsp_types::Range) -> Option<Range<usize>> {
+  if range.start > range.end {
+    return None;
+  }
+  Some(lsp_position_to_offset(text, range.start)?..lsp_position_to_offset(text, range.end)?)
 }
 
 /// Length in bytes of the longest common prefix of two ropes.

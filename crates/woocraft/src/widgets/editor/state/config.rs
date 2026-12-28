@@ -19,7 +19,6 @@ impl InputState {
       focus_handle: focus_handle.clone(),
       text: "".into(),
       backend: None,
-      backend_revision: 0,
       backend_snapshot: None,
       highlighter: None,
       highlighter_revision: 0,
@@ -155,41 +154,35 @@ impl InputState {
     self
   }
 
-  /// Set an editor backend.
+  /// Use the backend's document instead of any [`Self::default_value`].
   pub fn backend(mut self, backend: impl EditorBackend + 'static) -> Self {
+    let snapshot = backend.snapshot();
     self.backend = Some(Box::new(backend));
-    self.backend_revision = 0;
-    if let Some(backend) = self.backend.as_ref() {
-      let snapshot = backend.snapshot();
-      self.text = snapshot.rope();
-      self.text_revision += 1;
-      self.backend_revision = backend.revision();
-      self.backend_snapshot = Some(snapshot);
-      self.highlighter = backend.create_highlighter();
-      self.highlighter_revision = 0;
-      self.text_wrapper.set_default_text(&self.text);
-      self.refresh_backend_highlighter(true, None);
-    }
+    self.highlighter = None;
+    self.highlighter_revision = 0;
+    let text = snapshot.rope();
+    self.install_snapshot(snapshot, text, None);
+    self.text_wrapper.set_default_text(&self.text);
     self
   }
 
-  /// Replace the current editor backend.
+  /// Start a new document, discarding undo history, selection and composition
+  /// even if the replacement backend initially has identical text.
   pub fn set_backend(
     &mut self, backend: impl EditorBackend + 'static, window: &mut Window, cx: &mut Context<Self>,
   ) {
+    self.invalidate_document_edits(None, cx);
     self.backend = Some(Box::new(backend));
-    self.backend_revision = 0;
     self.backend_snapshot = None;
     self.highlighter = None;
     self.highlighter_revision = 0;
-    self.sync_text_with_backend(true, None, window, cx);
+    self.sync_text_with_backend(window, cx);
     cx.notify();
   }
 
   /// Remove the current editor backend and switch back to direct rope state.
   pub fn clear_backend(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
     self.backend = None;
-    self.backend_revision = 0;
     self.backend_snapshot = None;
     self.highlighter = None;
     self.highlighter_revision = 0;
@@ -202,10 +195,7 @@ impl InputState {
   }
 
   pub(crate) fn current_backend_snapshot(&self) -> Option<Arc<dyn EditorSnapshot>> {
-    self
-      .backend_snapshot
-      .clone()
-      .or_else(|| self.backend.as_ref().map(|backend| backend.snapshot()))
+    self.backend_snapshot.clone()
   }
 
   /// Set whether this input is searchable. Default is false, and true for a
@@ -348,12 +338,18 @@ impl InputState {
   /// When read-only, write actions are disabled but navigation, selection,
   /// copy and select-all still work. The cursor is hidden.
   pub fn read_only(mut self, read_only: bool) -> Self {
+    if read_only {
+      self.finish_composition();
+    }
     self.read_only = read_only;
     self
   }
 
   /// Set the read-only state of the input field.
   pub fn set_read_only(&mut self, read_only: bool, _: &mut Window, cx: &mut Context<Self>) {
+    if read_only {
+      self.finish_composition();
+    }
     self.read_only = read_only;
     cx.notify();
   }
@@ -428,10 +424,12 @@ impl InputState {
     cx.notify();
   }
 
-  /// Disable the kernel (builder form): no edits, caret, or selection while
-  /// disabled. The [`crate::widgets::input::Input`] chrome has its own
-  /// `disabled` flag for the visual chrome; set both for a disabled field.
+  /// Disable editing across all views of this state. To disable a single
+  /// presentation without changing the shared kernel, disable its view.
   pub fn disabled(mut self, disabled: bool) -> Self {
+    if disabled {
+      self.finish_composition();
+    }
     self.disabled = disabled;
     self
   }
@@ -440,6 +438,9 @@ impl InputState {
   pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
     if self.disabled == disabled {
       return;
+    }
+    if disabled {
+      self.finish_composition();
     }
     self.disabled = disabled;
     cx.notify();
@@ -531,14 +532,15 @@ impl InputState {
     cx.notify();
   }
 
-  /// Set the default value of the input field.
+  /// Set the initial text unless a [`Self::backend`] supplies the document.
   pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
+    if self.backend.is_some() {
+      return self;
+    }
     let text: SharedString = value.into();
     self.text = Rope::from(text.as_str());
     self.text_revision += 1;
-    if let Some(diagnostics) = Some(&mut self.diagnostics) {
-      diagnostics.reset(&self.text)
-    }
+    self.diagnostics.reset(&self.text);
     if self.auto_grow.is_some() {
       self.text_wrapper.set_default_text(&self.text);
     }

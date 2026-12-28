@@ -10,7 +10,8 @@ use gpui::{
 
 use crate::{
   ActiveTheme, Disableable, Icon, IconName, ListItem, MenuExt as _, PopupMenu, RemsExt, Scrollbar,
-  Selectable, ShadowLevel, Size, StyleSized, StyledExt, TreeEntry, TreeItem, TreeModel,
+  ScrollbarHandle, Selectable, ShadowLevel, Size, StyleSized, StyledExt, TreeEntry, TreeItem,
+  TreeModel,
   actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
   h_flex,
   widgets::WheelRoute,
@@ -80,7 +81,7 @@ pub enum TreeEvent {
 #[derive(Clone)]
 pub(crate) struct DragTreeItem {
   pub(crate) entity_id: EntityId,
-  pub(crate) ix: usize,
+  pub(crate) item_id: SharedString,
   pub(crate) label: SharedString,
 }
 
@@ -132,12 +133,15 @@ pub struct TreeState {
   /// The index of the row that was right-clicked (used by context menu).
   right_clicked_ix: Option<usize>,
   right_clicked_blank: bool,
-  /// Whether multi-selection is enabled.
+  /// Compatibility mirror. Use [`Self::set_multi_selectable`] to change mode.
   pub multi_selectable: bool,
   /// Whether drag-to-reorder is enabled.
   pub draggable: bool,
-  /// Optional bottom gap for scrolling past the last element.
+  /// Default gap for scrolling past the last element.
   bottom_gap: Option<Pixels>,
+  /// Supplied by `Tree` on each render, including `None` to restore the
+  /// default.
+  view_bottom_gap: Option<Pixels>,
 }
 
 impl Focusable for TreeState {
@@ -162,14 +166,29 @@ impl TreeState {
       multi_selectable: false,
       draggable: false,
       bottom_gap: None,
+      view_bottom_gap: None,
     }
   }
 
   /// Enable or disable multi-selection mode (builder pattern).
   pub fn multi_selectable(mut self, enabled: bool) -> Self {
+    self.apply_multi_selectable(enabled);
+    self
+  }
+
+  fn apply_multi_selectable(&mut self, enabled: bool) {
     self.multi_selectable = enabled;
     self.model.set_multi_selectable(enabled);
-    self
+  }
+
+  /// Changing mode clears selection and emits [`TreeEvent::ClearSelection`].
+  pub fn set_multi_selectable(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    let changed = self.model.multi_selectable() != enabled;
+    self.apply_multi_selectable(enabled);
+    if changed {
+      cx.emit(TreeEvent::ClearSelection);
+      cx.notify();
+    }
   }
 
   /// Enable or disable drag-to-reorder (builder pattern).
@@ -198,6 +217,8 @@ impl TreeState {
 
   pub fn set_items(&mut self, items: impl Into<Vec<TreeItem>>, cx: &mut Context<Self>) {
     self.model.set_items(items);
+    self.right_clicked_ix = None;
+    self.right_clicked_blank = false;
     cx.notify();
   }
 
@@ -209,10 +230,14 @@ impl TreeState {
   /// [`set_items`](Self::set_items), which resets all state, this method:
   /// 1. Transfers expand/collapse state from old items to new items by ID.
   /// 2. Preserves single and multi selection by item ID.
-  /// 3. Leaves `right_clicked_ix` untouched, so an open context menu stays in
-  ///    place.
+  /// 3. Tracks the context menu target by ID while it remains selectable.
   pub fn update_items(&mut self, items: impl Into<Vec<TreeItem>>, cx: &mut Context<Self>) {
+    let target = self
+      .right_clicked_ix
+      .and_then(|ix| self.model.entry(ix))
+      .map(|entry| entry.item().id.clone());
     self.model.update_items(items);
+    self.right_clicked_ix = target.and_then(|id| self.model.selectable_index_by_id(&id));
     cx.notify();
   }
 
@@ -224,11 +249,13 @@ impl TreeState {
     self.model.selected_index()
   }
 
+  /// Synchronize selection without emitting a selection event.
   pub fn set_selected_index(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
     self.model.set_selected_index(ix);
     cx.notify();
   }
 
+  /// Synchronize selection by item ID without emitting a selection event.
   pub fn set_selected_item(&mut self, item: Option<&TreeItem>, cx: &mut Context<Self>) {
     self.model.set_selected_item(item);
     cx.notify();
@@ -271,6 +298,11 @@ impl TreeState {
     self.model.clear_selection();
     cx.emit(TreeEvent::ClearSelection);
     cx.notify();
+  }
+
+  /// Returns the selected indices in multi-select mode, in display order.
+  pub fn selected_indices(&self) -> &std::collections::BTreeSet<usize> {
+    self.model.selected_indices()
   }
 
   /// Returns all selected items in multi-select mode.
@@ -451,44 +483,32 @@ impl TreeState {
   }
 
   fn on_action_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-    if self.model.is_empty() {
-      return;
+    let end = self.model.selected_index().unwrap_or(0);
+    let ix = (0..end)
+      .rev()
+      .chain((end..self.model.len()).rev())
+      .find(|&ix| self.model.is_selectable(ix));
+    if let Some(ix) = ix {
+      self.set_selected_index(Some(ix), cx);
+      self.scroll_to_item(ix, gpui::ScrollStrategy::Top);
     }
-
-    let selected_ix = self.model.selected_index().unwrap_or(0);
-    let selected_ix = if selected_ix > 0 {
-      selected_ix - 1
-    } else {
-      self.model.len() - 1
-    };
-
-    self.model.set_selected_index(Some(selected_ix));
-    self
-      .scroll_handle
-      .scroll_to_item(selected_ix, gpui::ScrollStrategy::Top);
-    cx.notify();
   }
 
   fn on_action_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-    if self.model.is_empty() {
-      return;
+    let start = self.model.selected_index().map_or(0, |ix| ix + 1);
+    let ix = (start..self.model.len())
+      .chain(0..start)
+      .find(|&ix| self.model.is_selectable(ix));
+    if let Some(ix) = ix {
+      self.set_selected_index(Some(ix), cx);
+      self.scroll_to_item(ix, gpui::ScrollStrategy::Bottom);
     }
-
-    let selected_ix = self.model.selected_index().unwrap_or(0);
-    let selected_ix = if selected_ix + 1 < self.model.len() {
-      selected_ix + 1
-    } else {
-      0
-    };
-
-    self.model.set_selected_index(Some(selected_ix));
-    self
-      .scroll_handle
-      .scroll_to_item(selected_ix, gpui::ScrollStrategy::Bottom);
-    cx.notify();
   }
 
   fn on_entry_click(&mut self, ix: usize, ev: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    if !self.model.is_selectable(ix) {
+      return;
+    }
     // Double-click: emit event
     if ev.click_count() == 2 {
       cx.emit(TreeEvent::DoubleClicked(ix));
@@ -496,7 +516,7 @@ impl TreeState {
     }
 
     // Multi-selection modifiers
-    if self.multi_selectable {
+    if self.model.multi_selectable() {
       if ev.modifiers().secondary(cx) {
         // Ctrl/Cmd+Click: toggle individual item
         self.model.toggle_selected(ix);
@@ -511,35 +531,22 @@ impl TreeState {
         cx.notify();
         return;
       }
-      // Plain click in multi-mode: replace any multi-selection with just
-      // this item.
-      self.model.select_only(ix);
-    } else {
-      self.model.set_selected_index(Some(ix));
     }
+    self.model.select_only(ix);
     self.model.toggle_expand(ix);
     cx.emit(TreeEvent::Select(ix));
     cx.notify();
   }
 
   fn on_entry_right_click(
-    &mut self, ix: usize, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>,
+    &mut self, ix: usize, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>,
   ) {
     cx.stop_propagation();
-    let _ = ev;
-
-    let should_emit_select = !self.model.is_selected(ix) || self.model.selected_index() != Some(ix);
-
-    if self.multi_selectable {
-      if self.model.is_selected(ix) {
-        self.model.set_selected_index(Some(ix));
-      } else {
-        self.model.clear_selection();
-        self.model.toggle_selected(ix);
-      }
-    } else {
-      self.model.set_selected_index(Some(ix));
+    if !self.model.is_selectable(ix) {
+      return;
     }
+    let should_emit_select = self.model.selected_index() != Some(ix);
+    self.model.select_for_context_menu(ix);
 
     self.right_clicked_ix = Some(ix);
     self.right_clicked_blank = false;
@@ -558,26 +565,44 @@ impl TreeState {
     cx.notify();
   }
 
-  fn on_drop_item(&mut self, from_ix: usize, to_ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-    if from_ix == to_ix {
+  fn on_drop_item(
+    &mut self, drag: &DragTreeItem, target_id: &SharedString, cx: &mut Context<Self>,
+  ) {
+    if !self.draggable || drag.entity_id != cx.entity_id() || &drag.item_id == target_id {
       return;
     }
-    cx.emit(TreeEvent::MoveItem(from_ix, to_ix));
-    cx.notify();
+    // A refresh or expansion may have shifted either row since it was rendered.
+    if let Some(from_ix) = self.model.selectable_index_by_id(&drag.item_id)
+      && let Some(to_ix) = self.model.selectable_index_by_id(target_id)
+    {
+      cx.emit(TreeEvent::MoveItem(from_ix, to_ix));
+      cx.notify();
+    }
   }
 }
 
 impl Render for TreeState {
-  fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let render_item = self.render_item.clone();
     let entries_len = self.model.len();
     let draggable = self.draggable;
     let entity_id = cx.entity_id();
-    let bottom_gap = self.bottom_gap;
-    let list_len = if bottom_gap.is_some() {
-      entries_len + 1
+    let bottom_gap = self.view_bottom_gap.or(self.bottom_gap);
+    let row_height = self
+      .scroll_handle
+      .0
+      .borrow()
+      .base_handle
+      .bounds_for_item(0)
+      .map_or_else(
+        || Size::Medium.component_height().to_pixels(window.rem_size()),
+        |bounds| bounds.size.height,
+      );
+    let (tail_rows, padding) = crate::widgets::uniform_list_tail(bottom_gap, row_height);
+    let list_len = if entries_len == 0 {
+      0
     } else {
-      entries_len
+      entries_len.saturating_add(tail_rows)
     };
 
     uniform_list("entries", list_len, {
@@ -586,9 +611,7 @@ impl Render for TreeState {
         for ix in visible_range {
           // Render bottom gap placeholder
           if ix >= entries_len {
-            if let Some(gap) = bottom_gap {
-              items.push(div().h(gap).into_any_element());
-            }
+            items.push(div().h(row_height).into_any_element());
             continue;
           }
 
@@ -597,7 +620,7 @@ impl Render for TreeState {
           };
 
           let selected = state.model.is_selected(ix);
-          let disabled = entry.is_disabled();
+          let disabled = !state.model.is_selectable(ix);
           let content = (render_item)(ix, entry, selected, window, cx);
           let list_item = state.render_list_item(ix, entry, content, cx);
           let guides = state.render_guide_layers(ix, entry, cx);
@@ -623,11 +646,12 @@ impl Render for TreeState {
 
           // Drag-to-reorder support
           if draggable && !disabled {
+            let item_id = entry.item().id.clone();
             row = row
               .on_drag(
                 DragTreeItem {
                   entity_id,
-                  ix,
+                  item_id: item_id.clone(),
                   label: entry.item().label.clone(),
                 },
                 |drag, _, _, cx| {
@@ -636,13 +660,10 @@ impl Render for TreeState {
                 },
               )
               .drag_over::<DragTreeItem>(|this, _, _, cx| {
-                this.border_t_2().border_color(cx.theme().drag_border)
+                this.border_t_2().border_color(cx.theme().focus_ring)
               })
-              .on_drop(cx.listener(move |this, drag: &DragTreeItem, window, cx| {
-                if drag.entity_id != cx.entity_id() {
-                  return;
-                }
-                this.on_drop_item(drag.ix, ix, window, cx);
+              .on_drop(cx.listener(move |this, drag: &DragTreeItem, _, cx| {
+                this.on_drop_item(drag, &item_id, cx);
               }));
           }
 
@@ -660,6 +681,7 @@ impl Render for TreeState {
     )
     .flex_grow(1.)
     .size_full()
+    .pb(padding)
     .track_scroll(&self.scroll_handle.clone())
     .with_sizing_behavior(ListSizingBehavior::Auto)
   }
@@ -726,8 +748,7 @@ impl Tree {
     self
   }
 
-  /// Set a bottom gap (in pixels) so the user can scroll past the last
-  /// element.
+  /// Override the state's bottom gap (in pixels) for this view.
   pub fn bottom_gap(mut self, gap: impl Into<Pixels>) -> Self {
     self.bottom_gap = Some(gap.into());
     self
@@ -740,12 +761,6 @@ impl RenderOnce for Tree {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let focus_handle = self.state.read(cx).focus_handle.clone();
     let scroll_handle = self.state.read(cx).scroll_handle.clone();
-    let scroll_offset = scroll_handle.0.borrow().base_handle.offset();
-    let wheel_route = window
-      .use_keyed_state(self.id.clone(), cx, |_, _| WheelRoute::new(scroll_offset))
-      .read(cx)
-      .clone();
-    wheel_route.sync(scroll_offset);
     let wheel_scroll_handle = scroll_handle.clone();
 
     let render_item = self.render_item;
@@ -768,15 +783,12 @@ impl RenderOnce for Tree {
       ) {
         state.blank_context_menu_builder = blank_context_menu_builder;
       }
-      if bottom_gap.is_some() && state.bottom_gap != bottom_gap {
-        state.bottom_gap = bottom_gap;
-      }
+      state.view_bottom_gap = bottom_gap;
     });
 
     let tree_view = self.state.clone();
 
-    div()
-      .id(self.id)
+    WheelRoute::viewport(self.id, move || wheel_scroll_handle.offset())
       .key_context(CONTEXT)
       .track_focus(&focus_handle)
       .min_w_0()
@@ -790,12 +802,6 @@ impl RenderOnce for Tree {
       .size_full()
       .child(self.state)
       .refine_style(&self.style)
-      .on_scroll(move |_, _, cx| {
-        let offset = wheel_scroll_handle.0.borrow().base_handle.offset();
-        if wheel_route.moved(offset) {
-          cx.stop_propagation();
-        }
-      })
       .child(Scrollbar::vertical(&scroll_handle))
       .menu(move |menu, window, cx| {
         let state = tree_view.read(cx);

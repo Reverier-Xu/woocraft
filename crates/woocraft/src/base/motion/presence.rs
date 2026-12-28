@@ -1,6 +1,6 @@
 //! Mount/unmount lifecycle with enter and exit phases.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, ElementId, Window};
 
@@ -48,93 +48,91 @@ impl Presence {
   }
 
   pub fn sample(self, window: &mut Window, cx: &mut App) -> PresenceSample {
-    let id = ElementId::NamedChild(self.id.0.clone().into(), "__presence".into());
+    self.sample_with_phase_progress(window, cx).0
+  }
+
+  /// Also returns eased progress within the current phase, starting at zero
+  /// even when a reversal begins at partial visibility.
+  pub(crate) fn sample_with_phase_progress(
+    self, window: &mut Window, cx: &mut App,
+  ) -> (PresenceSample, f32) {
+    let id = ElementId::NamedChild(self.id.0.into(), "__presence".into());
     let now = cx.background_executor().now();
     let target = if self.present { 1.0 } else { 0.0 };
     let state = window.use_keyed_state(id, cx, |_, _| PresenceState {
       from: 0.0,
       target,
       started_at: now,
-      reversing_factor: 1.0,
-      duration: self.transition.duration,
+      transition: self.transition.clone(),
     });
-    let snapshot = *state.read(cx);
+    let snapshot = state.read(cx);
 
     if cx.reduce_motion() || self.transition.duration.is_zero() {
       if snapshot.from != target || snapshot.target != target {
         state.update(cx, |state, _| {
           state.from = target;
           state.target = target;
-          state.started_at = now;
-          state.reversing_factor = 1.0;
-          state.duration = self.transition.duration;
         });
       }
-      return stable_sample(self.present);
+      return (stable_sample(self.present), 1.0);
     }
 
-    let elapsed = now.saturating_duration_since(snapshot.started_at);
-    let (progress, status) = self.transition.progress(elapsed, snapshot.duration);
-    let sampled = interpolate(
-      snapshot.from,
-      snapshot.target,
-      self.transition.sample(progress),
-    );
-
-    let (progress, status) = if snapshot.target != target {
-      let reversing = target == snapshot.from;
-      let reversing_factor = if reversing {
-        (self.transition.sample(progress) * snapshot.reversing_factor
-          + (1.0 - snapshot.reversing_factor))
-          .clamp(0.0, 1.0)
-      } else {
-        1.0
+    // Sample the outgoing delay and easing before installing the new policy.
+    let mut sample = snapshot.sample(now);
+    if snapshot.target != target {
+      let from = sample.0.progress;
+      let mut transition = self.transition;
+      // Presence has only two endpoints, so the remaining distance is also
+      // the duration factor, even after multiple reversals.
+      transition.duration = transition.duration.mul_f32((target - from).abs().min(1.0));
+      let next = PresenceState {
+        from,
+        target,
+        started_at: now,
+        transition,
       };
-      // See the note on `Duration::mul_f32` in `super::transition_with_status`.
-      let duration = self.transition.duration.mul_f32(reversing_factor);
-      state.update(cx, |state, _| {
-        state.from = sampled;
-        state.target = target;
-        state.started_at = now;
-        state.reversing_factor = reversing_factor;
-        state.duration = duration;
-      });
-      let (initial, status) = self.transition.progress(Duration::ZERO, duration);
-      (
-        interpolate(sampled, target, self.transition.sample(initial)),
-        status,
-      )
-    } else {
-      (sampled, status)
-    };
+      sample = next.sample(now);
+      state.update(cx, |state, _| *state = next);
+    }
 
-    if matches!(status, MotionStatus::Delayed | MotionStatus::Running) {
+    if matches!(
+      sample.0.status,
+      MotionStatus::Delayed | MotionStatus::Running
+    ) {
       window.request_animation_frame();
     }
-
-    if status == MotionStatus::Finished {
-      stable_sample(self.present)
-    } else {
-      PresenceSample {
-        phase: if self.present {
-          PresencePhase::Entering
-        } else {
-          PresencePhase::Exiting
-        },
-        progress,
-        status,
-      }
-    }
+    sample
   }
 }
 
-#[derive(Clone, Copy)]
 struct PresenceState {
   from: f32,
   target: f32,
-  started_at: std::time::Instant,
-  reversing_factor: f32,
-  duration: Duration,
+  started_at: Instant,
+  transition: Transition,
+}
+
+impl PresenceState {
+  fn sample(&self, now: Instant) -> (PresenceSample, f32) {
+    let present = self.target == 1.0;
+    let elapsed = now.saturating_duration_since(self.started_at);
+    let (progress, status) = self.transition.progress(elapsed, self.transition.duration);
+    if self.from == self.target || status == MotionStatus::Finished {
+      return (stable_sample(present), 1.0);
+    }
+
+    let phase_progress = self.transition.sample(progress);
+    let sample = PresenceSample {
+      phase: if present {
+        PresencePhase::Entering
+      } else {
+        PresencePhase::Exiting
+      },
+      progress: interpolate(self.from, self.target, phase_progress),
+      status,
+    };
+    (sample, phase_progress)
+  }
 }
 
 fn stable_sample(present: bool) -> PresenceSample {

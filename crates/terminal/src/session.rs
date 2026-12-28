@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use anyhow::Result;
+use tracing::debug;
 use vte::ansi::Processor;
 
 use crate::{
@@ -28,7 +29,7 @@ pub struct TerminalSession {
 struct SessionInner {
   kind: SessionKind,
   term: Arc<TermLock>,
-  bounds: Mutex<TerminalBounds>,
+  bounds: Arc<Mutex<TerminalBounds>>,
   /// The event channel and the child lifecycle state, shared with the backend
   /// listener.
   lifecycle: Lifecycle,
@@ -58,7 +59,7 @@ enum SessionKind {
 struct SessionBase {
   events_rx: async_channel::Receiver<TerminalEvent>,
   lifecycle: Lifecycle,
-  bounds: TerminalBounds,
+  bounds: Arc<Mutex<TerminalBounds>>,
   listener: BackendListener,
   term: Arc<TermLock>,
   revision: Arc<AtomicU64>,
@@ -66,12 +67,11 @@ struct SessionBase {
 
 impl SessionBase {
   fn new(options: &SpawnOptions, bounds: TerminalBounds) -> Self {
-    let bounds = backend::normalize_terminal_bounds(bounds);
     let (lifecycle, events_rx) = Lifecycle::new();
     let bounds_shared = Arc::new(Mutex::new(bounds));
     let revision = Arc::new(AtomicU64::new(1));
 
-    let listener = BackendListener::new(lifecycle.clone(), bounds_shared, revision.clone());
+    let listener = BackendListener::new(lifecycle.clone(), bounds_shared.clone(), revision.clone());
     let term = backend::new_term(
       backend::term_config(options),
       bounds,
@@ -82,7 +82,7 @@ impl SessionBase {
     Self {
       events_rx,
       lifecycle,
-      bounds,
+      bounds: bounds_shared,
       listener,
       term,
       revision,
@@ -93,7 +93,7 @@ impl SessionBase {
     SessionInner {
       kind,
       term: self.term,
-      bounds: Mutex::new(self.bounds),
+      bounds: self.bounds,
       lifecycle: self.lifecycle,
       events_rx: self.events_rx,
       display_processor: Mutex::new(Processor::new()),
@@ -106,8 +106,11 @@ impl TerminalSession {
   /// Spawns a new PTY session.
   pub fn spawn(options: SpawnOptions, bounds: TerminalBounds) -> Result<Self> {
     let base = SessionBase::new(&options, bounds);
-    let (pty_tx, child_pid) =
-      backend::open_pty(&options, base.bounds, &base.listener, base.term.clone())?;
+    anyhow::ensure!(
+      !base.lifecycle.delivery_failed(),
+      "failed to start terminal event forwarder"
+    );
+    let (pty_tx, child_pid) = backend::open_pty(&options, &base.listener, base.term.clone())?;
     Ok(Self {
       inner: Arc::new(base.into_inner(SessionKind::Pty { pty_tx, child_pid })),
     })
@@ -124,9 +127,31 @@ impl TerminalSession {
     }
   }
 
-  /// Returns a receiver for the session's event stream.
+  /// Returns a handle to the session's **single-consumer** event stream.
+  ///
+  /// All calls and receiver clones share one queue, not a broadcast. Run
+  /// only one event pump at a time: competing readers split the events,
+  /// including protocol requests and exit notifications. If a view owns the
+  /// pump, observe its notifications rather than reading this queue too.
+  /// The blocking wait helpers inspect session state without taking events.
+  ///
+  /// Delivery is asynchronous, including after [`Self::feed_display`]. A
+  /// slow reader may see coalesced wakeups, bells, blink changes and title
+  /// updates. Clipboard operations, color queries and lifecycle events keep
+  /// their order. Drain the stream promptly: if a request cannot fit in
+  /// the bounded backlog, the session requests PTY shutdown and publishes
+  /// `ChildExit` and `Exit` after the accepted events. Check
+  /// [`Self::event_delivery_failed`] to distinguish this from normal exit.
   pub fn events(&self) -> async_channel::Receiver<TerminalEvent> {
     self.inner.events_rx.clone()
+  }
+
+  /// Whether the event forwarder failed to start or could not accept a
+  /// clipboard or color request (full backlog or disconnected forwarder).
+  /// This is observable before draining the events, including for a
+  /// display-only session. A failed stream cannot be resumed.
+  pub fn event_delivery_failed(&self) -> bool {
+    self.inner.lifecycle.delivery_failed()
   }
 
   /// Writes a string into the PTY.
@@ -146,8 +171,10 @@ impl TerminalSession {
   /// `Vec<u8>`, …) without forcing the caller to allocate: the owned copy
   /// required to hand the bytes to the PTY event loop is made once, here.
   pub fn write_pty(&self, bytes: impl AsRef<[u8]>) {
-    if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind {
-      pty_tx.notify(bytes);
+    if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind
+      && let Err(error) = pty_tx.notify(bytes.as_ref().to_vec())
+    {
+      debug!("failed to write to pty: {error}");
     }
   }
 
@@ -168,18 +195,25 @@ impl TerminalSession {
 
   /// Resizes the terminal viewport, updating the emulator and the PTY.
   pub fn resize(&self, bounds: TerminalBounds) {
-    let bounds = backend::normalize_terminal_bounds(bounds);
+    // Serialize the grid, CSI size replies and PTY resize messages. The
+    // parser already holds Term when it reads bounds: never lock in reverse.
+    let mut term = self.inner.term.lock();
+    term.resize(bounds);
     *self
       .inner
       .bounds
       .lock()
       .unwrap_or_else(PoisonError::into_inner) = bounds;
-    if let SessionKind::Pty { pty_tx, .. } = &self.inner.kind {
-      pty_tx.resize(bounds);
-    }
-    self.inner.term.lock().resize(bounds);
+    let result = match &self.inner.kind {
+      SessionKind::Pty { pty_tx, .. } => pty_tx.resize(bounds),
+      SessionKind::DisplayOnly => Ok(()),
+    };
     self.bump_revision();
+    drop(term);
     self.wake();
+    if let Err(error) = result {
+      debug!("failed to resize pty: {error}");
+    }
   }
 
   /// Scrolls the display, returning whether the viewport offset changed
@@ -227,12 +261,8 @@ impl TerminalSession {
     // frame) instead of a fresh revision stamped on stale cells. Relaxed
     // ordering suffices; the emulator lock orders the content itself.
     let revision = self.inner.revision.load(Ordering::Relaxed);
-    let bounds = *self
-      .inner
-      .bounds
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-    backend::make_content(&self.inner.term.lock(), &bounds, revision)
+    let term = self.inner.term.lock();
+    backend::make_content(&term, &self.bounds(), revision)
   }
 
   /// Renders the full terminal content (visible grid + scrollback) as text.
@@ -248,6 +278,13 @@ impl TerminalSession {
   /// Selects a range of cells with the given [`SelectionKind`] semantics.
   pub fn select(&self, start: Point, end: Point, kind: SelectionKind) {
     backend::set_selection(&mut self.inner.term.lock(), start, end, kind);
+    self.bump_revision();
+    self.wake();
+  }
+
+  /// Selects the entire live grid and scrollback, regardless of the viewport.
+  pub fn select_all(&self) {
+    backend::select_all(&mut self.inner.term.lock());
     self.bump_revision();
     self.wake();
   }
@@ -298,12 +335,17 @@ impl TerminalSession {
   /// Whether the child process is still running. Display-only sessions
   /// have no child and always report `false`.
   pub fn is_alive(&self) -> bool {
-    matches!(self.inner.kind, SessionKind::Pty { .. }) && !self.inner.lifecycle.has_exited()
+    matches!(self.inner.kind, SessionKind::Pty { .. }) && self.child_exit_status().is_none()
   }
 
   /// The exit status of the child process, once it has exited.
   pub fn child_exit_status(&self) -> Option<ChildStatus> {
     self.inner.lifecycle.status()
+  }
+
+  /// Normal exit drains the last PTY output after recording child status.
+  pub(crate) fn output_finished(&self) -> bool {
+    self.inner.lifecycle.finished()
   }
 
   /// Feeds raw output bytes directly into the emulator state, bypassing the
@@ -336,7 +378,7 @@ impl TerminalSession {
       return;
     };
     pty_tx.shutdown();
-    self.inner.lifecycle.finish_exit(None);
+    self.inner.lifecycle.finish_exit();
   }
 
   fn wake(&self) {

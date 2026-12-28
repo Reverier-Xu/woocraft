@@ -246,6 +246,8 @@ pub trait EditorContextMenuProvider {
 
 pub trait EditorBackend:
   EditorActionSink + EditorContextMenuProvider + EditorHighlighterProvider {
+  /// The current document revision. Every mutation must change this value,
+  /// and each snapshot must report the revision of the text it captured.
   fn revision(&self) -> u64;
 
   fn capabilities(&self) -> EditorBackendCapabilities {
@@ -288,6 +290,22 @@ pub trait EditorBackend:
     &mut self, _request: EditorBackendEditRequest,
   ) -> Result<EditorBackendEditResult, EditorEditError> {
     Err(EditorEditError::Unsupported)
+  }
+
+  /// Apply an editor request only to the revision its range was computed from
+  /// and return the resulting snapshot for layout and undo.
+  ///
+  /// The default suffices when edits are serialized on the UI thread. Backends
+  /// with concurrent writers must override this method to compare the revision,
+  /// apply the edit and capture its snapshot in one lock or transaction.
+  fn apply_edit_if_revision(
+    &mut self, expected_revision: u64, request: EditorBackendEditRequest,
+  ) -> Result<(EditorBackendEditResult, Arc<dyn EditorSnapshot>), EditorEditError> {
+    if self.revision() != expected_revision {
+      return Err(EditorEditError::Rejected("Stale document revision".into()));
+    }
+    let response = self.apply_edit(request)?;
+    Ok((response, self.snapshot()))
   }
 }
 

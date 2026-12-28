@@ -9,14 +9,15 @@ use std::{cmp::Ordering, sync::Arc};
 use alacritty_terminal::{
   grid::Dimensions as AlacDimensions,
   index::{Column, Line, Point as AlacPoint},
-  term::{TermMode, cell::Flags as AlacFlags},
+  term::{MIN_COLUMNS, TermMode, cell::Flags as AlacFlags},
 };
 pub use vte::ansi::{Color as CellColor, NamedColor, Rgb};
 
 /// A `line`/`column` position inside the terminal grid.
 ///
-/// `line` is relative to the visible viewport (`0` is the topmost visible
-/// line, negative values reach into the scrollback history).
+/// `line` is relative to the live screen (`0` is its first line, negative
+/// values reach into scrollback). Add [`Content::display_offset`] to get the
+/// viewport row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Point {
   pub line: i32,
@@ -463,14 +464,31 @@ pub struct TerminalBounds {
 }
 
 impl TerminalBounds {
-  /// Creates new bounds; values are normalized to at least one line/column
-  /// and one pixel per cell.
+  /// Creates bounds with at least one line and one pixel per cell. The grid
+  /// needs two columns for wide characters, even in a narrower viewport.
+  /// Both the PTY and CSI pixel-size replies multiply two `u16`s per axis,
+  /// so the cell counts and their pixel products must fit that type.
   pub const fn new(line_height: f32, cell_width: f32, columns: usize, lines: usize) -> Self {
+    const fn axis(size: f32, count: usize, minimum: usize) -> (f32, usize) {
+      const LIMIT: usize = u16::MAX as usize;
+      let size = size.max(1.0).min((LIMIT / minimum) as f32);
+      let maximum = LIMIT / size as usize;
+      let count = if count < minimum {
+        minimum
+      } else if count > maximum {
+        maximum
+      } else {
+        count
+      };
+      (size, count)
+    }
+    let (line_height, lines) = axis(line_height, lines, 1);
+    let (cell_width, columns) = axis(cell_width, columns, MIN_COLUMNS);
     Self {
-      line_height: if line_height < 1.0 { 1.0 } else { line_height },
-      cell_width: if cell_width < 1.0 { 1.0 } else { cell_width },
-      columns: if columns < 1 { 1 } else { columns },
-      lines: if lines < 1 { 1 } else { lines },
+      line_height,
+      cell_width,
+      columns,
+      lines,
     }
   }
 
@@ -600,9 +618,7 @@ impl Content {
 
   /// The cells of one viewport row (`0` is the topmost visible line).
   ///
-  /// Rows are viewport-relative: they move with scrollback, unlike
-  /// [`Point`] coordinates carried by the cells themselves, which are also
-  /// viewport-relative.
+  /// Rows are viewport-relative, unlike the grid [`Point`] of each cell.
   pub fn row(&self, row: usize) -> Option<&[IndexedCell]> {
     if row >= self.screen_lines {
       return None;

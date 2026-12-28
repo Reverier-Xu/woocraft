@@ -15,7 +15,7 @@
 //! assigns flags, and any flag can be changed afterwards.
 //!
 //! Based on the `Input` example from the `gpui` crate:
-//! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
+//! <https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs>
 use std::{
   cell::{Cell, RefCell},
   ops::Range,
@@ -104,7 +104,7 @@ const CURSOR_SCROLL_MARGIN_X: Pixels = px(24.0);
 /// this one's.
 fn scrollbar_chrome(theme: &crate::Theme, dragging: bool, hovered: bool) -> (Hsla, Hsla, Hsla) {
   if dragging || hovered {
-    (theme.state.active, theme.scrollbar, theme.border)
+    (theme.state.active, theme.overlay_track(), theme.border)
   } else {
     (theme.state.hover, theme.background, theme.border)
   }
@@ -489,7 +489,6 @@ pub struct InputState {
   pub(super) diagnostics: DiagnosticSet,
   pub(crate) text: Rope,
   pub(super) backend: Option<Box<dyn EditorBackend>>,
-  pub(super) backend_revision: u64,
   pub(super) backend_snapshot: Option<Arc<dyn EditorSnapshot>>,
   pub(super) highlighter: Option<Box<dyn EditorHighlighter>>,
   pub(super) highlighter_revision: u64,
@@ -711,14 +710,76 @@ impl Focusable for InputState {
   }
 }
 
-impl Render for InputState {
-  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    self.install_builtin_backend_if_needed();
-    self.sync_text_with_backend(false, None, window, cx);
-    if let Some(line_height) = self.last_layout.as_ref().map(|layout| layout.line_height) {
-      self.clamp_top_row(line_height);
+impl InputState {
+  /// The entity is the interactive view. A disabled mirror uses the same text
+  /// renderer without mounting a second copy of its focus and input handlers.
+  pub(crate) fn view(
+    state: &Entity<Self>, disabled: bool, window: &mut Window, cx: &mut App,
+  ) -> gpui::AnyElement {
+    if disabled {
+      state.update(cx, |state, cx| {
+        state.render_content(false, window, cx).into_any_element()
+      })
+    } else {
+      state.clone().into_any_element()
     }
-    self.sync_focus(window, cx);
+  }
+
+  fn defer_passive_cleanup(&self, window: &Window, cx: &mut Context<Self>) {
+    // Focus may already have moved elsewhere since the last interactive frame.
+    if self.focus_seen != Some(true)
+      && !self.focus_handle.is_focused(window)
+      && !self.selecting
+      && !self.scrollbar_dragging
+      && !self.blink_cursor.read(cx).is_active()
+    {
+      return;
+    }
+
+    // Wait for the new dispatch tree: an enabled sibling may still own this
+    // handle and its active composition or drag.
+    let state = cx.entity();
+    window.defer(cx, move |window, cx| {
+      let handle = &state.read(cx).focus_handle;
+      if handle.is_rendered(window) {
+        return;
+      }
+      if handle.is_focused(window) {
+        window.blur(cx);
+      }
+      state.update(cx, |state, cx| {
+        state.selecting = false;
+        state.scrollbar_dragging = false;
+        state.selected_word_range = None;
+        state.finish_composition();
+        state.sync_focus(window, cx);
+        // Programmatic focus can start the clock before the first render.
+        if state.blink_cursor.read(cx).is_active() {
+          state.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+        }
+      });
+    });
+  }
+
+  fn render_content(
+    &mut self, interactive: bool, window: &mut Window, cx: &mut Context<Self>,
+  ) -> impl IntoElement {
+    self.install_builtin_backend_if_needed();
+    self.sync_text_with_backend(window, cx);
+    if interactive {
+      if let Some(line_height) = self.last_layout.as_ref().map(|layout| layout.line_height) {
+        self.clamp_top_row(line_height);
+      }
+      self.sync_focus(window, cx);
+    } else {
+      self.defer_passive_cleanup(window, cx);
+      if let Some(panel) = &self.search_panel {
+        // The unmounted panel's fields don't get their own render pass.
+        for input in panel.read(cx).input_states() {
+          input.update(cx, |input, cx| input.defer_passive_cleanup(window, cx));
+        }
+      }
+    }
     div()
       .id("input-state")
       .flex_1()
@@ -734,22 +795,26 @@ impl Render for InputState {
           .size_full()
           .min_w_0()
           .min_h_0()
-          .child(
-            div().flex_1().min_w_0().min_h_0().child(
-              ViewportElement::new(cx.entity().clone()).placeholder(self.placeholder.clone()),
-            ),
-          )
-          .when(self.vertical_scrollbar, |this| {
+          .child(div().flex_1().min_w_0().min_h_0().child(
+            ViewportElement::new(cx.entity(), interactive).placeholder(self.placeholder.clone()),
+          ))
+          .when(interactive && self.vertical_scrollbar, |this| {
             this.child(self.render_vertical_scrollbar(window, cx))
           }),
       )
-      // The horizontal bar floats over the text rather than taking a row of
-      // its own: a scroll region that shrinks when a bar appears reflows the
-      // text and changes the wrap points, which is exactly what no-wrap mode
-      // is trying to avoid.
-      .children(self.render_horizontal_scrollbar(window, cx))
-      .children(self.diagnostic_popover.clone())
-      .children(self.context_menu.as_ref().map(|menu| menu.render()))
-      .children(self.hover_popover.clone())
+      .when(interactive, |this| {
+        // The horizontal bar floats over the text so it cannot reflow it.
+        this
+          .children(self.render_horizontal_scrollbar(window, cx))
+          .children(self.diagnostic_popover.clone())
+          .children(self.context_menu.as_ref().map(|menu| menu.render()))
+          .children(self.hover_popover.clone())
+      })
+  }
+}
+
+impl Render for InputState {
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    self.render_content(!self.disabled, window, cx)
   }
 }

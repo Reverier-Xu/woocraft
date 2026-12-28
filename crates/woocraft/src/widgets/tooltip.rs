@@ -65,7 +65,7 @@ impl Tooltip {
   /// consumes entity-backed views, so *a* per-hover entity is unavoidable.
   /// Everything expensive is resolved here instead of inside that entity: the
   /// boxed action is consumed for a one-time keymap scan and then dropped, so
-  /// the backing [`TooltipView`] is an immutable shell that merely paints
+  /// the backing `TooltipView` is an immutable shell that merely paints
   /// precomputed data on the (rare) frames it re-renders.
   pub fn build(mut self, window: &mut Window, cx: &mut App) -> AnyView {
     // Resolve the key binding eagerly: the tooltip content is immutable for

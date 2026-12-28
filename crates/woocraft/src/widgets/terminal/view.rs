@@ -1,12 +1,17 @@
 //! The terminal view entity: hosts a [`TerminalSession`] and drives it with
 //! GPUI-native tasks.
 
-use std::time::{Duration, Instant};
+use std::{
+  future::poll_fn,
+  pin::pin,
+  task::{Poll, ready},
+  time::{Duration, Instant},
+};
 
 use gpui::{
   App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-  IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window,
-  div, px,
+  IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _, Task,
+  Window, div, px,
 };
 use woocraft_terminal::{
   ChildStatus, CursorShape, Modes, Point as GridPoint, ScrollKind, SelectionKind, TerminalEvent,
@@ -24,7 +29,7 @@ use super::{
     scroll_reports,
   },
 };
-use crate::ActiveTheme as _;
+use crate::{ActiveTheme as _, duration::ANIMATION_FRAME};
 
 /// Interval between cursor blink toggles while blinking is active.
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -57,8 +62,9 @@ pub enum TerminalViewEvent {
   Bell,
   /// The application stored text into the clipboard (OSC 52).
   ClipboardStored(String),
-  /// The child process exited. The status is `None` when the session was
-  /// shut down before reporting one.
+  /// The session ended. An exit code or signal is reported as `Some`;
+  /// [`ChildStatus::Unavailable`] maps to `None`, for example when the
+  /// session was shut down before the child reported a status.
   Exit(Option<ChildStatus>),
   /// The link under the pointer changed. `None` leaves all links.
   HoveredLinkChanged(Option<GridLink>),
@@ -77,7 +83,9 @@ pub struct TerminalViewOptions {
   /// Overrides the rendered cursor shape. `None` follows the application
   /// (DECSCUSR). An application-hidden cursor always stays hidden.
   pub cursor_shape: Option<CursorShape>,
-  /// Overrides the cursor blink cadence. `None` uses the 500ms default.
+  /// Overrides the cursor blink cadence. `None` uses the 500ms default;
+  /// [`Duration::ZERO`] disables blinking. Nonzero intervals shorter than
+  /// one animation frame are rounded up to one frame.
   pub cursor_blink_interval: Option<Duration>,
   /// Whether registered providers' links are underlined at all times (the
   /// hover cursor and click behavior are always active). Default: true.
@@ -101,7 +109,7 @@ impl TerminalViewOptions {
     self
   }
 
-  /// Overrides the cursor blink cadence.
+  /// Overrides the cursor blink cadence. [`Duration::ZERO`] disables blinking.
   pub fn with_cursor_blink_interval(mut self, interval: Duration) -> Self {
     self.cursor_blink_interval = Some(interval);
     self
@@ -115,8 +123,15 @@ impl TerminalViewOptions {
 }
 
 /// A GPUI view rendering a terminal session.
+///
+/// The view must be the sole consumer of [`TerminalSession::events`], including
+/// across session clones. Receivers compete for events, including requests that
+/// require a PTY reply. Subscribe to [`TerminalViewEvent`] to observe the view.
 pub struct TerminalView {
   session: TerminalSession,
+  /// Cancel pending receives even if the session outlives the view.
+  _event_task: Task<()>,
+  exit_reported: bool,
   focus: FocusHandle,
   /// The latest content snapshot, refreshed during element prepaint. Shared
   /// via `Arc` so the element can build this frame's layout from the same
@@ -130,6 +145,7 @@ pub struct TerminalView {
   /// cursor (the IME anchor stays put). Always `true` while blinking is
   /// paused or disabled, so the cursor then renders constantly.
   pub(crate) cursor_visible: bool,
+  _blink_task: Task<()>,
   /// Wakes the single long-lived blink task after `blink_deadline` changes.
   /// Bounded capacity: a queued wake makes further sends redundant.
   blink_wake: async_channel::Sender<()>,
@@ -190,95 +206,91 @@ impl TerminalView {
     let focus_out = cx.on_focus_out(&focus, window, Self::focus_out);
 
     let events = session.events();
-    cx.spawn(async move |this, cx| {
+    let event_task = cx.spawn(async move |this, cx| {
       // Process the first event immediately for low latency, then coalesce
       // everything that arrives during the batch window before notifying.
       loop {
-        let Ok(event) = events.recv().await else {
-          return;
-        };
-        let mut exited = false;
-        let Ok(()) = this.update(cx, |view, cx| exited = view.process_event(event, cx)) else {
-          return;
-        };
-        if exited {
+        // GPUI can defer entity destruction after the last handle drops. Only
+        // dequeue with a live view, but never hold it across a pending receive.
+        let mut recv = pin!(events.recv());
+        let done = poll_fn(|task_cx| {
+          let Some(view) = this.upgrade() else {
+            return Poll::Ready(true);
+          };
+          let Ok(event) = ready!(recv.as_mut().poll(task_cx)) else {
+            return Poll::Ready(true);
+          };
+          Poll::Ready(view.update(cx, |view, cx| view.process_event(event, cx)))
+        })
+        .await;
+        if done {
           return;
         }
 
         cx.background_executor().timer(EVENT_BATCH_INTERVAL).await;
 
-        let mut batch = Vec::new();
-        loop {
-          match events.try_recv() {
-            Ok(event) => batch.push(event),
-            Err(async_channel::TryRecvError::Empty) => break,
-            Err(async_channel::TryRecvError::Closed) => return,
+        // Limit the batch to the current backlog even if the producer keeps
+        // refilling it. A dropped view leaves the backlog for its successor.
+        let Ok(false) = this.update(cx, |view, cx| {
+          for _ in 0..events.len() {
+            let Ok(event) = events.try_recv() else { break };
+            if view.process_event(event, cx) {
+              return true;
+            }
           }
-        }
-        let mut exited = false;
-        let Ok(()) = this.update(cx, |view, cx| {
-          for event in batch {
-            exited |= view.process_event(event, cx);
-          }
+          false
         }) else {
           return;
         };
-        if exited {
-          return;
-        }
       }
-    })
-    .detach();
+    });
 
-    // The single long-lived blink task: parked on `blink_wake` while blinking
-    // is paused or disabled, sleeping toward `blink_deadline` while active.
-    // Re-arming only moves the deadline, so keystrokes never spawn new tasks.
     let (blink_wake, blink_wake_rx) = async_channel::bounded::<()>(1);
-    cx.spawn(async move |this, cx| {
+    let blink_task = cx.spawn(async move |this, cx| {
       loop {
-        // Park until blinking is (re)armed; the sender dies with the view.
-        if blink_wake_rx.recv().await.is_err() {
+        // Both timer expiry and reconfiguration recheck the live deadline.
+        let Ok(delay) = this.update(cx, |view, cx| {
+          let now = Instant::now();
+          if view.blink_deadline.is_some_and(|deadline| deadline <= now) {
+            view.blink_deadline = view.next_blink_deadline();
+            view.cursor_visible = !view.cursor_visible;
+            cx.notify();
+          }
+          view
+            .blink_deadline
+            .map(|deadline| deadline.saturating_duration_since(now))
+        }) else {
+          return;
+        };
+
+        let mut wake = pin!(blink_wake_rx.recv());
+        let result = if let Some(delay) = delay {
+          let mut timer = pin!(cx.background_executor().timer(delay));
+          poll_fn(|cx| match wake.as_mut().poll(cx) {
+            Poll::Pending => timer.as_mut().poll(cx).map(Ok),
+            ready => ready,
+          })
+          .await
+        } else {
+          wake.await
+        };
+        if result.is_err() {
           return;
         }
-        loop {
-          let Ok(deadline) = this.update(cx, |view, _| view.blink_deadline) else {
-            return;
-          };
-          let Some(deadline) = deadline else {
-            break;
-          };
-          let now = Instant::now();
-          if deadline > now {
-            cx.background_executor().timer(deadline - now).await;
-            continue;
-          }
-          let Ok(()) = this.update(cx, |view, cx| {
-            // Re-checked under the lock: the deadline may have been moved or
-            // disarmed while we slept.
-            if view
-              .blink_deadline
-              .is_some_and(|deadline| deadline <= Instant::now())
-            {
-              view.blink_deadline = Some(Instant::now() + view.blink_interval());
-              view.cursor_visible = !view.cursor_visible;
-              cx.notify();
-            }
-          }) else {
-            return;
-          };
-        }
       }
-    })
-    .detach();
+    });
 
     Self {
       session,
+      _event_task: event_task,
+      exit_reported: false,
       focus,
       content: std::sync::Arc::new(woocraft_terminal::Content::empty()),
       title: None,
       marked_text: None,
       blinking_terminal_enabled: false,
       cursor_visible: true,
+      _blink_task: blink_task,
       blink_wake,
       blink_deadline: None,
       font_family: None,
@@ -325,7 +337,11 @@ impl TerminalView {
     if self.view_options == options {
       return;
     }
+    let cadence_changed = self.view_options.cursor_blink_interval != options.cursor_blink_interval;
     self.view_options = options;
+    if cadence_changed {
+      self.start_blink();
+    }
     cx.notify();
   }
 
@@ -418,16 +434,7 @@ impl TerminalView {
 
   /// Selects the entire terminal content, including scrollback.
   pub fn select_all(&mut self, cx: &mut Context<Self>) {
-    let content = &self.content;
-    let topmost =
-      content.display_offset as i32 - (content.total_lines - content.screen_lines) as i32;
-    let end = GridPoint::new(
-      content.screen_lines as i32 - 1 - content.display_offset as i32,
-      content.columns.saturating_sub(1),
-    );
-    self
-      .session
-      .select(GridPoint::new(topmost, 0), end, SelectionKind::Characters);
+    self.session.select_all();
     cx.notify();
   }
 
@@ -504,14 +511,13 @@ impl TerminalView {
         cx.notify();
       }
       TerminalEvent::ChildExit(status) => {
-        cx.emit(TerminalViewEvent::Exit(Some(status)));
+        self.report_exit(Some(status), cx);
         cx.notify();
       }
       TerminalEvent::Exit => {
-        // ChildExit normally reports the status first; emit a bare exit only
-        // when it did not.
-        if self.session.child_exit_status().is_none() {
-          cx.emit(TerminalViewEvent::Exit(None));
+        // A previous consumer may already have received ChildExit.
+        if !self.exit_reported {
+          self.report_exit(self.session.child_exit_status(), cx);
         }
         cx.notify();
         return true;
@@ -520,14 +526,25 @@ impl TerminalView {
     false
   }
 
+  fn report_exit(&mut self, status: Option<ChildStatus>, cx: &mut Context<Self>) {
+    self.exit_reported = true;
+    let status = status.filter(|status| *status != ChildStatus::Unavailable);
+    cx.emit(TerminalViewEvent::Exit(status));
+  }
+
   /// Re-arms the blink loop; the cursor stays visible until the next toggle.
   /// Reuses the long-lived blink task: only its deadline moves.
   fn start_blink(&mut self) {
     self.cursor_visible = true;
-    self.blink_deadline = self
-      .blinking_terminal_enabled
-      .then(|| Instant::now() + self.blink_interval());
-    // Bounded(1): a queued wake makes further sends redundant.
+    let previous = self.blink_deadline;
+    self.blink_deadline = self.next_blink_deadline();
+    // Typing postpones the toggle. The existing timer will recheck it, so
+    // don't register a new timer for every keystroke.
+    if let (Some(old), Some(new)) = (previous, self.blink_deadline)
+      && new >= old
+    {
+      return;
+    }
     let _ = self.blink_wake.try_send(());
   }
 
@@ -538,12 +555,18 @@ impl TerminalView {
     }
   }
 
-  /// The configured cursor blink cadence.
-  fn blink_interval(&self) -> Duration {
-    self
+  /// A zero interval must park the task, not schedule an immediately due
+  /// toggle.
+  fn next_blink_deadline(&self) -> Option<Instant> {
+    let interval = self
       .view_options
       .cursor_blink_interval
-      .unwrap_or(CURSOR_BLINK_INTERVAL)
+      .unwrap_or(CURSOR_BLINK_INTERVAL);
+    if !self.blinking_terminal_enabled || interval.is_zero() {
+      return None;
+    }
+    // Sub-frame intervals can expire mid-update and starve the UI.
+    Instant::now().checked_add(interval.max(ANIMATION_FRAME))
   }
 
   fn focus_in(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

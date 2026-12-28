@@ -40,8 +40,6 @@ struct DemoListDelegate {
   filtered_indices: Vec<Vec<usize>>,
   current_page: usize,
   page_size: usize,
-  selected: Option<IndexPath>,
-  right_clicked: Option<IndexPath>,
   confirmed: Option<IndexPath>,
   loading: bool,
 }
@@ -143,8 +141,6 @@ impl DemoListDelegate {
       filtered_indices,
       current_page: 1,
       page_size: 3,
-      selected: None,
-      right_clicked: None,
       confirmed: None,
       loading: false,
     }
@@ -185,23 +181,8 @@ impl DemoListDelegate {
     (start, end, total)
   }
 
-  fn selected_summary(&self) -> String {
-    self
-      .selected
-      .map(|ix| format!("{}:{}", ix.section, ix.row))
-      .unwrap_or_else(|| "None".to_string())
-  }
-
-  fn right_clicked_summary(&self) -> String {
-    self
-      .right_clicked
-      .map(|ix| format!("{}:{}", ix.section, ix.row))
-      .unwrap_or_else(|| "None".to_string())
-  }
-
-  fn confirmed_summary(&self) -> String {
-    self
-      .confirmed
+  fn index_summary(index: Option<IndexPath>) -> String {
+    index
       .map(|ix| format!("{}:{}", ix.section, ix.row))
       .unwrap_or_else(|| "None".to_string())
   }
@@ -328,22 +309,11 @@ impl ListDelegate for DemoListDelegate {
     self.loading
   }
 
-  fn set_selected_index(
-    &mut self, ix: Option<IndexPath>, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
+  fn confirm_at(
+    &mut self, ix: IndexPath, _secondary: bool, _window: &mut Window,
+    _cx: &mut Context<ListState<Self>>,
   ) {
-    self.selected = ix;
-  }
-
-  fn set_right_clicked_index(
-    &mut self, ix: Option<IndexPath>, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
-  ) {
-    self.right_clicked = ix;
-  }
-
-  fn confirm(
-    &mut self, _secondary: bool, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
-  ) {
-    self.confirmed = self.selected;
+    self.confirmed = Some(ix);
   }
 
   fn has_more(&self, _cx: &App) -> bool {
@@ -1407,9 +1377,9 @@ impl ControlsWindow {
       let list_state = self.list_state.read(cx);
       let delegate = list_state.delegate();
       (
-        delegate.selected_summary(),
-        delegate.right_clicked_summary(),
-        delegate.confirmed_summary(),
+        DemoListDelegate::index_summary(list_state.selected_index()),
+        DemoListDelegate::index_summary(list_state.right_clicked_index()),
+        DemoListDelegate::index_summary(delegate.confirmed),
         delegate.is_loading(),
         delegate.current_page(),
         delegate.total_pages(),

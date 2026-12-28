@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use gpui::{
-  Action, Anchor, AnchoredPositionMode, AnyElement, App, AppContext, AsKeystroke, Bounds,
-  ClickEvent, Context, DismissEvent, Edges, Entity, EventEmitter, FocusHandle, Focusable,
-  InteractiveElement, IntoElement, KeyBinding, Keystroke, MouseDownEvent, OwnedMenuItem,
-  ParentElement, Pixels, Point, Rems, Render, ScrollHandle, SharedString, Styled, Subscription,
-  WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder, px, rems,
+  Action, Anchor, AnyElement, App, AppContext, AsKeystroke, Bounds, ClickEvent, Context,
+  DismissEvent, Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+  IntoElement, KeyBinding, Keystroke, MouseDownEvent, OwnedMenuItem, ParentElement, Pixels, Point,
+  Rems, Render, ScrollHandle, SharedString, Styled, Subscription, WeakEntity, Window, anchored,
+  deferred, div, prelude::FluentBuilder, px, rems,
 };
 
 use crate::{
@@ -30,7 +30,7 @@ const DEFAULT_MAX_HEIGHT: Rems = rems(28.);
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type ElementRenderer = dyn Fn(&mut Window, &mut App) -> AnyElement;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Side {
   Left,
   Right,
@@ -313,22 +313,18 @@ pub struct PopupMenu {
   pub(crate) bounds: Bounds<Pixels>,
   size: Size,
   check_side: Side,
-  self_entity: WeakEntity<Self>,
 
   /// The parent menu of this menu, if this is a submenu
   parent_menu: Option<WeakEntity<Self>>,
   external_link_icon: bool,
   scroll_handle: ScrollHandle,
-  // This will update on render
-  submenu_anchor: (Anchor, Point<Pixels>),
   // Item bounds in window coordinates, updated on prepaint.
   item_bounds: Vec<Bounds<Pixels>>,
-  // Resolved key strokes for `Item` items, filled lazily on the first render.
-  // The item list and the action context are fixed once the menu is built, so
-  // a length mismatch with `menu_items` is the only invalidation needed.
+  // Resolved lazily on render and invalidated when a submenu is activated,
+  // since a shared submenu may inherit a different action context each time.
   key_bindings: Vec<Option<Keystroke>>,
 
-  _subscriptions: Vec<Subscription>,
+  _focus_out: Option<Subscription>,
 }
 
 impl PopupMenu {
@@ -336,7 +332,6 @@ impl PopupMenu {
     Self {
       focus_handle: cx.focus_handle(),
       action_context: None,
-      self_entity: cx.entity().downgrade(),
       parent_menu: None,
       menu_items: Vec::new(),
       selected_index: None,
@@ -348,10 +343,9 @@ impl PopupMenu {
       scroll_handle: ScrollHandle::default(),
       external_link_icon: true,
       size: Size::default(),
-      submenu_anchor: (Anchor::TopLeft, Point::default()),
       item_bounds: vec![],
       key_bindings: vec![],
-      _subscriptions: vec![],
+      _focus_out: None,
     }
   }
 
@@ -362,6 +356,35 @@ impl PopupMenu {
     cx.new(|cx| f(Self::new(cx), window, cx))
   }
 
+  // Only the root observes focus leaving the whole menu tree.
+  pub(super) fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self._focus_out = Some(
+      cx.on_focus_out(&self.focus_handle, window, |menu, _, window, cx| {
+        // GPUI also reports focus-out on deactivation. Restore the target only
+        // if the menu still owns focus, never over a dialog or another control.
+        if !window.is_window_active()
+          && let Some(target) = menu.focused_action_target(window, cx)
+        {
+          target.focus(window, cx);
+        }
+        cx.emit(DismissEvent);
+      }),
+    );
+    self.focus_handle.focus(window, cx);
+  }
+
+  // Follow the focused branch, not a submenu merely opened by hovering.
+  // A nearer explicit action context overrides the one inherited from above.
+  fn focused_action_target(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+    if !self.focus_handle.contains_focused(window, cx) {
+      return None;
+    }
+    self
+      .active_submenu()
+      .and_then(|child| child.read(cx).focused_action_target(window, cx))
+      .or_else(|| self.action_context.clone())
+  }
+
   /// Set the focus handle of the entity that handles actions.
   ///
   /// Focus returns to this handle when the menu is dismissed, and actions are
@@ -369,6 +392,19 @@ impl PopupMenu {
   pub fn action_context(mut self, handle: FocusHandle) -> Self {
     self.action_context = Some(handle);
     self
+  }
+
+  // Resolve after construction so a context supplied after `.submenu(...)`
+  // still applies, and a nearer explicit override wins at any depth.
+  fn action_target(&self, cx: &App) -> Option<FocusHandle> {
+    self.action_context.clone().or_else(|| {
+      self
+        .parent_menu
+        .as_ref()?
+        .upgrade()?
+        .read(cx)
+        .action_target(cx)
+    })
   }
 
   /// Set min width of the popup menu, default is 16em.
@@ -603,10 +639,6 @@ impl PopupMenu {
     f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
   ) -> Self {
     let submenu = PopupMenu::build(window, cx, f);
-    let parent_menu = self.self_entity.clone();
-    submenu.update(cx, |view, _| {
-      view.parent_menu = Some(parent_menu);
-    });
 
     self
       .menu_items
@@ -670,7 +702,11 @@ impl PopupMenu {
       && let Some(item) = self.menu_items.get(ix)
     {
       return match item {
-        PopupMenuItem::Submenu { menu, .. } => Some(menu.clone()),
+        PopupMenuItem::Submenu {
+          menu,
+          disabled: false,
+          ..
+        } => Some(menu.clone()),
         _ => None,
       };
     }
@@ -682,7 +718,7 @@ impl PopupMenu {
     self.menu_items.is_empty()
   }
 
-  fn clickable_menu_items(&self) -> impl Iterator<Item = (usize, &PopupMenuItem)> {
+  fn clickable_menu_items(&self) -> impl DoubleEndedIterator<Item = (usize, &PopupMenuItem)> {
     self
       .menu_items
       .iter()
@@ -709,7 +745,10 @@ impl PopupMenu {
       | PopupMenuItem::ElementItem {
         handler, action, ..
       },
-    ) = self.menu_items.get(index)
+    ) = self
+      .menu_items
+      .get(index)
+      .filter(|item| item.is_clickable())
     {
       if let Some(handler) = handler {
         handler(&ClickEvent::default(), window, cx);
@@ -724,7 +763,7 @@ impl PopupMenu {
   fn dispatch_confirm_action(
     &self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    if let Some(context) = self.action_context.as_ref() {
+    if let Some(context) = self.action_target(cx) {
       context.focus(window, cx);
       context.dispatch_action(action, window, cx);
       return;
@@ -733,194 +772,152 @@ impl PopupMenu {
     window.dispatch_action(action.boxed_clone(), cx);
   }
 
-  fn set_selected_index(&mut self, ix: usize, cx: &mut Context<Self>) {
-    if self.selected_index != Some(ix) {
-      self.selected_index = Some(ix);
-      self.scroll_handle.scroll_to_item(ix);
+  fn select_item(&mut self, ix: usize, cx: &mut Context<Self>) {
+    self.selected_index = Some(ix);
+    // A prebuilt submenu can be shared. Only the menu opening it owns its
+    // action and dismissal chain, regardless of which parent was built last.
+    if let Some(submenu) = self.active_submenu() {
+      let parent = cx.weak_entity();
+      submenu.update(cx, |child, _| {
+        child.parent_menu = Some(parent);
+        child.selected_index = None;
+        child.key_bindings.clear();
+      });
+    }
+    cx.notify();
+  }
+
+  fn hover_item(&mut self, ix: usize, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+    if hovered && self.selected_index != Some(ix) {
+      // Replacing a keyboard-focused submenu removes its focus handle from
+      // the tree. Keep focus inside the menu before unmounting that branch.
+      if let Some(child) = self.active_submenu()
+        && child.focus_handle(cx).contains_focused(window, cx)
+      {
+        self.focus_handle.focus(window, cx);
+      }
+      self.select_item(ix, cx);
+    } else if !hovered && self.selected_index == Some(ix) && self.active_submenu().is_none() {
+      // Submenus stay open while the pointer moves into their children.
+      self.selected_index = None;
       cx.notify();
+    }
+  }
+
+  fn select_and_scroll_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+    if self.selected_index != Some(ix) {
+      self.select_item(ix, cx);
+      self.scroll_handle.scroll_to_item(ix);
     }
   }
 
   fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
     cx.stop_propagation();
-    let ix = self.selected_index.unwrap_or(0);
-
-    if let Some((prev_ix, _)) = self
-      .menu_items
-      .iter()
-      .enumerate()
+    let previous = self
+      .clickable_menu_items()
       .rev()
-      .find(|(i, item)| *i < ix && item.is_clickable())
-    {
-      self.set_selected_index(prev_ix, cx);
-      return;
-    }
-
-    // Wrap to the last clickable item; keep the selection unchanged when the
-    // menu has no clickable item at all.
-    if let Some((last_ix, _)) = self.clickable_menu_items().last() {
-      self.set_selected_index(last_ix, cx);
+      .find(|(ix, _)| self.selected_index.is_none_or(|selected| *ix < selected))
+      .or_else(|| self.clickable_menu_items().next_back())
+      .map(|(ix, _)| ix);
+    if let Some(ix) = previous {
+      self.select_and_scroll_to(ix, cx);
     }
   }
 
   fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
     cx.stop_propagation();
-    let Some(ix) = self.selected_index else {
-      // Start from the first item; keep `None` when no clickable item exists.
-      if self.clickable_menu_items().next().is_some() {
-        self.set_selected_index(0, cx);
-      }
-      return;
-    };
-
-    if let Some((next_ix, _)) = self
-      .menu_items
-      .iter()
-      .enumerate()
-      .find(|(i, item)| *i > ix && item.is_clickable())
-    {
-      self.set_selected_index(next_ix, cx);
-      return;
-    }
-
-    // Wrap to the first item; keep the selection unchanged when the menu has
-    // no clickable item at all.
-    if self.clickable_menu_items().next().is_some() {
-      self.set_selected_index(0, cx);
+    let next = self
+      .clickable_menu_items()
+      .find(|(ix, _)| self.selected_index.is_none_or(|selected| *ix > selected))
+      .or_else(|| self.clickable_menu_items().next())
+      .map(|(ix, _)| ix);
+    if let Some(ix) = next {
+      self.select_and_scroll_to(ix, cx);
     }
   }
 
   fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-    let handled = if matches!(self.submenu_anchor.0, Anchor::TopLeft | Anchor::BottomLeft) {
-      self.unselect_submenu(window, cx)
-    } else {
-      self.select_submenu(window, cx)
-    };
-
-    if self.parent_side(cx).is_left() {
-      self.focus_parent_menu(window, cx);
-    }
-
-    if handled {
-      return;
-    }
-
-    // For parent AppMenuBar to handle.
-    if self.parent_menu.is_none() {
-      cx.propagate();
-    }
+    self.select_horizontal(Side::Left, window, cx);
   }
 
   fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-    let handled = if matches!(self.submenu_anchor.0, Anchor::TopLeft | Anchor::BottomLeft) {
-      self.select_submenu(window, cx)
+    self.select_horizontal(Side::Right, window, cx);
+  }
+
+  // Use the final prepaint bounds, including any flip or snap by `anchored`.
+  fn submenu_side(&self, child: &Self) -> Side {
+    if child.bounds.size.width > Pixels::ZERO && child.bounds.center().x < self.bounds.center().x {
+      Side::Left
     } else {
-      self.unselect_submenu(window, cx)
-    };
-
-    if self.parent_side(cx).is_right() {
-      self.focus_parent_menu(window, cx);
-    }
-
-    if handled {
-      return;
-    }
-
-    // For parent AppMenuBar to handle.
-    if self.parent_menu.is_none() {
-      cx.propagate();
+      Side::Right
     }
   }
 
-  fn select_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    if let Some(active_submenu) = self.active_submenu() {
-      // Focus the submenu, so that can be handle the action.
-      active_submenu.update(cx, |view, cx| {
-        view.set_selected_index(0, cx);
-        view.focus_handle.focus(window, cx);
-      });
-      cx.notify();
-      return true;
-    }
-
-    false
-  }
-
-  fn unselect_submenu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
-    if let Some(active_submenu) = self.active_submenu() {
-      active_submenu.update(cx, |view, cx| {
+  fn select_horizontal(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+    let submenu = self.active_submenu();
+    if let Some(child) = &submenu {
+      // At a turn the child and parent can be on the same side. Enter the
+      // child first and reserve the opposite arrow for returning to the parent.
+      if self.submenu_side(child.read(cx)) == side {
+        child.update(cx, |view, cx| {
+          let first = view.clickable_menu_items().next().map(|(ix, _)| ix);
+          if let Some(ix) = first {
+            view.select_and_scroll_to(ix, cx);
+          }
+          view.focus_handle.focus(window, cx);
+        });
+        cx.notify();
+        return;
+      }
+      child.update(cx, |view, cx| {
         view.selected_index = None;
         cx.notify();
       });
-      return true;
     }
 
-    false
-  }
-
-  fn focus_parent_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(parent) = self.parent_menu.as_ref() else {
-      return;
-    };
-    let Some(parent) = parent.upgrade() else {
-      return;
-    };
-
-    self.selected_index = None;
-    parent.update(cx, |view, cx| {
-      view.focus_handle.focus(window, cx);
-      cx.notify();
-    });
-  }
-
-  fn parent_side(&self, cx: &App) -> Side {
-    let Some(parent) = self.parent_menu.as_ref() else {
-      return Side::Left;
-    };
-
-    let Some(parent) = parent.upgrade() else {
-      return Side::Left;
-    };
-
-    match parent.read(cx).submenu_anchor.0 {
-      Anchor::TopLeft | Anchor::BottomLeft | Anchor::LeftCenter => Side::Left,
-      Anchor::TopRight | Anchor::BottomRight | Anchor::RightCenter => Side::Right,
-      Anchor::TopCenter | Anchor::BottomCenter => Side::Left,
+    if let Some(parent) = self.parent_menu.as_ref().and_then(WeakEntity::upgrade) {
+      if submenu.is_some() || parent.read(cx).submenu_side(self) != side {
+        self.selected_index = None;
+        parent.focus_handle(cx).focus(window, cx);
+        cx.notify();
+      }
+    } else if submenu.is_none() {
+      // For parent AppMenuBar to handle.
+      cx.propagate();
     }
   }
 
   fn dismiss(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-    if self.active_submenu().is_some() {
-      return;
+    // Restore the initiating menu's target once, including an explicit
+    // override.
+    if let Some(target) = self.action_target(cx) {
+      window.focus(&target, cx);
     }
+    self.dismiss_chain(cx);
+  }
 
+  fn dismiss_chain(&mut self, cx: &mut Context<Self>) {
+    self.selected_index = None;
     cx.emit(DismissEvent);
-
-    // Focus back to the previous focused handle.
-    if let Some(action_context) = self.action_context.as_ref() {
-      window.focus(action_context, cx);
+    if let Some(parent) = &self.parent_menu {
+      _ = parent.update(cx, Self::dismiss_chain);
     }
-
-    let Some(parent_menu) = self.parent_menu.clone() else {
-      return;
-    };
-
-    // Dismiss parent menu, when this menu is dismissed
-    _ = parent_menu.update(cx, |view, cx| {
-      view.selected_index = None;
-      view.dismiss(&Cancel, window, cx);
-    });
   }
 
   fn handle_dismiss(
     &mut self, position: &Point<Pixels>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    // Do not dismiss, if click inside the parent menu
-    if let Some(parent) = self.parent_menu.as_ref()
-      && let Some(parent) = parent.upgrade()
-      && parent.read(cx).bounds.contains(position)
-    {
+    // Only the innermost menu decides whether a press is outside the chain.
+    if self.active_submenu().is_some() {
       return;
+    }
+    let mut ancestor = self.parent_menu.as_ref().and_then(WeakEntity::upgrade);
+    while let Some(parent) = ancestor {
+      let parent = parent.read(cx);
+      if parent.bounds.contains(position) {
+        return;
+      }
+      ancestor = parent.parent_menu.as_ref().and_then(WeakEntity::upgrade);
     }
 
     self.dismiss(&Cancel, window, cx);
@@ -935,8 +932,10 @@ impl PopupMenu {
   /// Mirrors `Kbd::binding_for_action*` without materializing a `Kbd`, so the
   /// result can be cached per item (see `PopupMenu::key_bindings`) and rebuilt
   /// cheaply on render.
-  fn key_binding_stroke(&self, action: &dyn Action, window: &Window) -> Option<Keystroke> {
-    let binding = match self.action_context.as_ref() {
+  fn key_binding_stroke(
+    &self, action: &dyn Action, window: &Window, cx: &App,
+  ) -> Option<Keystroke> {
+    let binding = match self.action_target(cx).as_ref() {
       Some(handle) => window
         .highest_precedence_binding_for_action_in(action, handle)
         // Fallback to App level key binding
@@ -974,35 +973,6 @@ impl PopupMenu {
       .to_pixels(rem_size)
   }
 
-  /// Calculate the anchor corner and offset for child submenu
-  fn update_submenu_menu_anchor(&mut self, window: &Window) {
-    let bounds = self.bounds;
-    let max_width = self.max_width(window.rem_size());
-    let horizontal_gap = self.size.container_px().to_pixels(window.rem_size());
-    let vertical_shift = self.size.container_py().to_pixels(window.rem_size());
-
-    let (anchor, mut offset) = if max_width + bounds.origin.x > window.bounds().size.width {
-      (
-        Anchor::TopRight,
-        Point {
-          x: -horizontal_gap,
-          y: Pixels::ZERO,
-        },
-      )
-    } else {
-      (
-        Anchor::TopLeft,
-        Point {
-          x: bounds.size.width + horizontal_gap,
-          y: Pixels::ZERO,
-        },
-      )
-    };
-
-    offset.y = -vertical_shift;
-    self.submenu_anchor = (anchor, offset);
-  }
-
   fn render_item(
     &self, ix: usize, item: &PopupMenuItem, options: RenderOptions, window: &mut Window,
     cx: &mut Context<Self>,
@@ -1018,7 +988,7 @@ impl PopupMenu {
     // `selected_index` follows the pointer, so a plain item paints the *hover*
     // layer rather than the selection one. The submenu branch below still uses
     // this to decide whether its child menu is open.
-    let selected = self.selected_index == Some(ix);
+    let selected = self.selected_index == Some(ix) && item.is_clickable();
     const EDGE_PADDING: Pixels = px(4.);
 
     let left_icon = Self::render_icon(has_left_icon, is_left_check, Self::item_icon(item));
@@ -1051,14 +1021,8 @@ impl PopupMenu {
           .expand(true)
           .selected(false)
           .disabled(disabled)
-          .on_hover(cx.listener(move |this, hovered, _, cx| {
-            let target = if *hovered { Some(ix) } else { None };
-            // Only a change of `selected_index` needs a re-render: hovering
-            // out of a non-selected item never changes the selection.
-            if this.selected_index != target && (*hovered || this.selected_index == Some(ix)) {
-              this.selected_index = target;
-              cx.notify();
-            }
+          .on_hover(cx.listener(move |this, hovered, window, cx| {
+            this.hover_item(ix, *hovered, window, cx);
           }))
           .when(!disabled, |this: Button| {
             this.on_click(cx.listener(move |this, _, window, cx| this.on_click(ix, window, cx)))
@@ -1105,14 +1069,8 @@ impl PopupMenu {
           // separate "chosen" state to draw, so nothing is passed to
           // `selected`.
           .disabled(disabled)
-          .on_hover(cx.listener(move |this, hovered, _, cx| {
-            let target = if *hovered { Some(ix) } else { None };
-            // Only a change of `selected_index` needs a re-render: hovering
-            // out of a non-selected item never changes the selection.
-            if this.selected_index != target && (*hovered || this.selected_index == Some(ix)) {
-              this.selected_index = target;
-              cx.notify();
-            }
+          .on_hover(cx.listener(move |this, hovered, window, cx| {
+            this.hover_item(ix, *hovered, window, cx);
           }))
           .when(!disabled, |this: Button| {
             this.on_click(cx.listener(move |this, _, window, cx| this.on_click(ix, window, cx)))
@@ -1145,13 +1103,8 @@ impl PopupMenu {
               .flex_1()
               .selected(selected)
               .disabled(*disabled)
-              .on_hover(cx.listener(move |this, hovered, _, cx| {
-                // The submenu stays selected while open, even after the
-                // pointer leaves; only a new hover needs a re-render.
-                if *hovered && this.selected_index != Some(ix) {
-                  this.selected_index = Some(ix);
-                  cx.notify();
-                }
+              .on_hover(cx.listener(move |this, hovered, window, cx| {
+                this.hover_item(ix, *hovered, window, cx);
               }))
               .children(left_icon)
               .child(div().flex_1().min_w_0().truncate().child(label))
@@ -1161,48 +1114,7 @@ impl PopupMenu {
             let horizontal_gap = self.size.container_px().to_pixels(window.rem_size());
             let vertical_shift = self.size.container_py().to_pixels(window.rem_size());
 
-            let (position_mode, position, anchor, offset) = if let Some(item_bounds) =
-              self.item_bounds.get(ix).copied()
-            {
-              let submenu_max_width = menu.read(cx).max_width(window.rem_size());
-              let open_left =
-                item_bounds.origin.x + item_bounds.size.width + horizontal_gap + submenu_max_width
-                  > window.bounds().right();
-
-              let (anchor, mut offset) = if open_left {
-                (
-                  Anchor::TopRight,
-                  Point {
-                    x: -horizontal_gap,
-                    y: Pixels::ZERO,
-                  },
-                )
-              } else {
-                (
-                  Anchor::TopLeft,
-                  Point {
-                    x: item_bounds.size.width + horizontal_gap,
-                    y: Pixels::ZERO,
-                  },
-                )
-              };
-
-              offset.y = -vertical_shift;
-              (
-                AnchoredPositionMode::Window,
-                item_bounds.origin,
-                anchor,
-                offset,
-              )
-            } else {
-              let (anchor, offset) = self.submenu_anchor;
-              (
-                AnchoredPositionMode::Local,
-                Point::default(),
-                anchor,
-                offset,
-              )
-            };
+            let item_bounds = self.item_bounds.get(ix).copied().unwrap_or(self.bounds);
 
             // The popover is deferred so it paints after the whole menu and
             // escapes the scroll-area content mask: submenu items may live
@@ -1211,10 +1123,12 @@ impl PopupMenu {
             this.child(
               deferred(
                 anchored()
-                  .position_mode(position_mode)
-                  .position(position)
-                  .anchor(anchor)
-                  .offset(offset)
+                  .attach(item_bounds, Anchor::TopRight)
+                  .anchor(Anchor::TopLeft)
+                  .offset(Point {
+                    x: horizontal_gap,
+                    y: -vertical_shift,
+                  })
                   .child(
                     v_flex()
                       .id("submenu")
@@ -1260,8 +1174,6 @@ struct RenderOptions {
 
 impl Render for PopupMenu {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    self.update_submenu_menu_anchor(window);
-
     let view = cx.entity().clone();
     let items_count = self.menu_items.len();
 
@@ -1283,7 +1195,7 @@ impl Render for PopupMenu {
         .map(|item| match item {
           PopupMenuItem::Item { action, .. } => action
             .as_deref()
-            .and_then(|action| self.key_binding_stroke(action, window)),
+            .and_then(|action| self.key_binding_stroke(action, window, cx)),
           _ => None,
         })
         .collect();

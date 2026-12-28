@@ -40,7 +40,7 @@ pub use tree::*;
 /// Initializes the base layer: theme, system appearance sync, and the
 /// operating system's reduced-motion preference.
 ///
-/// This explicit definition shadows the `init` re-exported from [`theme`]
+/// This explicit definition shadows the `init` re-exported from `theme`
 /// so that every base subsystem initializes in one call from
 /// [`crate::init`].
 pub fn init(cx: &mut App) {

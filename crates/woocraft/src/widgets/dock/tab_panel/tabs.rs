@@ -45,10 +45,10 @@ impl TabPanel {
     }
 
     panel.on_added_to(cx.entity().downgrade(), window, cx);
+    let previous = self.panels.get(self.active_ix).cloned();
     self.panels.push(panel);
-    // set the active panel to the new panel
-    if active {
-      self.set_active_ix(self.panels.len() - 1, window, cx);
+    if active || previous.is_none() {
+      self.apply_active_ix(self.panels.len() - 1, previous, window, cx);
     }
     cx.emit(PanelEvent::LayoutChanged);
     cx.notify();
@@ -105,8 +105,10 @@ impl TabPanel {
     }
 
     panel.on_added_to(cx.entity().downgrade(), window, cx);
+    let previous = self.panels.get(self.active_ix).cloned();
+    let ix = ix.min(self.panels.len());
     self.panels.insert(ix, panel);
-    self.set_active_ix(ix, window, cx);
+    self.apply_active_ix(ix, previous, window, cx);
     cx.emit(PanelEvent::LayoutChanged);
     cx.notify();
   }
@@ -115,11 +117,9 @@ impl TabPanel {
   pub fn remove_panel(
     &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    // `on_removed` means "the panel is being closed": dragging a panel to
-    // another dock detaches it without firing the hook, so panels hosting
-    // external resources (e.g. a PTY session) keep them across moves.
-    panel.on_removed(window, cx);
-
+    if !self.panels.contains(&panel) {
+      return;
+    }
     if self.node_id.is_some() {
       let region = DockArea::region_of(self, cx);
       self.edit_tree_later(window, cx, move |dock, window, cx| {
@@ -129,8 +129,10 @@ impl TabPanel {
       return;
     }
 
+    // DockArea owns tree closes. Only standalone groups clean up locally;
+    // a drag detaches without releasing the panel's external resources.
+    panel.on_removed(window, cx);
     self.detach_panel(panel, window, cx);
-    self.remove_self_if_empty(window, cx);
 
     // Force collapse dock when no panels remaining.
     // We check self.panels directly instead of dock.has_panels(cx) to avoid
@@ -158,23 +160,18 @@ impl TabPanel {
       return;
     }
 
-    let panel_view = panel.view();
-    self.panels.retain(|p| p.view() != panel_view);
-    if self.active_ix >= self.panels.len() {
-      self.set_active_ix(self.panels.len().saturating_sub(1), window, cx)
-    }
-  }
-
-  /// Check to remove self from the parent StackPanel, if there is no panel
-  /// left.
-  ///
-  /// Empty TabPanels remain as drop targets:
-  /// - In the root StackPanel (center area): the last TabPanel stays.
-  /// - In a side dock: the TabPanel stays (dock remains visible).
-  pub(super) fn remove_self_if_empty(&self, window: &mut Window, cx: &mut Context<Self>) {
-    // Tree-driven regions are pruned by normalization; tiles panels have no
-    // parent stack, so there is nothing to remove from here anymore.
-    let _ = (window, cx);
+    let Some(ix) = self.panels.iter().position(|p| p == &panel) else {
+      return;
+    };
+    let previous = self.panels.get(self.active_ix).cloned();
+    self.panels.remove(ix);
+    let active_ix = if ix < self.active_ix {
+      self.active_ix - 1
+    } else {
+      self.active_ix.min(self.panels.len().saturating_sub(1))
+    };
+    self.apply_active_ix(active_ix, previous, window, cx);
+    cx.notify();
   }
 
   pub(crate) fn set_collapsed(

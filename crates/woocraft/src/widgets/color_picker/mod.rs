@@ -120,7 +120,7 @@ pub struct ColorPickerState {
   value: ColorPickerHct,
   /// Fully resolved value cache, kept in sync with `value` by `set_hct` and
   /// `default_value` so renders never re-run color space conversions.
-  resolved: ColorPickerValue,
+  resolved: model::ResolvedColor,
   channel_bounds: [Bounds<Pixels>; 4],
   /// Channel currently following a pressed pointer, if any.
   dragging: Option<PickerChannel>,

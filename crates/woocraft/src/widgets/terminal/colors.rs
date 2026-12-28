@@ -4,13 +4,11 @@
 //! and reused both for rendering cells and for answering
 //! [`TerminalEvent::ColorRequest`] queries from terminal applications.
 
-use std::sync::{LazyLock, RwLock};
-
 use gpui::{Hsla, Rgba, black};
 use woocraft_colors::Tone;
 use woocraft_terminal::{CellColor, DynamicColors, NamedColor, Rgb};
 
-use crate::{hct_of_hsla, hct_to_hsla};
+use crate::{base::PaletteCache, hct_of_hsla, hct_to_hsla};
 
 /// Number of entries answered for the classic 16 ANSI slots.
 pub const ANSI_COLOR_COUNT: usize = 16;
@@ -37,33 +35,19 @@ pub struct TerminalPalette {
 }
 
 impl TerminalPalette {
-  /// Returns the palette for `theme`, memoized per
-  /// [`crate::Theme::revision`]. Construction runs one gamut solve for
+  /// Returns the palette for `theme`, memoized by color identity.
+  /// Construction runs one gamut solve for
   /// magenta plus the bright/dim tone steps, so the render path must not
   /// repeat it on every prepaint; a cache hit copies the prebuilt value.
   pub fn from_theme(theme: &crate::Theme) -> Self {
-    let revision = theme.revision();
-    {
-      let cached = TERMINAL_PALETTE_CACHE
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-      if let Some((cached_revision, palette)) = cached.as_ref()
-        && *cached_revision == revision
-      {
-        return *palette;
-      }
-    }
-
-    let built = Self::build(theme);
-    *TERMINAL_PALETTE_CACHE
-      .write()
-      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, built));
-    built
+    // Application-set colors only modify the copy, never the cached value.
+    static CACHE: PaletteCache<TerminalPalette> = PaletteCache::new();
+    CACHE.get_or_build(theme.palette_id(), || Self::build(theme))
   }
 
   /// Builds the palette from the active theme without consulting the cache.
   ///
-  /// - Slot 0 (`black`) uses the editor background so that dark-on-dark apps
+  /// - Slot 0 (`black`) uses the theme background so that dark-on-dark apps
   ///   remain legible, and slot 7 (`white`) uses a muted foreground.
   /// - Magenta is synthesized from the theme's syntax token system because
   ///   [`crate::ThemeColors`] does not carry a dedicated magenta entry.
@@ -74,7 +58,7 @@ impl TerminalPalette {
     let magenta = tokens.syntax_color_in_mode(300.0, theme.is_dark());
 
     let base = [
-      colors.editor_background, // black
+      colors.background, // black
       colors.red,
       colors.green,
       colors.orange,
@@ -92,12 +76,12 @@ impl TerminalPalette {
       dim_ansi[index] = darken(color, 0.2);
     }
 
-    let foreground = colors.editor_foreground;
+    let foreground = colors.foreground;
     Self {
       ansi,
       dim_ansi,
       foreground,
-      background: colors.editor_background,
+      background: colors.background,
       cursor: colors.caret,
       bright_foreground: lighten(foreground, 0.12),
       dim_foreground: darken(foreground, 0.2),
@@ -204,14 +188,6 @@ impl TerminalPalette {
     self
   }
 }
-
-/// Global cache of the theme-derived [`TerminalPalette`], keyed by the active
-/// [`Theme::revision`](crate::Theme::revision). The palette is deterministic
-/// per revision, so a single slot is enough: the render path holds one theme
-/// steady across frames, and a theme switch thrashes at most once.
-type TerminalPaletteCache = RwLock<Option<(u64, TerminalPalette)>>;
-
-static TERMINAL_PALETTE_CACHE: LazyLock<TerminalPaletteCache> = LazyLock::new(|| RwLock::new(None));
 
 /// Converts a GPUI color into the 8-bit RGB representation terminals expect.
 pub fn to_vte_rgb(color: Hsla) -> Rgb {

@@ -1,9 +1,9 @@
 use std::panic::Location;
 
 use gpui::{
-  AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
-  Pixels, RenderOnce, ScrollHandle, Size, StatefulInteractiveElement, StyleRefinement, Styled,
-  Window, div, prelude::FluentBuilder as _,
+  AnyElement, App, DefiniteLength, Div, ElementId, InteractiveElement, Interactivity, IntoElement,
+  ParentElement, Pixels, RenderOnce, ScrollHandle, Size, StatefulInteractiveElement,
+  StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::{Scrollbar, ScrollbarAxis, WheelRoute};
@@ -33,16 +33,26 @@ use crate::ScrollbarShow;
 ///   .child(v_flex().p_6().gap_5().children(rows));
 /// ```
 ///
-/// Builder calls are order-independent: there is no "style the content" versus
-/// "style the wrapper" split, and no call that silently replaces the element
-/// with a different one.
+/// `Styled` and `InteractiveElement` target the outer box. `Scroll` makes
+/// that box a relative flex column with a viewport and a sibling scrollbar.
+/// Padding that should scroll away belongs on a content child, as above.
 ///
-/// Padding and gaps that should scroll with the content belong to a child
-/// container (the inner `v_flex().p_6()` above), because the `Scroll` box
-/// itself is the region's outer edge — the scrollbar and the viewport both
-/// live inside its padding. The viewport stacks children along the scroll
-/// axis, so layout modifiers that only make sense between children (`gap_*`)
-/// belong to that child container too.
+/// For item navigation, `scroll_to_item` indexes **direct** children of the
+/// viewport. Use [`Scroll::scroll_handle`] (not the outer `track_scroll`)
+/// and keep each item separate:
+///
+/// ```no_run
+/// use gpui::{ParentElement as _, ScrollHandle, Styled, div, rems};
+/// use woocraft::Scroll;
+///
+/// let handle = ScrollHandle::new();
+/// let _ = Scroll::vertical()
+///   .h(rems(10.))
+///   .scroll_handle(&handle)
+///   .viewport_gap(rems(0.5))
+///   .children((0..20).map(|_| div().flex_none().h(rems(2.))));
+/// handle.scroll_to_item(12);
+/// ```
 ///
 /// For a region that scrolls but shows no scrollbar at all, keep using GPUI's
 /// [`overflow_y_scroll`](gpui::StatefulInteractiveElement::overflow_y_scroll) on
@@ -79,6 +89,8 @@ pub struct Scroll {
   children: Vec<AnyElement>,
   axis: ScrollbarAxis,
   handle: Option<ScrollHandle>,
+  viewport_gap: Option<DefiniteLength>,
+  viewport_items_center: bool,
   scrollbar_show: Option<ScrollbarShow>,
   scroll_size: Option<Size<Pixels>>,
   max_fps: usize,
@@ -111,6 +123,8 @@ impl Scroll {
       children: Vec::new(),
       axis,
       handle: None,
+      viewport_gap: None,
+      viewport_items_center: false,
       scrollbar_show: None,
       scroll_size: None,
       max_fps: 120,
@@ -130,13 +144,26 @@ impl Scroll {
     self
   }
 
+  /// Set the gap between direct children inside the scrolling viewport.
+  pub fn viewport_gap(mut self, gap: impl Into<DefiniteLength>) -> Self {
+    self.viewport_gap = Some(gap.into());
+    self
+  }
+
+  /// Center direct children on the viewport's cross axis.
+  pub fn viewport_items_center(mut self) -> Self {
+    self.viewport_items_center = true;
+    self
+  }
+
   /// Override the theme's scrollbar visibility mode for this container.
   pub fn scrollbar_show(mut self, scrollbar_show: ScrollbarShow) -> Self {
     self.scrollbar_show = Some(scrollbar_show);
     self
   }
 
-  /// Override the content size reported to the scrollbar.
+  /// Override only the extent reported to the scrollbar, not GPUI's scroll
+  /// range.
   ///
   /// Only needed when the content extent is not measurable from the scroll
   /// handle, which is never the case for plain content.
@@ -197,22 +224,8 @@ impl RenderOnce for Scroll {
       scrollbar.max_fps(self.max_fps)
     };
 
-    // GPUI's overflow-scroll listener is installed after any user scroll
-    // listener on the same element, so bubble dispatch runs the overflow first
-    // and our listener afterwards. Track the offset from the previous frame and
-    // stop propagation only when this Scroll actually moved: a nested Scroll
-    // consumes the wheel before its ancestor, while an inner Scroll already at
-    // its boundary lets the wheel continue to the outer one.
-    let wheel_route = window
-      .use_keyed_state(self.element_id.clone(), cx, |_, _| {
-        WheelRoute::new(scroll_handle.offset())
-      })
-      .read(cx)
-      .clone();
-    wheel_route.sync(scroll_handle.offset());
-
-    let viewport = div()
-      .id("scroll-area")
+    let wheel_handle = scroll_handle.clone();
+    let viewport = WheelRoute::viewport("scroll-area", move || wheel_handle.offset())
       .flex()
       .flex_1()
       .min_h_0()
@@ -223,12 +236,9 @@ impl RenderOnce for Scroll {
         ScrollbarAxis::Horizontal => this.flex_row().overflow_x_scroll(),
         ScrollbarAxis::Both => this.flex_col().overflow_scroll(),
       })
+      .when_some(self.viewport_gap, |this, gap| this.gap(gap))
+      .when(self.viewport_items_center, |this| this.items_center())
       .track_scroll(&scroll_handle)
-      .on_scroll(move |_, _, cx| {
-        if wheel_route.moved(scroll_handle.offset()) {
-          cx.stop_propagation();
-        }
-      })
       .children(self.children);
 
     let show_scrollbar = !window.is_inspector_picking(cx);

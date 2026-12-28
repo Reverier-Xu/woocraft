@@ -259,7 +259,7 @@ pub struct ParsedMarkdown {
   /// Source text the document was parsed from; retained so a
   /// [`Markdown`](crate::Markdown) element can re-run processors when its
   /// extension configuration changes.
-  source: SharedString,
+  pub(super) source: SharedString,
   /// Hash of the source text, used to derive element ids that stay unique
   /// between different documents rendered in the same window.
   seed: u64,

@@ -1,33 +1,78 @@
 //! Column groups, width estimation, resizing, sorting and moving.
 use super::*;
 
+/// Delegate indices in display order. Both strips preserve delegate order, so
+/// a logical column can be located within its strip by binary search.
+#[derive(Default)]
+pub(super) struct ColumnOrder {
+  fixed_enabled: bool,
+  pub(super) fixed: Vec<usize>,
+  pub(super) scrolled: Vec<usize>,
+}
+
+impl ColumnOrder {
+  pub(super) fn indices(&self) -> impl DoubleEndedIterator<Item = usize> + Clone {
+    self.fixed.iter().chain(&self.scrolled).copied()
+  }
+}
+
 impl<D> TableState<D>
 where
   D: TableDelegate,
 {
   pub(super) fn prepare_col_groups(&mut self, cx: &mut Context<Self>) {
-    self.pending_auto_detect_col_width = self.options.auto_detect_col_width;
+    self.rebuild_columns(false, cx);
+  }
+
+  pub(super) fn rebuild_columns(&mut self, preserve_runtime: bool, cx: &mut Context<Self>) {
+    let old = std::mem::take(&mut self.col_groups);
+    let mut by_key = HashMap::new();
+    if preserve_runtime {
+      by_key.extend(old.iter().map(|group| (group.column.key.clone(), group)));
+    }
+    let mut needs_measurement = !preserve_runtime || self.pending_auto_detect_col_width;
     self.col_groups = (0..self.delegate.columns_count(cx))
       .map(|col_ix| {
-        let column = self.delegate().column(col_ix, cx);
-        let width = if self.options.auto_detect_col_width {
-          self
-            .manual_col_widths
-            .get(&column.key)
-            .copied()
-            .unwrap_or(column.width)
+        let mut column = self.delegate.column(col_ix, cx);
+        let (width, bounds) = if let Some(previous) = by_key.get(&column.key) {
+          if column.sort.is_some() && previous.column.sort.is_some() {
+            column.sort = previous.column.sort;
+          }
+          (previous.width, previous.bounds)
         } else {
-          column.width
+          needs_measurement = true;
+          let width = if self.options.auto_detect_col_width {
+            self
+              .manual_col_widths
+              .get(&column.key)
+              .copied()
+              .unwrap_or(column.width)
+          } else {
+            column.width
+          };
+          (width, Bounds::default())
         };
         ColGroup {
           width,
           preview_width: None,
-          bounds: Bounds::default(),
-          group_name: SharedString::from(format!("resizable-handle:{}", col_ix)),
+          bounds,
+          group_name: SharedString::from(format!("resizable-handle:{}", column.key)),
           column,
         }
       })
       .collect();
+    // Reattach the preview only if the same column is still resizable.
+    if let Some(group) = self.resizing_group(cx) {
+      group.preview_width = old
+        .iter()
+        .find(|previous| previous.column.key == group.column.key)
+        .and_then(|previous| previous.preview_width)
+        .map(|width| width.clamp(group.column.min_width, group.column.max_width));
+    }
+    self.pending_auto_detect_col_width = self.options.auto_detect_col_width && needs_measurement;
+    self.rebuild_column_order();
+    self.remap_columns(&old);
+    self.validate_selection(cx);
     cx.notify();
   }
 
@@ -91,31 +136,35 @@ where
       let column = self.col_groups[col_ix].column.clone();
       if let Some(width) = self.manual_col_widths.get(&column.key).copied() {
         self.col_groups[col_ix].width = width;
-        self.col_groups[col_ix].preview_width = None;
         continue;
       }
       if let Some(width) = column.auto_width {
         self.col_groups[col_ix].width = width;
-        self.col_groups[col_ix].preview_width = None;
         continue;
       }
       self.col_groups[col_ix].width = self.estimate_column_width(col_ix, &column, window, cx);
-      self.col_groups[col_ix].preview_width = None;
     }
 
     self.pending_auto_detect_col_width = false;
   }
 
-  pub(super) fn fixed_left_cols_count(&self) -> usize {
-    if !self.col_fixed {
-      return 0;
-    }
+  fn rebuild_column_order(&mut self) {
+    let (fixed, scrolled) = (0..self.col_groups.len()).partition(|&ix| {
+      self.col_fixed && self.col_groups[ix].column.fixed == Some(ColumnFixed::Left)
+    });
+    self.column_order = Rc::new(ColumnOrder {
+      fixed_enabled: self.col_fixed,
+      fixed,
+      scrolled,
+    });
+  }
 
-    self
-      .col_groups
-      .iter()
-      .filter(|col| col.column.fixed == Some(ColumnFixed::Left))
-      .count()
+  pub(super) fn column_order(&mut self) -> Rc<ColumnOrder> {
+    // `col_fixed` is public and can change without a delegate refresh.
+    if self.column_order.fixed_enabled != self.col_fixed {
+      self.rebuild_column_order();
+    }
+    self.column_order.clone()
   }
 
   pub(super) fn page_item_count(&self, window: &Window) -> usize {
@@ -129,45 +178,46 @@ where
     count.saturating_sub(1).max(1)
   }
 
-  /// Resizes column `ix` to `size`, clamped to the column's min/max width.
-  pub(super) fn resize_cols(
-    &mut self, ix: usize, size: Pixels, _: &mut Window, cx: &mut Context<Self>,
-  ) {
-    if !self.col_resizable {
-      return;
+  /// Resolve the drag against both the projection and the live delegate. Once
+  /// canceled, a drag cannot resume if a removed key later reappears.
+  pub(super) fn resizing_group(&mut self, cx: &App) -> Option<&mut ColGroup> {
+    let key = self.resizing_col.as_ref()?;
+    let count = self.col_groups.len();
+    if let Some((ix, group)) = self
+      .col_groups
+      .iter_mut()
+      .enumerate()
+      .find(|(_, group)| group.column.key == *key)
+    {
+      if self.col_resizable && group.is_resizable() && self.delegate.columns_count(cx) == count {
+        let current = self.delegate.column(ix, cx);
+        if current.key == *key && current.resizable {
+          return Some(group);
+        }
+      }
+      group.preview_width = None;
     }
-
-    let Some(col_group) = self.col_groups.get_mut(ix) else {
-      return;
-    };
-
-    if !col_group.is_resizable() {
-      return;
-    }
-
-    let new_width = size.clamp(col_group.column.min_width, col_group.column.max_width);
-
-    if col_group.current_width() != new_width {
-      col_group.preview_width = Some(new_width);
-      cx.notify();
-    }
+    self.resizing_col = None;
+    None
   }
 
-  pub(super) fn commit_resized_columns(&mut self, cx: &mut Context<Self>) {
-    let mut changed = false;
-    for col_group in &mut self.col_groups {
-      if col_group.commit_preview_width() {
-        if self.options.auto_detect_col_width {
-          self
-            .manual_col_widths
-            .insert(col_group.column.key.clone(), col_group.width);
-        }
-        changed = true;
-      }
+  pub(super) fn finish_resize(&mut self, cx: &mut Context<Self>) {
+    if self.resizing_col.is_none() {
+      return;
     }
-
+    cx.notify();
+    let Some(group) = self.resizing_group(cx) else {
+      return;
+    };
+    let changed = group.commit_preview_width();
+    let key = group.column.key.clone();
+    let width = group.width;
+    self.resizing_col = None;
     if !changed {
       return;
+    }
+    if self.options.auto_detect_col_width {
+      self.manual_col_widths.insert(key, width);
     }
 
     let new_widths = self
@@ -176,7 +226,6 @@ where
       .map(ColGroup::current_width)
       .collect();
     cx.emit(TableEvent::ColumnWidthsChanged(new_widths));
-    cx.notify();
   }
 
   pub(super) fn perform_sort(
@@ -211,19 +260,66 @@ where
     cx.notify();
   }
 
-  pub(super) fn move_column(
-    &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<Self>,
-  ) {
-    if col_ix == to_ix {
-      return;
+  /// Resolve both keys against the current projection for hover and drop. A
+  /// cross-strip insertion cannot be expressed by moving a delegate column.
+  pub(super) fn column_drop_indices(
+    &self, source: &SharedString, target: &SharedString, cx: &App,
+  ) -> Option<(usize, usize)> {
+    let order = &self.column_order;
+    if !self.col_movable
+      || self.col_fixed != order.fixed_enabled
+      || self.delegate.columns_count(cx) != self.col_groups.len()
+    {
+      return None;
     }
 
-    self.delegate.move_column(col_ix, to_ix, window, cx);
-    let col_group = self.col_groups.remove(col_ix);
-    self.col_groups.insert(to_ix, col_group);
+    let (col_ix, to_ix) = [&order.fixed, &order.scrolled]
+      .into_iter()
+      .find_map(|strip| {
+        let position = |key: &SharedString| {
+          strip
+            .iter()
+            .position(|&ix| self.col_groups[ix].column.key == *key)
+        };
+        let from = position(source)?;
+        let to = position(target)?;
+        (from != to && from + 1 != to).then_some((strip[from], strip[to]))
+      })?;
 
-    cx.emit(TableEvent::MoveColumn(col_ix, to_ix));
-    cx.notify();
+    // The delegate may have changed since these headers were rendered.
+    for ix in [col_ix, to_ix] {
+      let cached = &self.col_groups[ix].column;
+      let current = self.delegate.column(ix, cx);
+      if !cached.movable
+        || !current.movable
+        || current.key != cached.key
+        || (self.col_fixed && current.fixed != cached.fixed)
+      {
+        return None;
+      }
+    }
+    Some((col_ix, to_ix))
+  }
+
+  pub(super) fn move_column(
+    &mut self, source: &SharedString, target: &SharedString, window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let Some((col_ix, to_ix)) = self.column_drop_indices(source, target, cx) else {
+      return;
+    };
+
+    // Both indices refer to the original order. The delegate may reject the
+    // move; never apply a second, independent permutation to cached widths.
+    self.delegate.move_column(col_ix, to_ix, window, cx);
+    self.rebuild_columns(true, cx);
+    if self
+      .col_groups
+      .get(col_ix)
+      .is_some_and(|group| group.column.key != *source)
+    {
+      cx.emit(TableEvent::MoveColumn(col_ix, to_ix));
+    }
   }
 
   /// Returns the shared sizes of the scrolled (non-fixed) columns for the
@@ -231,29 +327,15 @@ where
   ///
   /// The `Rc` is cached on the state and rebuilt only when some scrolled
   /// column's bounds size changed since the previous frame.
-  pub(super) fn scrolled_col_sizes(
-    &mut self, left_columns_count: usize,
-  ) -> Rc<Vec<gpui::Size<Pixels>>> {
-    let cached = self.col_sizes.as_ref().filter(|cached| {
-      cached.len() == self.col_groups.len().saturating_sub(left_columns_count)
-        && cached
-          .iter()
-          .enumerate()
-          .all(|(ix, size)| self.col_groups[left_columns_count + ix].bounds.size == *size)
-    });
-
-    if let Some(cached) = cached {
+  pub(super) fn scrolled_col_sizes(&mut self, scrolled: &[usize]) -> Rc<Vec<gpui::Size<Pixels>>> {
+    let sizes = scrolled.iter().map(|&ix| self.col_groups[ix].bounds.size);
+    if let Some(cached) = &self.col_sizes
+      && sizes.clone().eq(cached.iter().copied())
+    {
       return cached.clone();
     }
 
-    let sizes: Rc<Vec<gpui::Size<Pixels>>> = Rc::new(
-      self
-        .col_groups
-        .iter()
-        .skip(left_columns_count)
-        .map(|col| col.bounds.size)
-        .collect(),
-    );
+    let sizes = Rc::new(sizes.collect::<Vec<_>>());
     self.col_sizes = Some(sizes.clone());
     sizes
   }

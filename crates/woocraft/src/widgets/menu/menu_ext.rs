@@ -12,10 +12,10 @@
 use std::{cell::RefCell, panic::Location, rc::Rc};
 
 use gpui::{
-  Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity, Focusable,
+  Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity,
   GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, MouseButton,
   MouseDownEvent, ParentElement, Pixels, Point, Styled, Subscription, Window, anchored, deferred,
-  prelude::FluentBuilder, px,
+  px,
 };
 
 use super::popup_menu::PopupMenu;
@@ -58,6 +58,7 @@ pub struct MenuPopover<T: ParentElement + Styled + IntoElement + 'static> {
   /// Open at the pointer on right-click instead of below the element.
   at_pointer: bool,
   trigger: Option<T>,
+  can_activate: bool,
   builder: Rc<MenuBuilderFn>,
   /// The element's style lives here while the trigger is taken; kept so
   /// `Styled` stays usable after construction.
@@ -78,6 +79,7 @@ impl<T: ParentElement + Styled + IntoElement + 'static> MenuPopover<T> {
       anchor: Anchor::BottomLeft,
       at_pointer: false,
       trigger: Some(trigger),
+      can_activate: true,
       builder: Rc::new(builder),
       style: gpui::StyleRefinement::default(),
       on_open: None,
@@ -180,57 +182,44 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
       window,
       cx,
       |this, state: &mut MenuPopoverState, window, cx| {
-        let (open, menu_view, trigger_bounds, position) = {
-          let shared = state.shared.borrow();
-          (
-            shared.open,
-            shared.menu.clone(),
-            shared.trigger_bounds,
-            shared.position,
-          )
-        };
-        let has_items = menu_view
-          .as_ref()
-          .map(|menu| !menu.read(cx).is_empty())
-          .unwrap_or(false);
-
-        // Place the menu on the requested side of the trigger, flipping to the
-        // other side only when the requested one has no room. A pointer menu is
-        // already pinned to the cursor.
-        let position = if at_pointer {
-          position
-        } else if has_items {
-          let menu_size = menu_view.as_ref().map(|menu| menu.read(cx).bounds.size);
-          Popover::resolve_placement(anchor, trigger_bounds, menu_size, window.viewport_size()).2
-        } else {
-          position
-        };
-
-        let mut overlay = None;
-        if open && has_items {
-          overlay = Some(
-            deferred(
-              anchored()
-                .position(position)
-                .snap_to_window_with_margin(SNAP_MARGIN)
-                .anchor(anchor_of_placement(anchor))
-                .when_some(menu_view, |this, menu| {
-                  if !menu.focus_handle(cx).contains_focused(window, cx) {
-                    menu.focus_handle(cx).focus(window, cx);
-                  }
-                  this.child(menu_card(cx, menu, window.rem_size()))
-                }),
-            )
-            .with_priority(1)
-            .into_any(),
-          );
+        // Disabling a live trigger must also retire the menu it opened.
+        if !this.can_activate {
+          *state.shared.borrow_mut() = MenuShared::default();
         }
+        let (menu, trigger_bounds, position) = {
+          let shared = state.shared.borrow();
+          (shared.menu.clone(), shared.trigger_bounds, shared.position)
+        };
+        let overlay = menu.filter(|menu| !menu.read(cx).is_empty()).map(|menu| {
+          // Cursor menus stay pinned. A dropdown must use the resolved corner
+          // and point together, especially when it flips near a window edge.
+          let placement = if at_pointer {
+            anchored()
+              .anchor(Popover::opposite_side(anchor))
+              .position(position)
+          } else {
+            Popover::resolve_placement(
+              anchor,
+              trigger_bounds,
+              Some(menu.read(cx).bounds.size),
+              window.viewport_size(),
+            )
+            .anchored()
+          };
+          deferred(
+            placement
+              .snap_to_window_with_margin(SNAP_MARGIN)
+              .child(menu_card(cx, menu, window.rem_size())),
+          )
+          .with_priority(1)
+          .into_any()
+        });
 
         let trigger = this
           .trigger
           .take()
           .expect("the trigger is only taken once per layout");
-        let is_open = open && has_items;
+        let is_open = overlay.is_some();
         let trigger = match this.on_open.clone() {
           Some(f) => f(trigger, is_open),
           None => trigger,
@@ -244,7 +233,7 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
           MenuPopoverState {
             element: Some(element),
             shared: state.shared.clone(),
-            open: open && has_items,
+            open: is_open,
           },
         )
       },
@@ -278,6 +267,10 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
   ) {
     if let Some(element) = &mut request_layout.element {
       element.paint(window, cx);
+    }
+
+    if !self.can_activate {
+      return;
     }
 
     let builder = self.builder.clone();
@@ -323,20 +316,24 @@ impl<T: ParentElement + Styled + IntoElement + 'static> Element for MenuPopover<
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
           builder(menu, window, cx)
         });
+        if menu.read(cx).is_empty() {
+          close(&shared, window);
+          return;
+        }
+        menu.update(cx, |menu, cx| menu.focus_on_open(window, cx));
         let subscription = window.subscribe(&menu, cx, {
-          let shared = shared.clone();
-          move |_, _: &DismissEvent, window, _| close(&shared, window)
+          let shared = Rc::downgrade(&shared);
+          move |_, _: &DismissEvent, window, _| {
+            if let Some(shared) = shared.upgrade() {
+              close(&shared, window);
+            }
+          }
         });
 
         {
           let mut state = shared.borrow_mut();
-          if menu.read(cx).is_empty() {
-            state.open = false;
-            state.menu = None;
-          } else {
-            state.menu = Some(menu);
-            state._subscription = Some(subscription);
-          }
+          state.menu = Some(menu);
+          state._subscription = Some(subscription);
         }
         window.refresh();
       });
@@ -354,20 +351,6 @@ fn close(shared: &Rc<RefCell<MenuShared>>, window: &mut Window) {
     state._subscription = None;
   }
   window.refresh();
-}
-
-/// The corner the menu's `position` refers to, for a menu opened on `anchor`.
-fn anchor_of_placement(anchor: Anchor) -> Anchor {
-  match anchor {
-    Anchor::TopLeft => Anchor::BottomLeft,
-    Anchor::TopCenter => Anchor::BottomCenter,
-    Anchor::TopRight => Anchor::BottomRight,
-    Anchor::BottomLeft => Anchor::TopLeft,
-    Anchor::BottomCenter => Anchor::TopCenter,
-    Anchor::BottomRight => Anchor::TopRight,
-    Anchor::LeftCenter => Anchor::RightCenter,
-    Anchor::RightCenter => Anchor::LeftCenter,
-  }
 }
 
 fn menu_card(cx: &App, menu: Entity<PopupMenu>, rem_size: Pixels) -> AnyElement {
@@ -389,6 +372,9 @@ impl Button {
     self, f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
   ) -> MenuPopover<Self> {
     let id = self.element_id();
-    MenuPopover::new(id, self, f).on_open(|button, open| button.selected(open))
+    let can_activate = self.can_activate();
+    let mut menu = MenuPopover::new(id, self, f).on_open(|button, open| button.selected(open));
+    menu.can_activate = can_activate;
+    menu
   }
 }

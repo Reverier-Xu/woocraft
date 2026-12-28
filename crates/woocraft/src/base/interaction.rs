@@ -9,9 +9,27 @@
 //! toolbar, a tinted notification header. See
 //! [`crate::base::theme::InteractionStates`].
 
-use gpui::Hsla;
+use gpui::{Div, Hsla, InteractiveElement as _, Stateful, StatefulInteractiveElement as _, Styled};
 
-use crate::base::theme::{step, toward_surface};
+use crate::base::theme::{foreground_for, step, toward_surface};
+
+/// State treatment for a selectable row. The caller owns layout, markers,
+/// event handlers and any unselected background (including stripes).
+pub(crate) fn selectable_row(
+  row: Stateful<Div>, selected: bool, theme: &crate::Theme,
+) -> Stateful<Div> {
+  let state = theme.state;
+  if selected {
+    row
+      .bg(state.selected)
+      .text_color(theme.foreground)
+      .hover(move |row| row.bg(state.selected_hover))
+  } else {
+    row
+      .hover(move |row| row.bg(state.hover))
+      .active(move |row| row.bg(state.active))
+  }
+}
 
 /// Color palette for interactive components across all states.
 ///
@@ -31,6 +49,14 @@ pub struct InteractionColors {
   pub active: Hsla,
 }
 
+/// Ink paired with each realized surface of a semantic control.
+#[derive(Clone, Copy)]
+pub(crate) struct InteractionInk {
+  pub(crate) base: Hsla,
+  pub(crate) hover: Hsla,
+  pub(crate) active: Hsla,
+}
+
 impl InteractionColors {
   /// Creates interactive colors for a solid (filled) style.
   ///
@@ -48,9 +74,19 @@ impl InteractionColors {
     }
   }
 
+  /// Resolve after stepping the fills: even the ink polarity can change when
+  /// the pressed fill moves toward the page. Cache with the solid palette.
+  pub(crate) fn solid_ink(self) -> InteractionInk {
+    InteractionInk {
+      base: self.foreground,
+      hover: foreground_for(self.hover),
+      active: foreground_for(self.active),
+    }
+  }
+
   /// A flat style: no fill of its own, only a foreground and the translucent
   /// layers it paints on hover and press. The layers come from the theme
-  /// ([`state.hover`](crate::Theme::state)), so every flat surface shares one
+  /// ([`state.hover`](crate::InteractionStates::hover)), so every flat surface shares one
   /// weight and composites correctly wherever it is painted.
   pub fn flat(foreground: Hsla, hover: Hsla, active: Hsla) -> Self {
     Self {
@@ -83,9 +119,15 @@ pub trait ColorExt: Sized {
   /// colour that paints nothing keeps painting nothing.
   fn opacity(self, factor: f32) -> Self;
 
-  /// Blends `overlay` onto `self` with standard source-over alpha
-  /// compositing.
+  /// Compatibility entry point for source-over alpha compositing. GPUI's
+  /// inherent `Hsla::blend` takes precedence in method syntax, so use
+  /// [`Self::with_overlay`] when the destination may be translucent.
   fn blend(self, overlay: Self) -> Self;
+
+  /// Composite `overlay` over this background, accounting for both alphas.
+  fn with_overlay(self, overlay: Self) -> Self {
+    Self::blend(self, overlay)
+  }
 }
 
 impl ColorExt for Hsla {

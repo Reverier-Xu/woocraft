@@ -150,45 +150,7 @@ impl<T> Line<T> {
       return (None, paint_dots);
     }
 
-    if dots.len() == 1 {
-      builder.move_to(dots[0]);
-      return (builder.build().ok(), paint_dots);
-    }
-
-    match self.stroke_style {
-      StrokeStyle::Natural => {
-        builder.move_to(dots[0]);
-        let n = dots.len();
-        for i in 0..n - 1 {
-          let p0 = if i == 0 { dots[0] } else { dots[i - 1] };
-          let p1 = dots[i];
-          let p2 = dots[i + 1];
-          let p3 = if i + 2 < n { dots[i + 2] } else { dots[n - 1] };
-
-          // Catmull-Rom to Bezier
-          let c1 = Point::new(p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0);
-          let c2 = Point::new(p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0);
-
-          builder.cubic_bezier_to(p2, c1, c2);
-        }
-      }
-      StrokeStyle::Linear => {
-        builder.move_to(dots[0]);
-        for p in &dots[1..] {
-          builder.line_to(*p);
-        }
-      }
-      StrokeStyle::StepAfter => {
-        builder.move_to(dots[0]);
-        for (i, p) in dots.windows(2).enumerate() {
-          builder.line_to(Point::new(p[1].x, p[0].y));
-          // Don't draw the vertical line for the last point
-          if i < dots.len() - 2 {
-            builder.line_to(p[1]);
-          }
-        }
-      }
-    }
+    self.stroke_style.trace(&dots, &mut [&mut builder]);
 
     (builder.build().ok(), paint_dots)
   }

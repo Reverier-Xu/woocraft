@@ -40,6 +40,11 @@ type PlayerSlot = Box<dyn Fn(&PlayerSnapshot, &mut Window, &mut App) -> AnyEleme
 /// title and artist when it does not. `PlayerOptions::video(false)` therefore
 /// only changes what the player decodes, not which component renders it.
 ///
+/// On the composition transport, the first default stage to paint owns the
+/// player's single native surface until the stage leaves the render tree,
+/// even if the host keeps the view entity alive. Other views can still
+/// render controls; use software output to show the same video twice.
+///
 /// One [`Size`] tier threads through everything the view renders itself and
 /// into the default transport, so `.small()` yields a fully small player.
 pub struct PlayerView {
@@ -109,18 +114,6 @@ impl PlayerView {
         }
       }),
     ];
-    // A view the host removes must not leave its composition surface mapped
-    // over whatever replaces it: detach on this entity's release, which is
-    // the only guaranteed call after the last render. No window exists
-    // there, so the detach parks the surface as stale (see
-    // `docs/media-gpu.md`); the player is still alive at release — this
-    // view's own handle keeps it so.
-    cx.on_release(|this: &mut Self, cx: &mut App| {
-      this
-        .player
-        .update(cx, |player, _| player.detach_video_surface());
-    })
-    .detach();
 
     Self {
       player: player.clone(),
@@ -176,8 +169,8 @@ impl PlayerView {
 
   /// Appends caller-provided controls below the transport, keeping the
   /// transport itself. Repeated calls append in order. This is the slot the
-  /// standalone [`PlayerTrackMenu`] or [`PlayerPlaylist`] go into; the view
-  /// itself never renders those on its own.
+  /// standalone [`crate::PlayerTrackMenu`] or [`crate::PlayerPlaylist`] go
+  /// into; the view itself never renders those on its own.
   pub fn controls(
     mut self, f: impl Fn(&PlayerSnapshot, &mut Window, &mut App) -> AnyElement + 'static,
   ) -> Self {
@@ -207,44 +200,14 @@ impl Render for PlayerView {
     // [`Theme`] is not cloned per render.
     let background = cx.theme().background;
     let size = self.size;
-    let transport = self.player.read(cx).video_transport();
-    let file_loaded = self.player.read(cx).file_loaded();
-
-    // Loading an audio-only entry after a video must not leave the old
-    // composition surface (and its last black frame) covering the stage. Wait
-    // for the load handshake: before `FileLoaded` a composition load is
-    // deferred until its first surface attaches, and hiding the stage here
-    // would deadlock that handshake.
-    let audio_only = file_loaded && !snapshot.has_video;
-    if audio_only && self.player.read(cx).composition_attached() {
-      self.player.update(cx, |player, _| {
-        player.detach_video_surface_in_window(window)
-      });
-    }
 
     let stage = self.show_stage.then(|| {
       if let Some(build) = self.stage_slot.as_ref() {
         build(&snapshot, window, cx)
       } else {
-        default_stage(
-          &snapshot,
-          &self.player,
-          cx.theme(),
-          size,
-          transport,
-          file_loaded,
-          self.transparent_stage,
-        )
+        default_stage(&snapshot, &self.player, cx, size, self.transparent_stage)
       }
     });
-    // A stage that is not rendered must release its composition surface while
-    // the window is still at hand: `compact()` views and stages hidden behind
-    // a custom slot detach instead of leaving a surface pinned on screen.
-    if stage.is_none() && self.player.read(cx).composition_attached() {
-      self.player.update(cx, |player, _| {
-        player.detach_video_surface_in_window(window)
-      });
-    }
 
     let transport = if let Some(build) = self.transport_slot.as_ref() {
       build(&snapshot, window, cx)
@@ -282,42 +245,44 @@ impl Render for PlayerView {
 /// icon and labels; the video surface itself is unsized — it letterboxes
 /// whatever the player renders into the space it is given.
 fn default_stage(
-  snapshot: &PlayerSnapshot, player: &Entity<Player>, theme: &Theme, size: Size,
-  transport: VideoTransport, file_loaded: bool, transparent_stage: bool,
+  snapshot: &PlayerSnapshot, player: &Entity<Player>, cx: &Context<PlayerView>, size: Size,
+  transparent_stage: bool,
 ) -> AnyElement {
-  // Audio-only entries have no picture: detach any composition host and let
-  // the host's background show when the stage is transparent. Without that
-  // option keep the track placeholder, as before.
-  if file_loaded && !snapshot.has_video {
-    return if transparent_stage {
-      div().size_full().into_any_element()
+  let theme = cx.theme();
+  let transport = player.read(cx).video_transport();
+  let view = cx.entity_id();
+  // Keep hosting GL behind the placeholder, including after a change of
+  // owner. The next enqueue needs a live render context even for audio.
+  if player.read(cx).file_loaded() && !snapshot.has_video {
+    let placeholder = if transparent_stage {
+      div().size_full()
     } else {
       placeholder_stage(snapshot, player, theme, size)
     };
+    return placeholder
+      .relative()
+      .when(transport == VideoTransport::Composition, |stage| {
+        stage.child(VideoStage::new(view, player.clone(), None, false))
+      })
+      .into_any_element();
   }
 
   match transport {
-    // Composition: the stage only hosts the surface; the composited child
-    // window carries the picture, so there is no frame to paint here — not
-    // even before the first attach, which `VideoStage` performs itself.
     VideoTransport::Composition => video_stage_container(theme, transparent_stage)
-      .child(VideoStage::new(
-        ("video-stage", player.entity_id().as_u64()),
-        player.clone(),
-        None,
-      ))
+      .child(VideoStage::new(view, player.clone(), None, true))
       .into_any_element(),
     VideoTransport::Software => {
       if let Some(image) = snapshot.frame() {
         video_stage_container(theme, transparent_stage)
           .child(VideoStage::new(
-            ("video-stage", player.entity_id().as_u64()),
+            view,
             player.clone(),
             Some(image.clone()),
+            true,
           ))
           .into_any_element()
       } else {
-        placeholder_stage(snapshot, player, theme, size)
+        placeholder_stage(snapshot, player, theme, size).into_any_element()
       }
     }
   }
@@ -337,7 +302,7 @@ fn video_stage_container(theme: &Theme, transparent: bool) -> gpui::Div {
 /// picture to show.
 fn placeholder_stage(
   snapshot: &PlayerSnapshot, player: &Entity<Player>, theme: &Theme, size: Size,
-) -> AnyElement {
+) -> gpui::Div {
   let id = player.entity_id().as_u64();
   h_flex()
     .w_full()
@@ -378,7 +343,14 @@ fn placeholder_stage(
           )
         }),
     )
-    .into_any_element()
+}
+
+/// A view can move to a new element path without leaving its window. The
+/// view identifies the owner, while the mount identifies its current lease.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct StageLease {
+  pub(super) view: gpui::EntityId,
+  mount: gpui::EntityId,
 }
 
 /// The video surface: the player's current frame letterboxed into bounds, or
@@ -393,7 +365,8 @@ fn placeholder_stage(
 /// newer frame replaces it, so playing video grows the atlas by at most the
 /// frame currently on screen.
 struct VideoStage {
-  id: ElementId,
+  view: gpui::EntityId,
+  visible: bool,
   player: Entity<Player>,
   /// The frame to paint on the software transport; `None` for the
   /// composition host, which paints nothing.
@@ -402,10 +375,11 @@ struct VideoStage {
 
 impl VideoStage {
   fn new(
-    id: impl Into<ElementId>, player: Entity<Player>, image: Option<Arc<RenderImage>>,
+    view: gpui::EntityId, player: Entity<Player>, image: Option<Arc<RenderImage>>, visible: bool,
   ) -> Self {
     Self {
-      id: id.into(),
+      view,
+      visible,
       player,
       image,
     }
@@ -420,13 +394,6 @@ struct VideoStageState {
   /// The last render size requested from the player, in device pixels, or
   /// `None` while the stage has never been large enough to render at.
   requested_size: Option<(u32, u32)>,
-  /// The last element bounds a composition surface was attached at, or
-  /// `None` while the stage has never attached one.
-  /// The stage rectangle the composition surface was last attached with,
-  /// paired with the scale factor then in force: a window moving between
-  /// monitors changes the scale without changing the logical bounds, and the
-  /// surface's device-pixel geometry must follow it.
-  attached_bounds: Option<(Bounds<Pixels>, f32)>,
 }
 
 impl Element for VideoStage {
@@ -434,7 +401,7 @@ impl Element for VideoStage {
   type PrepaintState = ();
 
   fn id(&self) -> Option<ElementId> {
-    Some(self.id.clone())
+    Some(("video-stage", self.view.as_u64()).into())
   }
 
   fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -446,6 +413,9 @@ impl Element for VideoStage {
     cx: &mut App,
   ) -> (LayoutId, Style) {
     let mut style = Style::default();
+    if !self.visible {
+      style.position = gpui::Position::Absolute;
+    }
     style.size.width = relative(1.).into();
     style.size.height = relative(1.).into();
     (window.request_layout(style.clone(), [], cx), style)
@@ -463,8 +433,30 @@ impl Element for VideoStage {
   ) {
     // The transport decides what this stage is: a passive host for the GL
     // surface, or the gpui-image painter of the software frames.
+    #[cfg(target_os = "linux")]
     if self.player.read(cx).video_transport() == VideoTransport::Composition {
-      self.paint_surface_host(global_id, bounds, window, cx);
+      // Only the painted stage holds the lease, not the (possibly retained)
+      // view. Its ID is unique to this mount, including across windows.
+      let key = ("composition-surface", self.player.entity_id().as_u64());
+      let lease = window.use_keyed_state(key, cx, |_, cx| {
+        let player = self.player.downgrade();
+        cx.on_release(move |lease: &mut StageLease, cx| {
+          let _ = player.update(cx, |player, cx| player.release_stage_surface(*lease, cx));
+        })
+        .detach();
+        StageLease {
+          view: self.view,
+          mount: cx.entity_id(),
+        }
+      });
+      let lease = *lease.read(cx);
+      // The live attachment owns the bounds cache. A previous paint at the
+      // same geometry says nothing about who owns the output now.
+      self.player.update(cx, |player, _| {
+        if let Err(error) = player.attach_surface(window, bounds, Some(lease), self.visible) {
+          tracing::warn!(%error, "woocraft: attaching the video surface failed");
+        }
+      });
       return;
     }
     self.paint_image(global_id, bounds, style, window, cx);
@@ -472,50 +464,6 @@ impl Element for VideoStage {
 }
 
 impl VideoStage {
-  /// The composition stage: keeps the player's video surface attached at this
-  /// element's bounds and paints nothing — the composition child surface
-  /// shows the video above gpui's scene, so anything painted here would be
-  /// hidden behind it.
-  fn paint_surface_host(
-    &mut self, global_id: Option<&GlobalElementId>, bounds: Bounds<Pixels>, window: &mut Window,
-    cx: &mut App,
-  ) {
-    let scale = window.scale_factor();
-    let attach = match global_id {
-      Some(global_id) => {
-        window.with_element_state(global_id, |state: Option<VideoStageState>, _| {
-          let mut state = state.unwrap_or_default();
-          // Attach once, then only when the stage moved or resized; every other
-          // paint leaves the pipeline exactly as it is. A stage below one pixel
-          // per axis still attaches — the player clamps the surface to a
-          // nonzero drawable — because a collapsed stage re-expanding must find
-          // the pipeline alive.
-          let geometry = (bounds, scale);
-          let changed = state.attached_bounds.as_ref() != Some(&geometry);
-          if changed {
-            state.attached_bounds = Some(geometry);
-          }
-          (changed, state)
-        })
-      }
-      // Without an id there is no state slot to remember bounds by: attach
-      // every paint rather than track them. `VideoStage::new` always assigns
-      // an id, so this only guards foreign embedding.
-      None => true,
-    };
-    if attach {
-      self.player.update(cx, |player, _| {
-        // Every failure inside — including the fallback to the software
-        // transport — is logged once there and returns `Ok`; the only `Err`
-        // is programming misuse, which the view surfaces as a warning
-        // instead of a panic in paint.
-        if let Err(error) = player.attach_video_surface(window, bounds) {
-          tracing::warn!(%error, "woocraft: attaching the video surface failed");
-        }
-      });
-    }
-  }
-
   /// The software stage: paints the player's current frame, letterboxed into
   /// bounds, and keeps the atlas and render size in step with it.
   fn paint_image(

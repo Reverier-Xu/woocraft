@@ -85,6 +85,7 @@ impl RenderOnce for Form {
           .fields
           .into_iter()
           .enumerate()
+          .filter(|(_, field)| field.visible)
           .map(|(ix, field)| field.props(ix, props)),
       )
       .refine_style(&self.style)

@@ -7,10 +7,18 @@ mod loading;
 mod separator_item;
 
 pub use delegate::*;
+use gpui::SharedString;
 pub use list::*;
 pub use list_item::*;
 pub use separator_item::*;
 use serde::{Deserialize, Serialize};
+
+use crate::{LocaleCache, t};
+
+pub(super) fn search_placeholder() -> SharedString {
+  static PLACEHOLDER: LocaleCache<SharedString> = LocaleCache::new();
+  PLACEHOLDER.get(|| t!("list.search_placeholder"))
+}
 
 /// Settings for List.
 #[derive(Debug, Clone, Serialize, Deserialize)]

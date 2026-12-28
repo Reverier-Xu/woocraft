@@ -1,4 +1,5 @@
 use std::{
+  cell::Cell,
   collections::VecDeque,
   rc::Rc,
   time::{Duration, Instant},
@@ -6,13 +7,14 @@ use std::{
 
 use gpui::{
   App, Context, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-  ParentElement, Pixels, Rems, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
-  StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px, relative, rems,
+  ParentElement, Pixels, Rems, Render, RenderOnce, ScrollHandle, SharedString,
+  StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+  prelude::FluentBuilder as _, px, relative, rems,
 };
 
 use crate::{
   ActiveTheme, Button, ButtonVariants, CardStyle, ColorExt, Easing, ElementExt, Icon, IconName,
-  Presence, Size, StyleSized, StyledExt, Transition, duration, h_flex, opacity, v_flex,
+  Presence, Scroll, Size, StyleSized, StyledExt, Transition, duration, h_flex, opacity, v_flex,
 };
 
 /// Handler type invoked when a notification (or its action) is clicked.
@@ -457,27 +459,34 @@ impl NotificationState {
   /// Emits [`NotificationEvent::Closed`] and notifies so the render that starts
   /// the exit runs immediately.
   pub fn close(&mut self, id: usize, cx: &mut Context<Self>) {
-    if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
-      item.closing = true;
-      let key = item.key.clone();
-      cx.emit(NotificationEvent::Closed { id, key });
-      cx.notify();
-    }
+    self.start_closing(id, cx);
   }
 
-  /// Starts closing every notification with the given key, returning whether
-  /// any matched. Prefer this over [`NotificationState::close`] when callers
-  /// key notifications and do not keep the id returned by
-  /// [`NotificationState::push`].
-  pub fn close_by_key(&mut self, key: &str) -> bool {
-    let mut closed = false;
-    for item in &mut self.items {
-      if item.key.as_ref().is_some_and(|k| k.as_ref() == key) {
-        item.closing = true;
-        closed = true;
-      }
-    }
-    closed
+  /// Starts closing the notification with the given key. Returns `false` if
+  /// the key is missing or the notification is already closing.
+  ///
+  /// Callers of `close_by_key(key)` now pass `close_by_key(key, cx)` inside
+  /// the state update so it emits [`NotificationEvent::Closed`] and requests
+  /// a redraw just like [`Self::close`].
+  pub fn close_by_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    self
+      .id_for_key(key)
+      .is_some_and(|id| self.start_closing(id, cx))
+  }
+
+  fn start_closing(&mut self, id: usize, cx: &mut Context<Self>) -> bool {
+    let Some(item) = self
+      .items
+      .iter_mut()
+      .find(|item| item.id == id && !item.closing)
+    else {
+      return false;
+    };
+    item.closing = true;
+    let key = item.key.clone();
+    cx.emit(NotificationEvent::Closed { id, key });
+    cx.notify();
+    true
   }
 
   /// Returns the id of the first notification with the given key, if any.
@@ -575,7 +584,7 @@ impl RenderOnce for NotificationCenter {
     // view.
     let current_view = window.current_view();
     let observed_state = self.state.clone();
-    window.use_keyed_state::<()>(
+    let center = window.use_keyed_state(
       ElementId::named_usize(
         "notification-center-observer",
         self.state.entity_id().as_u64() as usize,
@@ -583,6 +592,7 @@ impl RenderOnce for NotificationCenter {
       cx,
       |_, cx| {
         App::observe(cx, &observed_state, move |_, cx| cx.notify(current_view)).detach();
+        (ScrollHandle::new(), Cell::new(0usize))
       },
     );
 
@@ -619,8 +629,6 @@ impl RenderOnce for NotificationCenter {
       )
       .w(self.width)
       .max_h(MAX_HEIGHT)
-      .container_gap(self.size)
-      .when(placement.is_bottom(), |this| this.flex_col_reverse())
       .refine_style(&self.style);
 
     if item_count == 0 {
@@ -645,7 +653,7 @@ impl RenderOnce for NotificationCenter {
       })
       .collect();
 
-    let cards: Vec<_> = items
+    let mut cards: Vec<_> = items
       .into_iter()
       .map(|(id, data, closing, measured_height)| {
         NotificationCard::new(
@@ -662,7 +670,33 @@ impl RenderOnce for NotificationCenter {
       })
       .collect();
 
-    container.children(cards).into_any_element()
+    // Reverse the content, not the viewport: overflow must still extend down
+    // from the origin for GPUI to reach the entire stack.
+    if placement.is_bottom() {
+      cards.reverse();
+    }
+
+    // Follow the newest card on push only, not on timer ticks or dismissals.
+    let (scroll_handle, last_next_id) = center.read(cx);
+    let next_id = self.state.read(cx).next_id;
+    if last_next_id.replace(next_id) != next_id {
+      if placement.is_bottom() {
+        scroll_handle.set_offset(Default::default());
+      } else {
+        scroll_handle.scroll_to_bottom();
+      }
+    }
+
+    container
+      .child(
+        Scroll::vertical()
+          .w_full()
+          .min_h_0()
+          .scroll_handle(scroll_handle)
+          .viewport_gap(self.size.container_gap())
+          .children(cards),
+      )
+      .into_any_element()
   }
 }
 
@@ -674,7 +708,7 @@ struct NotificationCard {
   size: Size,
   /// Cards anchored at the left edge slide in from the left.
   from_left: bool,
-  /// Cards anchored at the bottom stack upward (column-reverse), which flips
+  /// Cards anchored at the bottom stack upward (reversed order), which flips
   /// which margin reclaims the flex gap during the exit collapse.
   from_bottom: bool,
   /// Whether the card is playing its exit animation.
@@ -717,9 +751,9 @@ impl RenderOnce for NotificationCard {
     } else {
       Transition::new(duration::NOTIFICATION_ENTER).easing(Easing::EaseOut)
     };
-    let sample = Presence::new((self.id, "notification-card"), !self.closing)
+    let (sample, phase_progress) = Presence::new((self.id, "notification-card"), !self.closing)
       .transition(transition)
-      .sample(window, cx);
+      .sample_with_phase_progress(window, cx);
 
     if self.closing && !sample.should_render() {
       // Exit finished: drop the item from the queue and notify, so the next
@@ -823,6 +857,7 @@ impl RenderOnce for NotificationCard {
     // clipped by the shrinking slot instead of reflowing mid-animation.
     div()
       .id(("notification-card", self.id as u64))
+      .flex_none()
       .w_full()
       .opacity(presence)
       .relative()
@@ -862,11 +897,11 @@ impl RenderOnce for NotificationCard {
         }
       })
       .when(self.closing, |this| {
-        // Reclaim the flex gap around this slot in step with the height
-        // collapse, so the remaining cards stay where the animation put them.
-        let collapse = -gap * (1.0 - presence);
+        // Entry reserves the full slot even at partial opacity. Collapse the
+        // height and gap from that full size using only the exit phase.
+        let collapse = -gap * phase_progress;
         this
-          .h(self.measured_height * presence)
+          .h(self.measured_height * (1.0 - phase_progress))
           .overflow_hidden()
           .when(self.from_bottom, |this| this.mt(collapse))
           .when(!self.from_bottom, |this| this.mb(collapse))

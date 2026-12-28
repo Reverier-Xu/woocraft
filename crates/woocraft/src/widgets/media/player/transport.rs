@@ -1,36 +1,33 @@
 //! Load/deferral handling and the composition video surface.
 
-use super::*;
+use super::{super::view::StageLease, *};
 
 impl Player {
   /// Loads `uri` (a path or URL) and starts playing it.
   pub fn load(&mut self, uri: &str) -> Result<()> {
     self.file_loaded = false;
-    // Only the composition transport defers; elsewhere the software output
-    // can start on the load itself.
-    #[cfg(target_os = "linux")]
-    if self.defer_until_attach() {
-      self.pending_loads.push(PendingLoad {
-        uri: uri.to_string(),
-        append: false,
-      });
-      return Ok(());
-    }
-    self.command("loadfile", &[uri, "replace"])
+    self.load_file(uri, false)
   }
 
   /// Appends `uri` to the playlist.
   pub fn enqueue(&mut self, uri: &str) -> Result<()> {
-    // See `load` for why the deferral path is Linux-only.
+    self.load_file(uri, true)
+  }
+
+  fn load_file(&mut self, uri: &str, append: bool) -> Result<()> {
+    let mode = if append { "append" } else { "replace" };
+    let result = self.command("loadfile", &[uri, mode]);
+    // Check after admission: the render thread can exit at any time. Never
+    // enqueue a command mpv already accepted, even if GL has since stopped.
     #[cfg(target_os = "linux")]
-    if self.defer_until_attach() {
-      self.pending_loads.push(PendingLoad {
+    if result.is_err() && self.defer_until_attach() {
+      self.pending_loads.get_mut().push(PendingLoad {
         uri: uri.to_string(),
-        append: true,
+        append,
       });
       return Ok(());
     }
-    self.command("loadfile", &[uri, "append"])
+    result
   }
 
   /// Whether a `loadfile` must wait for the composition surface.
@@ -43,40 +40,84 @@ impl Player {
   fn defer_until_attach(&self) -> bool {
     self.options.video
       && self.transport == VideoTransport::Composition
-      && !self.composition_attached()
+      && !self
+        .composition
+        .as_ref()
+        .is_some_and(|video| video.is_ready())
   }
 
-  /// Replays the loads that were deferred while no output existed, and — if
-  /// mpv already holds an entry — re-loads that entry at the position
-  /// playback reached. A successful (re)attach and the fallback to software
-  /// both end here, because mpv creates a `vo=libmpv` output only on a load:
-  /// without a (re)load the fresh output would wait for frames that never
-  /// come. See [`restart_loads`] for the decision and its rules.
-  /// Linux only: the composition attach path is the sole caller.
+  /// Avoid admitting loads after a failed fallback, or via the named command
+  /// API while the GL attachment is still starting.
+  pub(super) fn require_video_ready(&self) -> Result<()> {
+    if !self.options.video {
+      return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if self.transport == VideoTransport::Composition {
+      return if self.defer_until_attach() {
+        Err(anyhow!("composition video output is not ready"))
+      } else {
+        Ok(())
+      };
+    }
+    if !self.video.as_ref().is_some_and(VideoOutput::is_running) {
+      return Err(anyhow!("software video output is not running"));
+    }
+    Ok(())
+  }
+
+  /// Recreate the video output unless a replacement supersedes the current
+  /// entry. A loaded audio-only stream has no video output to restart and
+  /// might not be seekable. Pending appends still need to reach mpv.
   #[cfg(target_os = "linux")]
   fn resume_after_attach(&mut self) {
-    // mpv's live `path`, never a URI remembered when the host last loaded:
-    // a playlist can advance past that (an `enqueue` never updates a
-    // remembered URI, and `playlist-pos` moves on its own), and reloading a
-    // stale URI would jump the wrong file and destroy the playlist.
-    let path = self.get_property::<String>("path").ok();
-    let commands = restart_loads(
-      std::mem::take(&mut self.pending_loads),
-      path.as_deref(),
-      self.state.position,
-    );
-    for (uri, mode, option) in commands {
-      let result = match option.as_deref() {
-        Some(option) => self.command("loadfile", &[uri.as_str(), mode, option]),
-        None => self.command("loadfile", &[uri.as_str(), mode]),
-      };
-      if let Err(error) = result {
-        tracing::warn!(
-          %error, uri,
-          "woocraft: re-issuing a load after the video output changed failed"
-        );
+    let mut pending = self.pending_loads.take();
+    if (!self.file_loaded || self.state.has_video)
+      && pending.iter().all(|load| load.append)
+      && let Err(error) = self.restart_current_entry()
+    {
+      tracing::warn!(%error, "woocraft: restarting the current video failed");
+    }
+    for (index, load) in pending.iter().enumerate() {
+      let mode = if load.append { "append" } else { "replace" };
+      if let Err(error) = self.command("loadfile", &[&load.uri, mode]) {
+        if self.defer_until_attach() {
+          // GL stopped mid-replay. Leave this command and the entire
+          // unissued tail for the next attachment or software fallback.
+          pending.drain(..index);
+          self.pending_loads.set(pending);
+          return;
+        }
+        tracing::warn!(%error, uri = %load.uri, "woocraft: replaying a deferred load failed");
       }
     }
+  }
+
+  #[cfg(target_os = "linux")]
+  fn restart_current_entry(&self) -> Result<()> {
+    // `stop` clears the playlist, but `path` may still refer to the file
+    // being unloaded. Never recreate a playlist from that stale path.
+    let current = self.get_property::<i64>("playlist-pos")?;
+    if current < 0 {
+      return Ok(());
+    }
+    self.require_video_ready()?;
+    // Use mpv's reload sequence rather than `loadfile replace`, which would
+    // discard earlier appends if the renderer failed partway through replay.
+    if self.get_property::<i64>("playlist-playing-pos").ok() == Some(current)
+      && let Ok(position) = self.get_property::<f64>("time-pos")
+    {
+      let start = format!("{:.3}", position.max(0.0));
+      if self.set_property("file-local-options/start", start).is_ok()
+        && self
+          .command("playlist-play-index", &["current", "yes"])
+          .is_ok()
+      {
+        return Ok(());
+      }
+    }
+    // The entry may still be loading, or mpv may lack preserve-options.
+    self.command("playlist-play-index", &["current"])
   }
 
   // ----- video surface (composition transport) ------------------------------
@@ -85,22 +126,24 @@ impl Player {
   /// placed and sized at `bounds` (window coordinates, converted to device
   /// pixels with the window's scale factor).
   ///
-  /// The first call performs the whole setup — window composition, the native
-  /// surface, the EGL context and the mpv render context — and starts the
-  /// render thread; later calls only move and resize. [`PlayerView`] drives
-  /// this from its stage's paint.
+  /// The first call starts the GL thread. Loads wait for its readiness
+  /// notification without blocking paint. Later calls move and resize it.
+  /// GL errors switch to software. Synchronous software startup errors are
+  /// returned here; asynchronous failures are reported via
+  /// `PlayerEvent::Error`.
   ///
-  /// A machine that cannot run the GL path is not an error for the host: any
-  /// failing step is logged once through `tracing` with the failed call and
-  /// the platform error, the player switches its negotiated transport to
-  /// [`VideoTransport::Software`] — starting that output if it was not
-  /// running — and this returns `Ok(())`, so playback simply continues. `Err`
-  /// is reserved for programming misuse, such as calling this on a player
-  /// built with [`PlayerOptions::video`](false).
-  ///
-  /// No-op for the software transport, on either side of a fallback.
+  /// An explicit attachment owns the output until
+  /// [`Self::detach_video_surface`] or window close. It cannot take over a
+  /// different window or a view's output.
   pub fn attach_video_surface(
     &mut self, window: &mut Window, bounds: Bounds<Pixels>,
+  ) -> Result<()> {
+    self.attach_surface(window, bounds, None, true)
+  }
+
+  pub(in crate::widgets::media) fn attach_surface(
+    &mut self, window: &mut Window, bounds: Bounds<Pixels>, lease: Option<StageLease>,
+    visible: bool,
   ) -> Result<()> {
     if !self.options.video {
       return Err(anyhow!(
@@ -108,7 +151,7 @@ impl Player {
       ));
     }
     if self.transport == VideoTransport::Software {
-      return Ok(());
+      return self.require_video_ready();
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -118,7 +161,7 @@ impl Player {
       // software return above fires first. The composition path is
       // Linux-only by design (see the platform matrix in `docs/media-gpu.md`);
       // this stub only keeps the parameters used.
-      let _ = (window, bounds);
+      let _ = (window, bounds, lease, visible);
       Ok(())
     }
 
@@ -126,113 +169,168 @@ impl Player {
     {
       let device = bounds.to_device_pixels(window.scale_factor());
 
-      // Attached already: this call only moves and resizes. A failure there
-      // (the surface's platform window refusing the new geometry) is a
-      // fallback like any other.
-      let update_failed = match self.composition.as_mut() {
-        Some(video) => video.update_bounds(device).err(),
-        None => None,
-      };
-      if let Some(error) = update_failed {
-        self.fall_back_to_software(Some(window), format!("{error:#}"));
-        return Ok(());
-      }
-      if self.composition.is_some() {
-        return Ok(());
-      }
-
-      // First attach: unregister any surface a window-less detach left
-      // behind, then build the pipeline. `enable_window_composition` is a
-      // capability check plus a controller and safe to take again.
-      if let Some((stale_id, stale_handle)) = self.stale_surface.take() {
-        if let Ok(composition) = window.enable_window_composition()
-          && let Err(error) = composition.remove_surface(stale_id)
+      if let Some(video) = &mut self.composition {
+        if video.window != window.window_handle()
+          || video.lease.map(|owner| owner.view) != lease.map(|owner| owner.view)
         {
-          tracing::warn!(%error, "woocraft: removing a detached video surface failed");
+          // The first stage owns the only renderer. Other stages can claim
+          // it on a later paint once the owner goes away.
+          return if lease.is_some() {
+            Ok(())
+          } else {
+            Err(anyhow!("video output already attached to another host"))
+          };
         }
-        // Dropping the handle now that the tree no longer references it
-        // destroys the hidden platform surface for good.
-        drop(stale_handle);
+        // A reparented stage paints before GPUI releases its old keyed
+        // state. Transfer the lease so that stale release cannot detach it.
+        video.lease = lease;
+        if let Err(error) = video.update(device, visible) {
+          return self.fall_back_to_software(Some(window), format!("{error:#}"));
+        }
+        return Ok(());
       }
 
-      match super::super::gpu::CompositionVideo::attach(&self.mpv, window, device) {
+      // At most one ready and one failure. Never compete with the lossy mpv
+      // event queue: even a paused player with unchanged bounds must recover.
+      let (tx, status) = async_channel::bounded(2);
+      match super::super::gpu::CompositionVideo::attach(
+        &self.mpv, window, device, lease, visible, tx,
+      ) {
         Ok(video) => {
+          let id = video.thread_id();
           self.composition = Some(video);
-          self.resume_after_attach();
-          if !self.negotiated_logged {
-            // The working path is not a warning: composition is the default
-            // everywhere it can run, and only the fallback below deserves one.
-            tracing::debug!(
-              "woocraft: video transport: composition \
-               (mpv renders into a gpui composition surface through GL, no CPU copy)"
-            );
-            self.negotiated_logged = true;
-          }
+          self.watch_composition(id, window.window_handle(), status);
+          Ok(())
         }
-        Err(error) => {
-          self.fall_back_to_software(Some(window), format!("{error:#}"));
-        }
+        Err(error) => self.fall_back_to_software(Some(window), format!("{error:#}")),
       }
-      Ok(())
     }
   }
 
-  /// Detaches the player's video surface: stops the render thread (which
-  /// frees the mpv render context and releases the GL context inside it) and
-  /// hides the composition surface. Idempotent, and a no-op for the software
-  /// transport or when nothing is attached.
-  ///
-  /// Without a window the surface's composition-tree entry cannot be removed
-  /// yet; it is kept hidden and unregistered at the next attach, or freed by
-  /// the window's own destruction — at most one such surface exists per
-  /// player (see `docs/media-gpu.md`). The view calls the window-having
-  /// [`Self::detach_video_surface_in_window`] variant while it still has one.
-  pub fn detach_video_surface(&mut self) {
-    self.detach_surface(None);
-  }
-
-  /// [`Self::detach_video_surface`], removing the composition surface from
-  /// `window`'s composition tree immediately. Used by the view when its video
-  /// stage disappears while the window is at hand.
-  pub(crate) fn detach_video_surface_in_window(&mut self, window: &mut Window) {
-    self.detach_surface(Some(window));
-  }
-
-  /// Tears down the composition pipeline, removing its surface when a window
-  /// is available and parking it as stale otherwise. Linux only; elsewhere
-  /// there is no composition pipeline to tear down.
-  #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-  fn detach_surface(&mut self, window: Option<&mut Window>) {
-    #[cfg(target_os = "linux")]
-    if let Some(mut video) = self.composition.take() {
-      video.stop();
-      video.hide();
-      match window {
-        Some(window) => {
-          if let Ok(composition) = window.enable_window_composition()
-            && let Err(error) = composition.remove_surface(video.id())
-          {
-            tracing::warn!(
-              %error,
-              "woocraft: removing the video composition surface failed"
-            );
+  #[cfg(target_os = "linux")]
+  fn watch_composition(
+    &self, id: Option<thread::ThreadId>, window: gpui::AnyWindowHandle,
+    status: async_channel::Receiver<Result<()>>,
+  ) {
+    let (this, app) = &self.composition_ui;
+    let this = this.clone();
+    app
+      .spawn(async move |cx| {
+        loop {
+          // A panic also closes the channel. Normal shutdown first removes
+          // the attachment, so late messages cannot affect a replacement.
+          let message = status
+            .recv()
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("video render thread stopped")));
+          let keep_watching = this.update(cx, |player, cx| {
+            let Some(video) = player
+              .composition
+              .as_mut()
+              .filter(|video| video.thread_id() == id)
+            else {
+              return false;
+            };
+            let Err(error) = message else {
+              if !status.is_closed() {
+                video.mark_ready();
+                player.resume_after_attach();
+                if !player.negotiated_logged {
+                  tracing::debug!("woocraft: video transport: composition");
+                  player.negotiated_logged = true;
+                }
+              }
+              return true;
+            };
+            let reason = format!("{error:#}");
+            let result = window
+              .update(cx, |_, window, _| {
+                player.fall_back_to_software(Some(window), reason.clone())
+              })
+              .unwrap_or_else(|_| player.fall_back_to_software(None, reason));
+            if let Err(error) = result {
+              cx.emit(PlayerEvent::Error(format!("{error:#}")));
+            }
+            cx.notify();
+            false
+          });
+          if !matches!(keep_watching, Ok(true)) {
+            break;
           }
         }
-        None => {
-          self.stale_surface = video.take_surface().map(|surface| (video.id(), surface));
-        }
+      })
+      .detach();
+  }
+
+  /// Stops an explicit [`Self::attach_video_surface`] attachment. A
+  /// [`crate::PlayerView`] releases its own attachment on removal instead.
+  pub fn detach_video_surface(&mut self) {
+    #[cfg(target_os = "linux")]
+    if self
+      .composition
+      .as_ref()
+      .is_some_and(|video| video.lease.is_none())
+    {
+      self.detach_surface(None);
+    }
+  }
+
+  /// The next stage may already have painted while this lease was live.
+  /// Invalidate it once the output is free, even if playback is paused.
+  #[cfg(target_os = "linux")]
+  pub(in crate::widgets::media) fn release_stage_surface(
+    &mut self, lease: StageLease, cx: &mut Context<Self>,
+  ) {
+    if self
+      .composition
+      .as_ref()
+      .is_some_and(|video| video.lease == Some(lease))
+    {
+      self.detach_surface(None);
+      cx.notify();
+    }
+  }
+
+  #[cfg(target_os = "linux")]
+  pub(super) fn detach_surface(&mut self, window: Option<&mut Window>) {
+    let Some(video) = self.composition.take() else {
+      return;
+    };
+    let owner = video.window;
+    let id = video.id();
+    // Drop joins the renderer and hides the surface. The tree holds the
+    // platform attachment until removal, even if there is no window here.
+    drop(video);
+    let remove = move |window: &mut Window| {
+      if let Err(error) = window
+        .enable_window_composition()
+        .and_then(|tree| tree.remove_surface(id))
+      {
+        tracing::warn!(%error, "woocraft: removing the video composition surface failed");
       }
+    };
+    if let Some(window) = window.filter(|window| window.window_handle() == owner) {
+      remove(window);
+    } else {
+      // Surface IDs are local to a window. Never defer cleanup to the next
+      // attach, which could be in a completely different composition tree.
+      self
+        .composition_ui
+        .1
+        .spawn(async move |cx| {
+          let _ = owner.update(cx, |_, window, _| remove(window));
+        })
+        .detach();
     }
   }
 
   /// The terminal switch to the software transport: tears down any attached
   /// composition pipeline, starts the software output if it is not running,
   /// replays whatever load the switch interrupted (see
-  /// [`Self::resume_after_attach`]), and logs `reason` once. Called from the
-  /// attach path, where the platform has just refused a step. Linux only:
-  /// only that attach path can refuse a step.
+  /// [`Self::resume_after_attach`]), and logs `reason` once. Both attach
+  /// failures and later render-thread failures use this path.
   #[cfg(target_os = "linux")]
-  fn fall_back_to_software(&mut self, window: Option<&mut Window>, reason: String) {
+  fn fall_back_to_software(&mut self, window: Option<&mut Window>, reason: String) -> Result<()> {
     if !self.fallback_logged {
       tracing::warn!("woocraft: video transport fell back to software: {reason}");
       self.fallback_logged = true;
@@ -242,12 +340,16 @@ impl Player {
     // context per core, so the GL one must be freed before the software one
     // is created.
     self.detach_surface(window);
-    self.start_video();
+    if let Err(error) = self.start_video() {
+      self.state.error = Some(format!("software video startup failed: {error:#}"));
+      return Err(error);
+    }
     // The new output starts as blank as a first attach: whatever was
     // deferred while unattached, or already playing before the fallback,
     // must be (re)loaded into it — without this, a machine whose first
     // attach fails would never play anything at all.
     self.resume_after_attach();
+    Ok(())
   }
 
   /// Logs why a requested composition transport was refused up front. The
@@ -255,39 +357,5 @@ impl Player {
   pub(super) fn log_transport_fallback(&mut self, reason: &'static str) {
     tracing::warn!("woocraft: video transport fell back to software: {reason}");
     self.fallback_logged = true;
-  }
-}
-
-/// The `loadfile` commands a video output owes mpv when it starts after
-/// playback may already have been requested: every deferred load, in order
-/// and exactly once — or, when nothing was deferred but mpv already holds an
-/// entry, a single reload of that entry at the position playback reached.
-///
-/// A pure decision, so the fallback behaviour is testable without a window.
-/// The reload target is mpv's live `path`, never a URI remembered when the
-/// host last loaded: a playlist can advance past such a URI, and reloading
-/// it would jump the wrong file and destroy the playlist. Deferred loads win
-/// over the reload — they carry the host's newest intent. Each command is
-/// `(uri, mode, option)` with at most one `start=` option.
-#[cfg(target_os = "linux")]
-pub(super) fn restart_loads(
-  pending: Vec<PendingLoad>, path: Option<&str>, position: f64,
-) -> Vec<(String, &'static str, Option<String>)> {
-  if !pending.is_empty() {
-    return pending
-      .into_iter()
-      .map(|load| {
-        let mode = if load.append { "append" } else { "replace" };
-        (load.uri, mode, None)
-      })
-      .collect();
-  }
-  match path.filter(|path| !path.is_empty()) {
-    Some(path) => vec![(
-      path.to_string(),
-      "replace",
-      Some(format!("start={:.3}", position.max(0.0))),
-    )],
-    None => Vec::new(),
   }
 }

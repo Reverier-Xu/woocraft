@@ -1,15 +1,12 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnimationExt as _, AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
-  ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-  Styled, Transformation, Window, div, percentage, prelude::FluentBuilder as _,
+  AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement,
+  RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+  prelude::FluentBuilder as _,
 };
 
-use crate::{
-  ActiveTheme, Icon, IconName, Sizable, Size, StyleSized, StyledExt, h_flex, opacity,
-  spinner_animation,
-};
+use crate::{ActiveTheme, Icon, Sizable, Size, Spinner, StyleSized, StyledExt, h_flex, opacity};
 
 type IconLabelClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -108,27 +105,14 @@ impl RenderOnce for IconLabel {
     let expanded = self.expanded;
     let label_expanded = self.label_expanded;
     let has_children = !self.children.is_empty();
-    let icon = if self.loading {
-      self.loading_icon.or(Some(Icon::new(IconName::SpinnerIos)))
-    } else {
-      self.icon
-    };
 
-    // A selected label uses the selected foreground, the same step `ListItem`
-    // and `Tab` use. `primary` is a fill role and is not legible as text.
-    let mut text_color = if self.selected {
-      theme.state.selected_foreground
-    } else {
-      theme.foreground
-    };
-
+    let mut text_color = theme.foreground;
     if self.disabled {
       text_color = text_color.opacity(opacity::DISABLED);
     }
 
     h_flex()
       .id(self.id)
-      .items_center()
       .component_gap(self.size)
       .pl(self.size.component_px())
       .pr(if has_children {
@@ -140,17 +124,11 @@ impl RenderOnce for IconLabel {
       .text_color(text_color)
       .text_size(self.size.text_size())
       .when(clickable, |this| this.cursor_pointer())
-      .when_some(icon, |this, icon| {
-        let icon = icon.with_size(self.size);
-        if self.loading {
-          this.child(
-            icon.with_animation("loading-spin", spinner_animation(), |this, delta| {
-              this.transform(Transformation::rotate(percentage(delta)))
-            }),
-          )
-        } else {
-          this.child(icon)
-        }
+      .when(self.loading, |this| {
+        this.child(Spinner::inline(self.size, self.loading_icon))
+      })
+      .when_some(self.icon.filter(|_| !self.loading), |this, icon| {
+        this.child(icon.with_size(self.size))
       })
       .when_some(self.label, |this, label| {
         if label_expanded {

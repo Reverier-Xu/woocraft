@@ -7,6 +7,8 @@
 
 use gpui::{Bounds, Hsla, Pixels, Point, Size, point};
 
+use crate::{hct_of_hsla, hct_to_hsla};
+
 /// Blends between two application-owned values.
 ///
 /// This is what every motion primitive animates. The scalar, pixel, point and
@@ -40,15 +42,23 @@ impl Interpolate for Point<Pixels> {
 }
 
 impl Interpolate for Hsla {
-  /// Interpolates each channel linearly. Intended for transitions between
-  /// near-grayscale UI colours, where hue interpolation is irrelevant.
+  /// Interpolates in HCT, preserving the exact GPUI colors at both endpoints.
   fn interpolate(&self, target: &Self, progress: f32) -> Self {
-    Hsla {
-      h: self.h.interpolate(&target.h, progress),
-      s: self.s.interpolate(&target.s, progress),
-      l: self.l.interpolate(&target.l, progress),
-      a: self.a.interpolate(&target.a, progress),
+    if progress <= 0.0 {
+      return *self;
     }
+    if progress >= 1.0 {
+      return *target;
+    }
+    // An opacity-only transition needs no color conversion or quantization.
+    if self.h == target.h && self.s == target.s && self.l == target.l {
+      return Hsla {
+        a: self.a.interpolate(&target.a, progress),
+        ..*self
+      };
+    }
+    let color = hct_of_hsla(*self).lerp(hct_of_hsla(*target), f64::from(progress));
+    hct_to_hsla(color, color.srgb().a as f32)
   }
 }
 

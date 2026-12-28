@@ -1,0 +1,34 @@
+# Third pass: keeping derived state valid
+
+Baseline `bc01daf`, implementation through `f5698fc` on `design-cleanup`. Eleven reviewers read a source-only snapshot without the audit notebook or Git history. The priority was to fix reproduced data loss and crashes first, then enforce the same identity, projection and lifetime rules across related operations. The earlier audit reports describe historical snapshots, not current behavior.
+
+## Decisions and migration
+
+- **Editor documents.** A supplied backend wins over `default_value` in either builder order. One installation path sets the text, diagnostics, highlighter and snapshot. The snapshot itself supplies the revision. `set_value` refreshes before computing a whole-document range; stale search replacements and range-dependent edits do not apply to a newer revision. Multi-line indentation submits a single splice. `EditorBackend::apply_edit_if_revision` has a default for serialized writers. Concurrent implementations must compare, edit and capture the resulting snapshot in one transaction; the default is not a cross-thread lock.
+- **Text operations.** Committed edits reflow mask slots; IME preedit and undo/redo validate but do not reformat their stored bytes. Rejected replay cannot move the cursor into a refreshed document. Inline completions honor single-line UTF-16 ranges, or insert at the cursor if no range was supplied. `ListDelegate::confirm_at` receives the validated index and defaults to the existing `confirm` callback. The editor menus and controls example no longer mirror list selection.
+- **Views.** A disabled text presentation does not disable another view of its entity. Use the state setter for a global restriction. Passive layouts have their own wrapping, skip input handlers, and release unmounted focus and search fields. Calendar, date picker, tree and emoji picker overrides can be removed without losing the underlying defaults. Markdown checks the rendered prefix through the selection or drag anchor, not just source identity. Duplicate chat rows have separate presentation keys by occurrence within the group.
+- **Collections.** Table resizes use column keys, invalidate missing targets and keep decoration rows out of delegates. Visible rows come from the uniform list's viewport rather than measurement calls. Table and tree scroll tails use full rows plus fractional padding. Cloning a tree copies mutable node state and restores selection by ID. Dock preserves live splits when child identity is unchanged, invalidates zoom on load, and checks the area, source mirror and membership again before deferred moves.
+- **Events.** **Source change:** replace `state.close_by_key(key)` with `state.close_by_key(key, cx)` in the notification entity update. Key and ID closures now emit one `Closed` event and request a redraw. Menus dismiss on real focus transfers instead of reclaiming focus during layout. Directional navigation uses submenu placement. Reversing a notification samples its prior easing before starting the exit.
+- **Terminal and platform resources.** `TerminalSession::select_all` uses live grid coordinates. Concealed cells do not paint glyphs or participate in link activation; this is a display rule, not secure erasure of the underlying text. `TerminalViewEvent::Exit(None)` represents unavailable status. Linux video leases track the mounted stage, with same-view/window handoff on reparenting. Linux tray layouts keep recursive children. Windows tray icon requests are coalesced behind a single worker.
+- **Visuals.** Search ink and the current-match wash are applied as a pair. Filled buttons use separate cached foregrounds for hover and active fills. Line and area charts share one path traversal that reaches every step endpoint.
+
+## Verification
+
+Linux x86_64, Rust 1.101.0. Locked build, all-target workspace Clippy with warnings denied (default and all features), workspace tests (128 default and 134 all features including doctests), strict all-feature rustdoc, minimal build, all six single-feature checks without defaults, all-feature examples build, nightly rustfmt, Tombi and typos passed. Additional production-library Clippy checks still report 17 `unwrap` and 16 `expect` sites. No dependencies or blanket lint exceptions added.
+
+External checks, not permanent widget tests:
+
+| Scenario | Observed result |
+|---|---|
+| Backend `abc`, default `xyz`, edit only first and last characters | `value()` and `text()` agree; result `AbC`, not `AyC`. Both initialization paths retain the UTF-16 diagnostic. External append then full assignment gives `X`, not `Xdef`. |
+| Mask and IME on local and backend fields | `12-34` minus first digit becomes `23-4`. Committing `1234` gives `1,234`, undo gives empty and redo gives `1,234`. Invalid `9A` replacement and extra decimal rejected. A valid repair of an initially invalid slot succeeds. |
+| Inline provider, Tab, notification | `pri` becomes `print`. Repeated close by key emits one close event; the card leaves the queue. |
+| Actual Markdown double click then append closing `**` | The stale `abc` selection clears with a callback; the context menu receives `None`, not `c d`. |
+| Table drag and delegate ranges | Removing the dragged third column does not panic. Two data rows yield `0..2` despite stripe padding. Shrinking to one then zero reports `0..1` then `0..0`. Scroll extent follows 0, 13, 32 and 150 pixel gaps to device rounding. |
+| Tree clone and terminal selection | Expanding the clone leaves the original collapsed. All 120 lines selected at offsets 0, 4 and 110. |
+| Composition | Removing the stage while retaining its entity allows manual reattachment. A generated silent test video continued through a keyed-container change with one file-loaded event. The silent audio enqueue/owner-change probe also passed. |
+| Editor focus and colors | Enabled and passive views shared a document. Focus moved away and the hidden Find input released focus. CRLF block indentation preserved both lines. Default search pairs measured 4.51:1 light and 4.53:1 dark; dark primary hover/active measured 4.51:1 and 4.53:1. These are color-pair checks, not screenshots. |
+
+Some Wayland timer-only checks observed the preceding frame. The affected scenarios were rerun with explicit GPUI draws and/or under X11. `terminal_headless` exited normally and 13 GUI examples started without panic before two-second timeouts. Windows tray code was type-checked and linted in an isolated MSVC-target harness; this is not a Windows workspace build or a live Explorer test. Native tray shells, macOS, hardware IME, nested menu navigation and complex Dock drags still need manual validation.
+
+Rollback by topic in reverse dependency order. In particular, keep the passive editor and viewport changes together, revert the snapshot consolidation before its backend/IME prerequisites, and migrate callers when reverting the notification signature. No persisted format change.

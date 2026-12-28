@@ -23,8 +23,6 @@ impl MaskToken {
   }
 
   /// Check if the token is a match for the given character.
-  ///
-  /// The separator is always a match any input character.
   fn is_match(&self, ch: char) -> bool {
     match self {
       MaskToken::Digit => ch.is_ascii_digit(),
@@ -52,14 +50,6 @@ impl MaskToken {
     }
   }
 
-  fn mask_char(&self, ch: char) -> char {
-    match self {
-      MaskToken::Digit | MaskToken::LetterOrDigit | MaskToken::Letter => ch,
-      MaskToken::Sep(c) => *c,
-      MaskToken::Any => ch,
-    }
-  }
-
   fn unmask_char(&self, ch: char) -> Option<char> {
     match self {
       MaskToken::Digit => Some(ch),
@@ -68,6 +58,29 @@ impl MaskToken {
       MaskToken::Any => Some(ch),
       _ => None,
     }
+  }
+}
+
+/// Consume one input character and emit any omitted separators before it.
+/// Only a separator can be skipped. A character already known to be data
+/// (from an old slot) must not be mistaken for a separator at its new slot.
+fn consume_slot<'a>(
+  tokens: &mut &'a [MaskToken], ch: char, allow_separator: bool, mut emit: impl FnMut(char),
+) -> Option<&'a MaskToken> {
+  loop {
+    let (token, rest) = tokens.split_first()?;
+    *tokens = rest;
+    if let MaskToken::Sep(separator) = token {
+      emit(*separator);
+      if !allow_separator || *separator != ch {
+        continue;
+      }
+    } else if token.is_match(ch) {
+      emit(ch);
+    } else {
+      return None;
+    }
+    return Some(token);
   }
 }
 
@@ -107,7 +120,7 @@ impl MaskPattern {
   /// - `(999)999-9999` - US phone number: (123)456-7890
   /// - `99999-9999` - ZIP code: 12345-6789
   /// - `AAAA-99-####` - Custom pattern: ABCD-12-3AB4
-  /// - `*999*` - Custom pattern: (123) or [123]
+  /// - `*999*` - Custom pattern: `(123)` or `[123]`
   pub fn new(pattern: &str) -> Self {
     let tokens = pattern
       .chars()
@@ -162,25 +175,12 @@ impl MaskPattern {
       return true;
     }
 
-    let mask_text_chars: Vec<char> = mask_text.chars().collect();
     match self {
       Self::Pattern { tokens, .. } => {
-        // Walk the tokens against the characters: a token that matches consumes
-        // one, a separator that does not is skipped. The text is valid when the
-        // walk consumes every character, so the comparison is between two
-        // character counts, never a count and a byte length.
-        let mut text_index = 0;
-        for token in tokens {
-          if text_index >= mask_text_chars.len() {
-            break;
-          }
-
-          let ch = mask_text_chars[text_index];
-          if token.is_match(ch) {
-            text_index += 1;
-          }
-        }
-        text_index == mask_text_chars.len()
+        let mut slots = tokens.as_slice();
+        mask_text
+          .chars()
+          .all(|ch| consume_slot(&mut slots, ch, true, |_| {}).is_some())
       }
       Self::Number { separator, .. } => {
         if mask_text.is_empty() {
@@ -192,7 +192,7 @@ impl MaskPattern {
         let int_part = parts.next().unwrap_or("");
         let frac_part = parts.next();
 
-        if int_part.is_empty() {
+        if int_part.is_empty() || parts.next().is_some() {
           return false;
         }
 
@@ -243,22 +243,8 @@ impl MaskPattern {
 
     match self {
       Self::Pattern { tokens, .. } => {
-        if let Some(token) = tokens.get(pos) {
-          if token.is_match(ch) {
-            return true;
-          }
-
-          if token.is_sep() {
-            // If next token is match, it's valid
-            if let Some(next_token) = tokens.get(pos + 1)
-              && next_token.is_match(ch)
-            {
-              return true;
-            }
-          }
-        }
-
-        false
+        let mut slots = tokens.get(pos..).unwrap_or_default();
+        consume_slot(&mut slots, ch, true, |_| {}).is_some()
       }
       Self::Number { .. } => true,
       Self::None => true,
@@ -336,28 +322,51 @@ impl MaskPattern {
       }
       Self::Pattern { tokens, .. } => {
         let mut result = String::new();
-        let mut text_index = 0;
-        let text_chars: Vec<char> = text.chars().collect();
-        for (pos, token) in tokens.iter().enumerate() {
-          if text_index >= text_chars.len() {
+        let mut slots = tokens.as_slice();
+        for ch in text.chars() {
+          if consume_slot(&mut slots, ch, true, |c| result.push(c)).is_none() {
             break;
-          }
-          let ch = text_chars[text_index];
-          // Break if expected char is not match
-          if !token.is_sep() && !self.is_valid_at(ch, pos) {
-            break;
-          }
-          let mask_ch = token.mask_char(ch);
-          result.push(mask_ch);
-          if ch == mask_ch {
-            text_index += 1;
-            continue;
           }
         }
         result.into()
       }
       Self::None => text.to_owned().into(),
     }
+  }
+
+  /// Reflow the untouched suffix from its original slots. For example, deleting
+  /// the first digit of `12-34` moves `234`, not the old separator, into
+  /// `99-99`.
+  pub(super) fn mask_edit(
+    &self, before_suffix: impl Iterator<Item = char>, pending: &str, caret: usize,
+  ) -> Option<SharedString> {
+    let Self::Pattern { tokens, .. } = self else {
+      return self.is_valid(pending).then(|| self.mask(pending));
+    };
+
+    let mut result = String::new();
+    let mut slots = tokens.as_slice();
+    for ch in pending[..caret].chars() {
+      consume_slot(&mut slots, ch, true, |c| result.push(c))?;
+    }
+    if caret < pending.len() {
+      let mut original = tokens.as_slice();
+      for ch in before_suffix {
+        if consume_slot(&mut original, ch, true, |_| {}).is_none() {
+          // A default value or a newly installed mask can leave invalid old
+          // slots. An edit that repairs them needs no old-to-new mapping.
+          return self.is_valid(pending).then(|| self.mask(pending));
+        }
+      }
+      let shifted = original.len() != slots.len();
+      for ch in pending[caret..].chars() {
+        if shifted && consume_slot(&mut original, ch, true, |_| {})?.is_sep() {
+          continue;
+        }
+        consume_slot(&mut slots, ch, !shifted, |c| result.push(c))?;
+      }
+    }
+    Some(result.into())
   }
 
   /// Extract original text from masked text

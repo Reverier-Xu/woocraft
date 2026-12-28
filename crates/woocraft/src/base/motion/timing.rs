@@ -152,6 +152,15 @@ impl Timing {
     }
   }
 
+  /// Finite playback settles where normal playback finishes. A loop has no
+  /// final iteration, so the last keyframe is its static fallback.
+  pub(super) fn reduced_progress(&self) -> f32 {
+    match self.iterations {
+      IterationCount::Finite(count) => self.after_sample(count).directed_progress,
+      IterationCount::Infinite => 1.0,
+    }
+  }
+
   fn after_sample(&self, count: u64) -> TimingSample {
     let iteration = count.saturating_sub(1);
     TimingSample {

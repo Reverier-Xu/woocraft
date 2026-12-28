@@ -78,7 +78,16 @@ pub use editor::{
   EditorLineDecorationKind, EditorPointerButton, EditorSnapshot, EditorState, EditorTextChange,
   EditorUserAction, HunkHeader, MaskPattern, Position, Rope, RopeBufferBackend, RopeEditorSnapshot,
   RopeExt, ScrollbarMarker, ScrollbarMarkerKind, ScrollbarPreview, ScrollbarPreviewLine, TabSize,
-  highlighter::*, lsp::*,
+  highlighter::{
+    CodeDescription, Diagnostic, DiagnosticRelatedInformation, DiagnosticSet, DiagnosticSeverity,
+    DiagnosticSummary, DiagnosticTag, FontStyle, FontWeightContent, HighlightTheme,
+    HighlightThemeStyle, Language, LanguageConfig, LanguageRegistry, RelatedInformation,
+    StatusColors, SyntaxColors, SyntaxHighlighter, ThemeStyle,
+  },
+  lsp::{
+    CodeActionProvider, CompletionProvider, DefinitionProvider, DocumentColorProvider,
+    HoverProvider, Lsp,
+  },
 };
 pub use emoji_picker::*;
 pub use form::*;
@@ -109,7 +118,11 @@ pub use tab::*;
 pub use table::*;
 pub use tag::*;
 #[cfg(feature = "terminal")]
-pub use terminal::*;
+pub use terminal::{
+  CONTEXT, Clear, GridLink, LineContext, LinkProvider, LinkSpan, ScrollLineDown, ScrollLineUp,
+  ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, TerminalCopy, TerminalPalette,
+  TerminalPaste, TerminalSelectAll, TerminalView, TerminalViewEvent, TerminalViewOptions,
+};
 pub use title_bar::*;
 pub use tooltip::*;
 #[cfg(feature = "tray")]

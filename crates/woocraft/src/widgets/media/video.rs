@@ -14,7 +14,7 @@
 //! `docs/media-gpu.md` for the full map.
 
 use std::{
-  ffi::{CString, c_char, c_void},
+  ffi::c_void,
   sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -24,7 +24,7 @@ use std::{
   time::Duration,
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use async_channel::Sender;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
@@ -88,11 +88,41 @@ impl VideoOutput {
     let (size_tx, size_rx) = mpsc::channel::<(u32, u32)>();
     let shutdown = Arc::new(AtomicBool::new(false));
 
+    // Player::new is synchronous: wait only for renderer and callback setup,
+    // never for a first frame (which in turn needs the caller to load media).
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let thread_shutdown = shutdown.clone();
     let thread = thread::Builder::new()
       .name("woocraft-mpv-video".into())
       .spawn(move || {
-        if let Err(error) = render_loop(mpv, width, height, size_rx, frames, thread_shutdown) {
+        let (wake_tx, wake_rx) = mpsc::sync_channel(1);
+        let mut params = [
+          param(
+            sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
+            c"sw".as_ptr().cast_mut().cast(),
+          ),
+          param(0, std::ptr::null_mut()),
+        ];
+        // SAFETY: terminated params borrow a static API name. The player
+        // joins any GL output first; software needs no graphics binding.
+        let context = match unsafe { RenderContext::create(&mpv, &mut params, &wake_tx) } {
+          Ok(context) => context,
+          Err(error) => {
+            let _ = ready_tx.send(Err(error));
+            return;
+          }
+        };
+        if ready_tx.send(Ok(())).is_err() {
+          return;
+        }
+        if let Err(error) = render_loop(
+          &context,
+          (width, height),
+          size_rx,
+          wake_rx,
+          frames,
+          thread_shutdown,
+        ) {
           tracing::warn!(%error, "woocraft: mpv video output stopped");
           // The player keeps `video` pointing at this output and has no
           // window-less way to learn the thread died, so the stage would
@@ -107,11 +137,24 @@ impl VideoOutput {
       })
       .map_err(|error| anyhow!("failed to spawn the mpv video thread: {error}"))?;
 
-    Ok(Self {
+    // Own the join handle before receiving so startup errors and panics
+    // also shut down and join before the caller can start another renderer.
+    let output = Self {
       sizes: size_tx,
       shutdown,
       thread: Some(thread),
-    })
+    };
+    ready_rx
+      .recv()
+      .context("software video thread stopped during startup")??;
+    Ok(output)
+  }
+
+  pub(crate) fn is_running(&self) -> bool {
+    self
+      .thread
+      .as_ref()
+      .is_some_and(|thread| !thread.is_finished())
   }
 
   /// Requests a new render size, clamped per axis. Requests are coalesced on
@@ -137,40 +180,62 @@ impl Drop for VideoOutput {
   }
 }
 
-struct RenderContext(*mut sys::mpv_render_context);
+/// Thread-local owner for either backend. Keep both the core and the callback
+/// target borrowed until free has stopped mpv's callbacks, even on unwind.
+pub(super) struct RenderContext<'a> {
+  pub(super) raw: *mut sys::mpv_render_context,
+  _core: &'a Mpv,
+  _wake: &'a mpsc::SyncSender<()>,
+}
 
-impl Drop for RenderContext {
-  fn drop(&mut self) {
-    if !self.0.is_null() {
-      unsafe { sys::mpv_render_context_free(self.0) };
+impl<'a> RenderContext<'a> {
+  /// # Safety
+  /// Supply a terminated mpv parameter list with valid backend data. No other
+  /// renderer may exist on this core. For GL, keep the same context current
+  /// and the procedure resolver valid from this call through the guard's drop.
+  pub(super) unsafe fn create(
+    mpv: &'a Mpv, params: &mut [sys::mpv_render_param], wake: &'a mpsc::SyncSender<()>,
+  ) -> Result<Self> {
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: the caller establishes the backend and parameter invariants;
+    // the out pointer is writable and mpv is borrowed for the guard's life.
+    let status =
+      unsafe { sys::mpv_render_context_create(&mut raw, mpv.ctx.as_ptr(), params.as_mut_ptr()) };
+    if status < 0 || raw.is_null() {
+      bail!("mpv_render_context_create failed: {status}");
     }
+    let context = Self {
+      raw,
+      _core: mpv,
+      _wake: wake,
+    };
+    // SAFETY: create succeeded, and even the immediate callback observes a
+    // live, shared SyncSender. The borrow prevents moving it until free.
+    unsafe {
+      sys::mpv_render_context_set_update_callback(
+        raw,
+        Some(wake_callback),
+        std::ptr::from_ref(wake).cast_mut().cast(),
+      )
+    };
+    Ok(context)
+  }
+}
+
+impl Drop for RenderContext<'_> {
+  fn drop(&mut self) {
+    // SAFETY: unique successful create, freed once on the render thread,
+    // before the callback target, core and any current GL binding go away.
+    unsafe { sys::mpv_render_context_free(self.raw) };
   }
 }
 
 fn render_loop(
-  mpv: Arc<Mpv>, mut width: u32, mut height: u32, sizes: mpsc::Receiver<(u32, u32)>,
-  frames: Sender<Arc<VideoFrame>>, shutdown: Arc<AtomicBool>,
+  context: &RenderContext<'_>, (mut width, mut height): (u32, u32),
+  sizes: mpsc::Receiver<(u32, u32)>, wake_rx: mpsc::Receiver<()>, frames: Sender<Arc<VideoFrame>>,
+  shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
-  let api_type = CString::new("sw")?;
-  let format = CString::new("rgb0")?;
   let mut stride_bytes = width as usize * 4;
-
-  let context = create_render_context(mpv.ctx.as_ptr(), &api_type)?;
-
-  // mpv calls this from its own thread whenever a new frame is ready, and the
-  // callback must not call back into mpv: it only nudges this thread awake.
-  // The channel is bounded (capacity 1) and sends use `try_send`: a render
-  // thread stuck in a blocking step must not let mpv queue nudges without
-  // bound, and one queued nudge is all it takes to wake it.
-  let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(1);
-  let wake = Box::into_raw(Box::new(wake_tx));
-  unsafe {
-    sys::mpv_render_context_set_update_callback(
-      context.0,
-      Some(wake_callback),
-      wake as *mut c_void,
-    );
-  }
 
   // The pixel buffer belongs to this thread alone: size requests only ever
   // change `width` and `height` here, between renders, so every render call
@@ -202,7 +267,8 @@ fn render_loop(
       force_render = true;
     }
 
-    let flags = unsafe { sys::mpv_render_context_update(context.0) };
+    // SAFETY: only this thread calls the live software renderer.
+    let flags = unsafe { sys::mpv_render_context_update(context.raw) };
     if flags & sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME as u64 == 0 && !force_render {
       continue;
     }
@@ -210,7 +276,11 @@ fn render_loop(
 
     // mpv documents this parameter as `int[2]`, not int64.
     let mut size: [i32; 2] = [width as i32, height as i32];
-    let mut stride = stride_bytes as i64;
+    // render.h requires four-byte alignment for rgb0. Vec<u8> itself
+    // promises only byte alignment, even if most allocators give more.
+    if !buffer.as_ptr().addr().is_multiple_of(4) {
+      bail!("unaligned software video buffer");
+    }
     let mut params = [
       param(
         sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_SIZE,
@@ -218,11 +288,11 @@ fn render_loop(
       ),
       param(
         sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_FORMAT,
-        format.as_ptr() as *mut c_char as *mut c_void,
+        c"rgb0".as_ptr().cast_mut().cast(),
       ),
       param(
         sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_STRIDE,
-        (&mut stride as *mut i64).cast(),
+        std::ptr::from_mut(&mut stride_bytes).cast(),
       ),
       param(
         sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_POINTER,
@@ -231,7 +301,10 @@ fn render_loop(
       param(0, std::ptr::null_mut()),
     ];
 
-    let status = unsafe { sys::mpv_render_context_render(context.0, params.as_mut_ptr()) };
+    // SAFETY: the thread owns this live renderer. The terminated params
+    // reference int[2], a static C string, size_t stride, and an aligned,
+    // exclusively writable buffer of stride * height bytes for this call.
+    let status = unsafe { sys::mpv_render_context_render(context.raw, params.as_mut_ptr()) };
     if status < 0 {
       if render_failures == 0 {
         tracing::warn!(status, "woocraft: mpv_render_context_render failed");
@@ -274,10 +347,6 @@ fn render_loop(
       "woocraft: software video rendering was still failing when the output stopped"
     );
   }
-  drop(context);
-  // mpv holds no reference to the callback context once the render context is
-  // freed, so the allocation can be released here.
-  unsafe { drop(Box::from_raw(wake)) };
   Ok(())
 }
 
@@ -285,26 +354,12 @@ fn param(type_: sys::mpv_render_param_type, data: *mut c_void) -> sys::mpv_rende
   sys::mpv_render_param { type_, data }
 }
 
-fn create_render_context(mpv: *mut sys::mpv_handle, api_type: &CString) -> Result<RenderContext> {
-  let mut params = [
-    param(
-      sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
-      api_type.as_ptr() as *mut c_char as *mut c_void,
-    ),
-    param(0, std::ptr::null_mut()),
-  ];
-  let mut context: *mut sys::mpv_render_context = std::ptr::null_mut();
-  let status = unsafe { sys::mpv_render_context_create(&mut context, mpv, params.as_mut_ptr()) };
-  if status < 0 {
-    return Err(anyhow!("mpv_render_context_create failed: {status}"));
-  }
-  Ok(RenderContext(context))
-}
-
 unsafe extern "C" fn wake_callback(ctx: *mut c_void) {
   if ctx.is_null() {
     return;
   }
+  // SAFETY: RenderContext borrows this SyncSender through renderer free.
+  // The callback may run on mpv threads; never call mpv or wait here.
   let sender = unsafe { &*(ctx as *const mpsc::SyncSender<()>) };
   // A disconnected channel means the render thread has exited; a full one
   // means a nudge is already queued — dropping this one is correct.

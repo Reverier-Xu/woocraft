@@ -14,13 +14,6 @@ impl InputState {
     self.text_wrapper.len().max(1)
   }
 
-  pub(crate) fn display_row_to_line_row(&self, display_row: usize) -> (usize, usize) {
-    self
-      .text_wrapper
-      .display_row_to_line_row(display_row)
-      .unwrap_or((0, 0))
-  }
-
   pub(crate) fn viewport_rows(&self, line_height: Pixels) -> usize {
     viewport::viewport_rows(self.input_bounds.size.height, line_height)
   }

@@ -59,7 +59,8 @@
 //!   payloads, with no plugin-specific event variants in the framework
 //! - **Stable message ids**: every [`ChatMessageData`] gets a generated unique
 //!   id, exposed by [`ChatMessageData::id`]; a group namespaces its row element
-//!   ids with it, so they survive insertion and reordering
+//!   ids with it, so they survive insertion and reordering of other messages.
+//!   Repeated presentations of a message are distinguished by occurrence.
 //! - **Per-message header**: every row shows its own avatar, author, labels and
 //!   timestamp through the layout plugin
 //! - **Streaming updates**: [`ChatMessageStore`] is a stateful chat log whose
@@ -113,7 +114,7 @@ mod plugins;
 mod system_tip;
 
 use std::{
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   rc::Rc,
   sync::atomic::{AtomicU64, Ordering},
 };
@@ -311,7 +312,7 @@ impl ChatMessage {
   /// datetime.
   ///
   /// The header stretches to the full width of the message: a `0.125em`
-  /// [`Divider`] with `flex_1` fills the space between the name (and any
+  /// [`crate::Divider`] with `flex_1` fills the space between the name (and any
   /// labels) and the timestamp. The component formats the compact `HH:MM`
   /// display and, while the row is hovered, animates to the full ISO
   /// timestamp (`YYYY-MM-DDTHH:MM:SS±HH:MM`).
@@ -693,9 +694,9 @@ impl ChatMessageData {
 
   /// Returns the message's generated unique id.
   ///
-  /// The id is assigned when the data is created and kept across clones, so
-  /// two rows never share an id and a message keeps its id when the store
-  /// around it changes.
+  /// The id identifies the logical message and is kept across clones. A group
+  /// gives repeated presentations of the same message independent row keys
+  /// in occurrence order. Use `new` for separately reorderable messages.
   pub fn id(&self) -> &SharedString {
     &self.id
   }
@@ -941,8 +942,17 @@ impl RenderOnce for ChatMessageGroup {
     let mut rows: Vec<AnyElement> = Vec::with_capacity(messages.len());
     let mut previous: Option<ChatMessageData> = None;
 
+    // Count only copies of the same message: unrelated insertions and moves
+    // must not change the keys used by plugins, pinned actions or Markdown.
+    let mut occurrences = HashMap::with_capacity(messages.len());
     for (index, message) in messages.into_iter().enumerate() {
-      let row_id = SharedString::from(format!("{id}-{}", message.id()));
+      let occurrence = occurrences.entry(message.id().clone()).or_insert(0usize);
+      let row_id = if *occurrence == 0 {
+        SharedString::from(format!("{id}-{}", message.id()))
+      } else {
+        SharedString::from(format!("{id}-{}-copy-{occurrence}", message.id()))
+      };
+      *occurrence += 1;
       let row_context = message.clone();
       let previous_context = previous.clone();
       previous = Some(message.clone());
@@ -1056,8 +1066,6 @@ pub struct ChatMessageStore {
   plugins: Vec<ChatMessagePlugin>,
   /// Markdown injection passed through to the message group's rows.
   markdown_extensions: MarkdownExtensions,
-  /// Index of the message currently being streamed, if any.
-  streaming: Option<usize>,
 }
 
 impl ChatMessageStore {
@@ -1070,7 +1078,6 @@ impl ChatMessageStore {
       messages: Vec::new(),
       plugins: Vec::new(),
       markdown_extensions: MarkdownExtensions::default(),
-      streaming: None,
     }
   }
 
@@ -1143,12 +1150,16 @@ impl ChatMessageStore {
     &self.messages
   }
 
-  /// Returns the index of the message currently being streamed, if any.
+  /// Returns the last still-streaming message in log order. Streams can
+  /// overlap and finish independently; each row owns its streaming flag.
   pub fn streaming_message(&self) -> Option<usize> {
-    self.streaming
+    self
+      .messages
+      .iter()
+      .rposition(ChatMessageData::is_streaming)
   }
 
-  /// Appends a complete message and returns its index.
+  /// Appends a message, preserving its streaming flag, and returns its index.
   pub fn push(&mut self, message: ChatMessageData, cx: &mut Context<Self>) -> usize {
     let id = self.messages.len();
     self.messages.push(message);
@@ -1164,13 +1175,7 @@ impl ChatMessageStore {
   /// [`ChatMessageStore::push_delta`] and finish with
   /// [`ChatMessageStore::end_stream`].
   pub fn start_stream(&mut self, message: ChatMessageData, cx: &mut Context<Self>) -> usize {
-    let id = self.messages.len();
-    let mut message = message;
-    message.streaming = true;
-    self.messages.push(message);
-    self.streaming = Some(id);
-    cx.notify();
-    id
+    self.push(message.streaming(true), cx)
   }
 
   /// Appends a markdown chunk to the message at `id` (typically the streaming
@@ -1217,17 +1222,12 @@ impl ChatMessageStore {
 
   /// Marks the stream at `id` as finished and re-renders.
   ///
-  /// Does nothing when `id` is out of range or is not the streaming message.
+  /// Does nothing when `id` is out of range or that stream has ended.
   pub fn end_stream(&mut self, id: usize, cx: &mut Context<Self>) {
-    let Some(message) = self.messages.get_mut(id) else {
-      return;
-    };
-    let was_streaming = message.streaming || self.streaming == Some(id);
-    message.streaming = false;
-    if self.streaming == Some(id) {
-      self.streaming = None;
-    }
-    if was_streaming {
+    if let Some(message) = self.messages.get_mut(id)
+      && message.streaming
+    {
+      message.streaming = false;
       cx.notify();
     }
   }

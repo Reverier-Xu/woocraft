@@ -37,11 +37,26 @@
 //! into a scroll region: wrapping re-parents the content, so styling results
 //! would depend on where in the builder chain the call sits.
 
+mod load_more;
 #[allow(clippy::module_inception)]
 mod scroll;
 mod scrollbar;
 mod wheel_route;
 
+use gpui::{Pixels, px};
+pub(crate) use load_more::LoadMore;
 pub use scroll::*;
 pub use scrollbar::*;
 pub(crate) use wheel_route::WheelRoute;
+
+/// GPUI computes a uniform list's extent from the *first* row's height,
+/// regardless of the height of a trailing spacer. Reserve whole empty rows
+/// and only put the fractional remainder in the viewport's bottom padding.
+pub(crate) fn uniform_list_tail(gap: Option<Pixels>, row_height: Pixels) -> (usize, Pixels) {
+  let gap = gap.unwrap_or_default().as_f32();
+  let height = row_height.as_f32();
+  if !gap.is_finite() || gap <= 0. || height <= 0. {
+    return (0, px(0.));
+  }
+  ((gap / height).floor() as usize, px(gap % height))
+}

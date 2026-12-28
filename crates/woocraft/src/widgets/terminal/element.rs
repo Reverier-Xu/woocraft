@@ -14,7 +14,7 @@ use gpui::{
 };
 use woocraft_terminal::{
   Cell, CellColor, CellFlags, Content, CursorShape, DynamicColors, NamedColor, SelectionRange,
-  TerminalBounds,
+  TerminalBounds, alacritty_terminal::term::MIN_COLUMNS,
 };
 
 use super::{colors::TerminalPalette, view::TerminalView};
@@ -468,12 +468,9 @@ struct GridLayoutKey {
   content_revision: u64,
   font: gpui::Font,
   font_size: Pixels,
-  /// The theme revision the palette was resolved from, plus the application's
-  /// OSC color overrides. The palette is a pure function of these two, so the
-  /// key stores them instead of embedding the whole [`TerminalPalette`] — a
-  /// `u64` plus three optional colors compare for far less than a full palette
-  /// copy, and an unchanged theme keeps the cached layout valid.
-  theme_revision: u64,
+  /// The theme palette ID and application OSC overrides together identify
+  /// the resolved colors without embedding the entire [`TerminalPalette`].
+  palette_id: u64,
   dynamic_colors: DynamicColors,
   link_columns: std::sync::Arc<HashMap<i32, Vec<StdRange<usize>>>>,
 }
@@ -556,12 +553,8 @@ impl TerminalElement {
         }
       }
 
-      // Wide character spacers are placeholders for the other half of a wide
-      // glyph; they must not paint text.
-      if cell
-        .flags
-        .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
-      {
+      // Concealed cells and wide-character spacers keep their backgrounds.
+      if !paints_glyph(cell) {
         continue;
       }
 
@@ -986,9 +979,10 @@ impl Element for TerminalElement {
         let lines = ((f32::from(bounds.size.height) * scale_factor).floor() as i32
           / line_height_device_px)
           .max(1) as usize;
+        // Even a narrower viewport needs room in the grid for a wide glyph.
         let columns = ((f32::from(bounds.size.width) * scale_factor).floor() as i32
           / cell_width_device_px)
-          .max(1) as usize;
+          .max(MIN_COLUMNS as i32) as usize;
         let snapped_height = px((lines as i32 * line_height_device_px) as f32 / scale_factor);
         let snapped_width = px((columns as i32 * cell_width_device_px) as f32 / scale_factor);
         let vertical_padding = (f32::from(bounds.size.height) - f32::from(snapped_height)).max(0.0);
@@ -1027,11 +1021,11 @@ impl Element for TerminalElement {
 
         // Colors the application set via OSC 10/11/12 override the theme.
         // Resolved once per frame and shared with paint via `PrepaintState`;
-        // `from_theme` is memoized per theme revision, so this is a cache hit
+        // `from_theme` is memoized per palette ID, so this is a cache hit
         // (a cheap copy) rather than a re-derivation of the palette.
         let palette =
           TerminalPalette::from_theme(cx.theme()).with_dynamic_colors(&content.dynamic_colors);
-        let theme_revision = cx.theme().revision();
+        let palette_id = cx.theme().palette_id();
 
         // Annotated links: per-line column ranges for the underline pass.
         // Computed from the snapshot content and cached on the view until the
@@ -1086,7 +1080,7 @@ impl Element for TerminalElement {
           content_revision: content.revision,
           font: font.clone(),
           font_size,
-          theme_revision,
+          palette_id,
           dynamic_colors: content.dynamic_colors,
           link_columns: link_columns.clone(),
         };
@@ -1159,10 +1153,18 @@ impl Element for TerminalElement {
         } else {
           None
         };
+        let cursor_cell = content
+          .row(cursor_line.max(0) as usize)
+          .and_then(|row| row.get(content.cursor.point.column))
+          .map(|indexed| &indexed.cell);
         let cursor_char = content.cursor_char;
-        // Shaped inverse-video glyph for the block cursor; skipped entirely
-        // during the blink-off phase.
-        let char_text = (cursor_position.is_some() && cursor_blink_visible).then(|| {
+        // A block cursor must not reveal a concealed glyph in inverse video.
+        let char_text = (cursor_position.is_some()
+          && cursor_blink_visible
+          && self.focused
+          && cursor_shape == CursorShape::Block
+          && cursor_cell.is_some_and(paints_glyph))
+        .then(|| {
           let text = cursor_char.to_string();
           window.text_system().shape_line(
             SharedString::from(text),
@@ -1183,11 +1185,7 @@ impl Element for TerminalElement {
         let cursor_cells = if cursor_char.is_whitespace() {
           1
         } else {
-          1 + content
-            .row(cursor_line.max(0) as usize)
-            .and_then(|row| row.get(content.cursor.point.column))
-            .is_some_and(|indexed| indexed.cell.flags.contains(CellFlags::WIDE_CHAR))
-            as usize
+          1 + cursor_cell.is_some_and(|cell| cell.flags.contains(CellFlags::WIDE_CHAR)) as usize
         };
         let cursor_width = px(f32::from(cell_width) * cursor_cells as f32);
         let ime_cursor_bounds = cursor_position
@@ -1211,9 +1209,7 @@ impl Element for TerminalElement {
                 _ => CursorShape::HollowBlock,
               }
             },
-            char_text: (self.focused && cursor_shape == CursorShape::Block)
-              .then_some(char_text)
-              .flatten(),
+            char_text,
             line_height,
           })
         };
@@ -1462,6 +1458,12 @@ fn is_default_background(color: CellColor) -> bool {
   matches!(color, CellColor::Named(NamedColor::Background))
 }
 
+fn paints_glyph(cell: &Cell) -> bool {
+  !cell.flags.intersects(
+    CellFlags::HIDDEN | CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER,
+  )
+}
+
 /// Whether a cell draws nothing but an unstyled space.
 fn is_blank(cell: &Cell) -> bool {
   cell.c == ' '
@@ -1472,7 +1474,6 @@ fn is_blank(cell: &Cell) -> bool {
         | CellFlags::ITALIC
         | CellFlags::UNDERLINE
         | CellFlags::DIM
-        | CellFlags::HIDDEN
         | CellFlags::STRIKEOUT,
     )
     && cell.hyperlink.is_none()

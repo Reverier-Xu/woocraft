@@ -73,7 +73,7 @@ impl TabPanel {
   fn is_last_panel(&self, cx: &App) -> bool {
     if let Some(parent) = &self.stack_panel
       && let Some(stack_panel) = parent.upgrade()
-      && !stack_panel.read(cx).is_last_panel(cx)
+      && !stack_panel.read(cx).is_last_panel()
     {
       return false;
     }

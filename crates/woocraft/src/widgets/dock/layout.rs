@@ -248,7 +248,15 @@ impl PaneTree {
 
   /// Moves `panel` to a new home. A drag never has to fire "removed"
   /// semantics: from the tree's perspective the panel just changes address.
-  pub fn move_panel(&mut self, panel: PanelId, target: InsertTarget) -> EditResult {
+  pub fn move_panel(&mut self, panel: PanelId, mut target: InsertTarget) -> EditResult {
+    // Reordering the selected tab in its own group must keep it selected
+    // even when the drop does not request activation.
+    if let InsertTarget::Tabs { node, activate, .. } = &mut target
+      && let Some((panels, ix)) = self.tabs_of(*node)
+      && panels.get(ix) == Some(&panel)
+    {
+      *activate = true;
+    }
     self.edit(|root| {
       let detached = root.detach_panel(panel);
       let inserted = root.apply_insert(panel, target);
@@ -369,6 +377,8 @@ impl PaneNode {
         panels.insert(ix, panel);
         if activate {
           *active_ix = ix;
+        } else if panels.len() > 1 && ix <= *active_ix {
+          *active_ix += 1;
         }
         true
       }
@@ -494,7 +504,11 @@ impl PaneNode {
             return false;
           };
           panels.remove(ix);
-          *active_ix = (*active_ix).min(panels.len().saturating_sub(1));
+          if ix < *active_ix {
+            *active_ix -= 1;
+          } else {
+            *active_ix = (*active_ix).min(panels.len().saturating_sub(1));
+          }
           true
         }
         NodeKind::Split { children, .. } => children.iter_mut().any(|child| detach(child, panel)),

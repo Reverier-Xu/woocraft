@@ -30,6 +30,8 @@ mod transport;
 
 pub(crate) use event_pump::renders_stage_change;
 
+pub use self::core::MpvControl;
+
 /// How video frames reach the screen.
 ///
 /// [`PlayerOptions::video_transport`] requests one; [`Player::video_transport`]
@@ -312,6 +314,10 @@ pub struct Player {
   /// negotiation can only *succeed* on Linux, where the GL path exists.
   #[cfg(target_os = "linux")]
   negotiated_logged: bool,
+  /// The public attach API only receives a window. Keep weak UI handles so
+  /// each attachment can deliver its own asynchronous render-thread status.
+  #[cfg(target_os = "linux")]
+  composition_ui: (gpui::WeakEntity<Self>, gpui::AsyncApp),
   /// The attached GL pipeline, on platforms that carry it (Linux). `None`
   /// while unattached.
   #[cfg(target_os = "linux")]
@@ -323,14 +329,11 @@ pub struct Player {
   /// never come; these are replayed on the first successful attach. Only the
   /// composition transport defers loads, so this is Linux-only.
   #[cfg(target_os = "linux")]
-  pending_loads: Vec<PendingLoad>,
-  /// A surface detached without its window, waiting to be removed from the
-  /// composition tree at the next window-having call — or by the window's own
-  /// destruction, which frees it regardless. At most one entry; see
-  /// `docs/media-gpu.md`. Only the composition path detaches without a
-  /// window, so this state exists on Linux only.
+  pending_loads: std::cell::Cell<Vec<PendingLoad>>,
+  /// The view may outlive its window. Release its claim when that window
+  /// closes.
   #[cfg(target_os = "linux")]
-  stale_surface: Option<(gpui::CompositionSurfaceId, gpui::WindowCompositionSurface)>,
+  _window_closed: Option<gpui::Subscription>,
   shutdown: Arc<AtomicBool>,
   event_thread: Option<JoinHandle<()>>,
   event_task: Option<Task<()>>,
@@ -344,7 +347,8 @@ impl Drop for Player {
     // The GL render thread first: joining it frees the mpv render context,
     // and the core below must never see a render context at its own
     // destruction.
-    self.detach_video_surface();
+    #[cfg(target_os = "linux")]
+    self.detach_surface(None);
     self.shutdown.store(true, Ordering::SeqCst);
     if let Some(thread) = self.event_thread.take() {
       let _ = thread.join();

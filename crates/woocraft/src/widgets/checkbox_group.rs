@@ -9,8 +9,8 @@
 //!
 //! Only leaf options hold state. A parent checkbox is fully checked when all
 //! of its descendants are checked, and indeterminate when some but not all
-//! are. Toggling a parent checks or unchecks its entire subtree. The
-//! `on_change` payload always lists selected leaf values in tree order.
+//! are. Toggling a parent checks or unchecks only its enabled leaves.
+//! The `on_change` payload always lists selected leaf values in tree order.
 //!
 //! # Example
 //! ```no_run
@@ -33,14 +33,12 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnyElement, App, Axis, IntoElement, ParentElement, RenderOnce, SharedString, StyleRefinement,
-  Styled, Window, prelude::FluentBuilder as _,
+  AnyElement, App, Axis, ElementId, IntoElement, ParentElement, RenderOnce, SharedString,
+  StyleRefinement, Window, prelude::FluentBuilder as _,
 };
 
-use super::selection_tree::{
-  NodeIds, OptionNode, SubtreeSelection, layout_option_node, option_leaves, tree_leaves,
-};
-use crate::{Checkbox, Disableable, Sizable, Size, StyledExt, h_flex, v_flex};
+use super::selection_tree::{OptionNode, OptionTree, SubtreeSelection, option_group, tree_leaves};
+use crate::{Checkbox, Disableable, Sizable, Size, StyledExt};
 
 type CheckboxGroupChangeHandler = Rc<dyn Fn(&Vec<SharedString>, &mut Window, &mut App) + 'static>;
 
@@ -59,7 +57,8 @@ pub struct CheckboxOption {
 impl CheckboxOption {
   /// Create a new option with a value and display label.
   ///
-  /// Leaf values must be unique within the group.
+  /// Leaf values must be unique within the group. Branch values identify
+  /// branches among their siblings for focus and animation state.
   pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
     Self {
       value: value.into(),
@@ -91,6 +90,10 @@ impl CheckboxOption {
 impl OptionNode for CheckboxOption {
   fn value(&self) -> &SharedString {
     &self.value
+  }
+
+  fn is_disabled(&self) -> bool {
+    self.disabled
   }
 
   fn child_options(&self) -> &[Self] {
@@ -128,8 +131,9 @@ fn apply_toggle(
 /// Group of checkboxes with flat or nested (tree) layout.
 ///
 /// CheckboxGroup is a controlled component: it renders `selected` and reports
-/// changes through [`CheckboxGroup::on_change`]. See the [module
-/// documentation](self) for tree semantics.
+/// changes through [`CheckboxGroup::on_change`]. In a tree, toggling a parent
+/// toggles only enabled leaves. Only selected leaf values are reported, in
+/// tree order.
 pub struct CheckboxGroup {
   name: SharedString,
   style: StyleRefinement,
@@ -200,13 +204,13 @@ impl CheckboxGroup {
     self
   }
 
-  fn render_option(&self, ids: &mut NodeIds, option: &CheckboxOption, cx: &App) -> AnyElement {
-    let id = ids.next();
+  fn render_option(
+    &self, option: &CheckboxOption, id: ElementId, enabled: &[SharedString],
+  ) -> AnyElement {
     let selection = SubtreeSelection::of(option, &self.selected);
-    let leaves = option_leaves(option);
-    let disabled = self.disabled || option.disabled;
+    let disabled = enabled.is_empty();
 
-    let checkbox = Checkbox::new(id)
+    Checkbox::new(id)
       .checked(selection.all_selected())
       .indeterminate(selection.some_selected())
       .disabled(disabled)
@@ -217,20 +221,17 @@ impl CheckboxGroup {
         |checkbox, on_change| {
           let options = self.options.clone();
           let selected = self.selected.clone();
-          checkbox.on_click(move |next: &bool, window, cx| {
-            let next_selected = apply_toggle(&options, &selected, &leaves, *next);
+          // A disabled unchecked leaf can keep the parent indeterminate
+          // even when every actionable leaf is already selected.
+          let leaves = enabled.to_vec();
+          let next = !leaves.iter().all(|value| selected.contains(value));
+          checkbox.on_click(move |_, window, cx| {
+            let next_selected = apply_toggle(&options, &selected, &leaves, next);
             on_change(&next_selected, window, cx);
           })
         },
-      );
-
-    let children = option
-      .children
-      .iter()
-      .map(|child| self.render_option(ids, child, cx))
-      .collect();
-
-    layout_option_node(self.size, cx, checkbox.into_any_element(), children)
+      )
+      .into_any_element()
   }
 }
 
@@ -240,18 +241,13 @@ impl_styled!(CheckboxGroup);
 
 impl RenderOnce for CheckboxGroup {
   fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let mut ids = NodeIds::new(self.name.clone());
-    match self.layout {
-      Axis::Vertical => v_flex(),
-      Axis::Horizontal => h_flex().flex_wrap(),
-    }
-    .gap(self.size.em(0.75))
-    .children(
-      self
-        .options
-        .iter()
-        .map(|option| self.render_option(&mut ids, option, cx)),
-    )
-    .refine_style(&self.style)
+    let tree = OptionTree::new(self.name.clone(), self.size, cx);
+    option_group(self.layout, self.size)
+      .children(
+        tree.render(&self.options, self.disabled, |option, id, enabled| {
+          self.render_option(option, id, enabled)
+        }),
+      )
+      .refine_style(&self.style)
   }
 }

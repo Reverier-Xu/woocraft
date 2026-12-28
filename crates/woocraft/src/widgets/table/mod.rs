@@ -121,7 +121,7 @@ impl TableThemeExt for crate::Theme {
   }
 
   fn table_even(&self) -> gpui::Hsla {
-    self.table_stripe
+    self.muted
   }
 
   /// The shared hover state, so a table row matches a flat button, a list row

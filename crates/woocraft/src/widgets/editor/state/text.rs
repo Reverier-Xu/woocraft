@@ -8,10 +8,12 @@ impl InputState {
   ///
   /// The value goes through the field's constraints, like any other edit: a
   /// value the mask, the pattern or the validation callback rejects leaves the
-  /// field unchanged, and `false` is returned so the caller can tell.
+  /// field unchanged, and `false` is returned so the caller can tell. A
+  /// successful assignment clears both the undo and redo stacks.
   pub fn set_value(
     &mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
+    self.sync_text_with_backend(window, cx);
     self.history.ignore = true;
     self.replace_text(value, window, cx);
     self.history.ignore = false;
@@ -22,6 +24,8 @@ impl InputState {
     if !accepted {
       return false;
     }
+
+    self.history.clear();
 
     // Ensure cursor to start when set text; a single-line field has no lines
     // to start at, so the caret goes to the end of the value instead.
@@ -111,16 +115,12 @@ impl InputState {
       return;
     }
 
+    let cursor = self.before_crlf(self.cursor());
     let mut offset = self.start_of_line();
-    if offset == self.cursor() {
-      offset = offset.saturating_sub(1);
+    if offset == cursor {
+      offset = self.previous_boundary(offset);
     }
-    self.replace_text_in_range_silent(
-      Some(self.range_to_utf16(&(offset..self.cursor()))),
-      "",
-      window,
-      cx,
-    );
+    self.replace_text_in_range_silent(Some(self.range_to_utf16(&(offset..cursor))), "", window, cx);
     self.pause_blink_cursor(cx);
   }
 
@@ -133,16 +133,12 @@ impl InputState {
       return;
     }
 
+    let cursor = self.before_crlf(self.cursor());
     let mut offset = self.end_of_line();
-    if offset == self.cursor() {
-      offset = (offset + 1).clamp(0, self.text.len());
+    if offset == cursor {
+      offset = self.next_boundary(offset);
     }
-    self.replace_text_in_range_silent(
-      Some(self.range_to_utf16(&(self.cursor()..offset))),
-      "",
-      window,
-      cx,
-    );
+    self.replace_text_in_range_silent(Some(self.range_to_utf16(&(cursor..offset))), "", window, cx);
     self.pause_blink_cursor(cx);
   }
 
@@ -308,8 +304,7 @@ impl InputState {
       .push(Change::new(range, &old_text, new_range, new_text));
   }
 
-  /// Apply one undo group of `Change`s to the text without touching the
-  /// history.
+  /// Replay one undo or redo group without recording new changes.
   ///
   /// `History::undo` hands the group back newest-first and `History::redo`
   /// oldest-first, which is the order the ranges stay valid in: an undo removes
@@ -318,7 +313,7 @@ impl InputState {
   fn replay_changes(
     &mut self, changes: Vec<Change>, undo: bool, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.history.ignore = true;
+    self.silent_replace_text = true;
 
     let mut cursor = None;
     for change in changes {
@@ -327,18 +322,39 @@ impl InputState {
       } else {
         (change.old_range, change.new_text.clone())
       };
+      let range_utf16 = self.range_to_utf16(&range.into());
+      self.commit_replacement(
+        Some(range_utf16),
+        &text,
+        input::Replacement::Replay,
+        window,
+        cx,
+      );
+      if !self.last_edit_accepted {
+        // History transfers the entire group before replay. If nothing was
+        // applied, transfer it back. A backend can also reject a later edit;
+        // then neither stack can safely describe the partially applied group.
+        if cursor.take().is_some() {
+          // A conflict may also have installed a new snapshot. Never move
+          // its caret back to a byte offset from a previous replay step.
+          self.history.clear();
+        } else if undo {
+          let _ = self.history.redo();
+        } else {
+          let _ = self.history.undo();
+        }
+        break;
+      }
       cursor = Some(if undo {
         range.start
       } else {
         range.start + text.len()
       });
-      let range_utf16 = self.range_to_utf16(&range.into());
-      self.replace_text_in_range_silent(Some(range_utf16), &text, window, cx);
     }
-    self.history.ignore = false;
+    self.silent_replace_text = false;
 
     if let Some(offset) = cursor {
-      let offset = offset.min(self.text.len());
+      let offset = self.text.clip_offset(offset, Bias::Left);
       self.selected_range = (offset..offset).into();
       self.update_preferred_column();
     }
@@ -346,16 +362,25 @@ impl InputState {
   }
 
   pub fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.can_edit() {
+      return;
+    }
     self.emit_backend_action(EditorUserAction::UndoRequested);
 
+    // An externally edited backend may have advanced since the last render.
+    self.sync_text_with_backend(window, cx);
     if let Some(changes) = self.history.undo() {
       self.replay_changes(changes, true, window, cx);
     }
   }
 
   pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.can_edit() {
+      return;
+    }
     self.emit_backend_action(EditorUserAction::RedoRequested);
 
+    self.sync_text_with_backend(window, cx);
     if let Some(changes) = self.history.redo() {
       self.replay_changes(changes, false, window, cx);
     }
@@ -367,7 +392,9 @@ impl InputState {
     self.validate.is_some() || !self.mask_pattern.is_none() || self.pattern.is_some()
   }
 
-  pub(super) fn is_valid_input(&self, new_text: &str, cx: &mut Context<Self>) -> bool {
+  /// Validate the raw candidate. Mask slots are checked separately because
+  /// their separators may move when the edit shifts the suffix.
+  pub(super) fn passes_field_rules(&self, new_text: &str, cx: &mut Context<Self>) -> bool {
     if new_text.is_empty() {
       return true;
     }
@@ -375,10 +402,6 @@ impl InputState {
     if let Some(validate) = &self.validate
       && !validate(new_text, cx)
     {
-      return false;
-    }
-
-    if !self.mask_pattern.is_valid(new_text) {
       return false;
     }
 

@@ -203,7 +203,7 @@ impl Label {
         HighlightStyle {
           // A matched run is emphasised text, so it takes the selected
           // foreground rather than the brand fill.
-          color: Some(cx.theme().state.selected_foreground),
+          color: Some(cx.theme().foreground),
           ..Default::default()
         },
       ));

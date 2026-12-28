@@ -137,10 +137,7 @@ impl CodeBoxes {
   }
 }
 
-use std::{
-  ops::Range,
-  sync::{Arc, LazyLock, RwLock},
-};
+use std::{ops::Range, sync::Arc};
 
 use gpui::{
   BorderStyle, Bounds, FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString,
@@ -153,7 +150,7 @@ use super::{
   parser::{MarkdownBlockQuoteKind, MarkdownInline},
   processor::MarkdownCustomInline,
 };
-use crate::{HighlightTheme, Theme, ThemeSpacing, default_font, step, toward_surface};
+use crate::{HighlightTheme, Theme, ThemeSpacing, step, toward_surface};
 
 pub(super) struct MarkdownPalette {
   pub(super) foreground: Hsla,
@@ -173,7 +170,6 @@ pub(super) struct MarkdownPalette {
   pub(super) warning: Hsla,
   pub(super) danger: Hsla,
   pub(super) syntax: Arc<HighlightTheme>,
-  pub(super) mono_family: SharedString,
   /// Container radius for code blocks, quotes, tables and image surfaces.
   pub(super) radius: Rems,
   /// Component radius for inline code boxes, which are inline components
@@ -201,44 +197,33 @@ pub(super) struct MarkdownPalette {
 }
 
 impl MarkdownPalette {
-  /// The active theme's palette, memoized per [`Theme::revision`].
-  ///
-  /// Building a palette runs two gamut solves (the list-marker tone and the
-  /// table-header foreground) plus a highlight-theme build, so the result is
-  /// cached as an `Arc` keyed on the revision and shared by every markdown
-  /// render/measure until the theme changes.
+  /// Geometry is part of the key because callers can customize it without
+  /// changing colors, including on two clones of the same theme.
   pub(super) fn new(theme: &Theme) -> Arc<Self> {
-    let revision = theme.revision();
-    {
-      let cached = MARKDOWN_PALETTE_CACHE
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-      if let Some((cached_revision, palette)) = cached.as_ref()
-        && *cached_revision == revision
-      {
-        return palette.clone();
-      }
-    }
-
-    let built = Arc::new(Self::build(theme));
-    *MARKDOWN_PALETTE_CACHE
-      .write()
-      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, built.clone()));
-    built
+    use crate::base::PaletteCache;
+    type Key = (u64, Rems, Rems, ThemeSpacing);
+    static CACHE: PaletteCache<Arc<MarkdownPalette>, Key> = PaletteCache::new();
+    let key = (
+      theme.palette_id(),
+      theme.radius,
+      theme.radius_container,
+      theme.spacing,
+    );
+    CACHE.get_or_build(key, || Arc::new(Self::build(theme)))
   }
 
   fn build(theme: &Theme) -> Self {
     Self {
       foreground: theme.foreground,
       muted_foreground: theme.muted_foreground,
-      link: theme.primary,
+      link: theme.emphasis_foreground(),
       border: theme.border,
       // The recessed surfaces come from the theme's solved tokens, not ad-hoc
       // washes: inline code and quotes are `muted`, placeholders reuse the
-      // `muted` surface, and the code block keeps the editor's own surface.
-      inline_code_background: theme.inline_code,
+      // `muted` surface, and the code block uses the page surface.
+      inline_code_background: theme.muted,
       placeholder_background: theme.muted,
-      code_block_background: theme.editor_background,
+      code_block_background: theme.background,
       quote_background: theme.muted,
       table_header_background: theme.sunken,
       info: theme.info,
@@ -246,11 +231,10 @@ impl MarkdownPalette {
       warning: theme.warning,
       danger: theme.danger,
       syntax: HighlightTheme::from_theme(theme),
-      mono_family: default_font().family,
       radius: theme.radius_container,
       inline_code_radius: theme.radius,
-      input_border: theme.input,
-      table_stripe: theme.table_stripe,
+      input_border: theme.border,
+      table_stripe: theme.muted,
       table_head_foreground: theme.sunken_foreground,
       selection: theme.selection,
       // Markers read as structure, so they sit the same fraction of the way
@@ -273,12 +257,6 @@ impl MarkdownPalette {
     }
   }
 }
-
-/// Global cache of the theme-derived [`MarkdownPalette`], keyed by the active
-/// [`Theme::revision`](crate::Theme::revision).
-type MarkdownPaletteCache = RwLock<Option<(u64, Arc<MarkdownPalette>)>>;
-
-static MARKDOWN_PALETTE_CACHE: LazyLock<MarkdownPaletteCache> = LazyLock::new(|| RwLock::new(None));
 
 /// Inline styles accumulated while flattening a markdown inline tree into a
 /// single text line with styled runs.

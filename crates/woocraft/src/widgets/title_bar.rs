@@ -228,8 +228,8 @@ impl TitleBar {
   ///
   /// This is how an application narrows the menu down to the languages it
   /// actually ships — a subset of woocraft's own coverage. Entries may be
-  /// any locale tag the application registered (see [`load_locale`]) or a
-  /// built-in [`SUPPORTED_LOCALES`] entry; display names come from each
+  /// any locale tag registered with [`crate::load_locale`] or a
+  /// built-in [`crate::SUPPORTED_LOCALES`] entry; display names come from each
   /// locale's own `i18n.name` translation, rendered in that language.
   ///
   /// When unset, the app-wide override (see
@@ -872,7 +872,8 @@ impl RenderOnce for TitleBar {
                           if let Some(handler) = on_language_button_click.as_ref() {
                             handler(event, window, cx);
                           }
-                          window.refresh();
+                          // The locale is shared by all application windows.
+                          cx.refresh_windows();
                         },
                       ));
                     }

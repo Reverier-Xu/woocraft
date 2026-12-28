@@ -32,7 +32,9 @@
 //! });
 //! ```
 
-use gpui::{App, Global, Pixels, Rems, WindowAppearance, rems};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gpui::{App, Global, Hsla, Pixels, Rems, WindowAppearance, rems};
 use serde::{Deserialize, Deserializer, Serialize};
 
 mod color;
@@ -110,13 +112,69 @@ pub(crate) mod rems_serde {
   }
 }
 
+/// One bounded slot per derived palette. Build without holding the lock: a
+/// projection can request another projection (e.g. Markdown uses syntax).
+/// A concurrent miss may redo the work but cannot return another key's value.
+pub(crate) struct PaletteCache<V, K = u64>(std::sync::RwLock<Option<(K, V)>>);
+
+impl<V: Clone, K: PartialEq> PaletteCache<V, K> {
+  pub(crate) const fn new() -> Self {
+    Self(std::sync::RwLock::new(None))
+  }
+
+  pub(crate) fn get_or_build(&self, key: K, build: impl FnOnce() -> V) -> V {
+    {
+      let slot = self
+        .0
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      if let Some((cached_key, value)) = slot.as_ref()
+        && *cached_key == key
+      {
+        return value.clone();
+      }
+    }
+    let value = build();
+    *self
+      .0
+      .write()
+      .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, value.clone()));
+    value
+  }
+}
+
+/// A clone shares the same color identity until either branch changes colors.
+/// Independent themes (including deserialized themes) can have identical local
+/// revisions but must never cross-hit in a process-wide palette cache.
+#[derive(Debug, Clone)]
+struct Palette {
+  id: u64,
+  colors: ThemeColors,
+  emphasis: Hsla,
+  raised_emphasis: Hsla,
+}
+
+impl Palette {
+  fn new(tokens: ThemeTokens, mode: ThemeMode) -> Self {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let colors = ThemeColors::from_tokens(tokens, mode.is_dark());
+    let emphasis = |surface| tokens.semantic_ink_on(tokens.primary, surface);
+    Self {
+      id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+      emphasis: emphasis(colors.background),
+      raised_emphasis: emphasis(colors.card),
+      colors,
+    }
+  }
+}
+
 /// Global application theme configuration.
 ///
 /// Holds the colour palette for light/dark modes, the sizing tokens (radii,
 /// tile geometry, spacing and elevation scales) and the UI behaviour settings
 /// (scrollbar visibility). Available globally via [`Theme::global`] and through
 /// [`ActiveTheme`]. The derived [`ThemeColors`] are recomputed whenever the
-/// mode or tokens change, and every visible mutation bumps [`Theme::revision`].
+/// mode or tokens change. Theme setters bump [`Theme::revision`].
 ///
 /// The derived `colors` and the `revision` are never (de)serialized: colours
 /// are recomputed from `mode` + `tokens` on deserialization, so a stale
@@ -127,7 +185,7 @@ pub struct Theme {
   tokens: ThemeTokens,
   /// Derived from `mode` + `tokens`; never trusted from a serialized input.
   #[serde(skip)]
-  colors: ThemeColors,
+  palette: Palette,
   /// Component radius at the default (Medium) tier; == `Size::Medium`'s
   /// component radius.
   #[serde(with = "rems_serde")]
@@ -149,7 +207,7 @@ pub struct Theme {
   #[serde(default)]
   pub shadows: ThemeShadows,
   pub scrollbar_show: ScrollbarShow,
-  /// Monotonic generation, bumped on every visible mutation; never persisted.
+  /// Local generation for mutations through this type's methods.
   #[serde(skip)]
   revision: u64,
 }
@@ -248,7 +306,7 @@ impl std::ops::Deref for Theme {
   type Target = ThemeColors;
 
   fn deref(&self) -> &Self::Target {
-    &self.colors
+    self.colors()
   }
 }
 
@@ -256,11 +314,10 @@ impl Theme {
   /// Builds a [`Theme`] from a deserialized [`ThemeConfig`], recomputing the
   /// derived colours from `mode` + `tokens`.
   fn from_config(config: ThemeConfig) -> Self {
-    let colors = ThemeColors::from_tokens(config.tokens, config.mode.is_dark());
     Self {
       mode: config.mode,
       tokens: config.tokens,
-      colors,
+      palette: Palette::new(config.tokens, config.mode),
       radius: config.radius,
       radius_container: config.radius_container,
       tile_grid_size: config.tile_grid_size,
@@ -274,7 +331,7 @@ impl Theme {
 
   /// Recomputes the derived colours from the current `mode` + `tokens`.
   fn recompute_colors(&mut self) {
-    self.colors = ThemeColors::from_tokens(self.tokens, self.mode.is_dark());
+    self.palette = Palette::new(self.tokens, self.mode);
   }
 
   /// Bumps the monotonic revision after a visible mutation.
@@ -304,14 +361,37 @@ impl Theme {
 
   /// The derived colour palette.
   pub fn colors(&self) -> &ThemeColors {
-    &self.colors
+    &self.palette.colors
   }
 
-  /// The monotonic theme generation.
+  /// Identity of the solved colors only. Geometry-dependent caches must also
+  /// compare the metrics they consume.
+  pub(crate) fn palette_id(&self) -> u64 {
+    self.palette.id
+  }
+
+  /// Brand-colored text on the page, as distinct from a solid `primary` fill
+  /// or the `primary_foreground` ink painted on that fill.
+  pub fn emphasis_foreground(&self) -> Hsla {
+    self.palette.emphasis
+  }
+
+  /// Brand-colored text on a known opaque surface. The page and raised
+  /// surface versions are precomputed when the palette changes.
+  pub fn emphasis_on(&self, surface: Hsla) -> Hsla {
+    if surface == self.background {
+      self.palette.emphasis
+    } else if surface == self.card {
+      self.palette.raised_emphasis
+    } else {
+      self.tokens.semantic_ink_on(self.tokens.primary, surface)
+    }
+  }
+
+  /// Local generation, starting at zero and never persisted.
   ///
-  /// Bumped on every visible mutation — mode, tokens, sizing or scrollbar
-  /// change — so a cache keyed on this value can be invalidated cheaply. It is
-  /// `serde`-skipped and starts at `0` for a freshly built theme.
+  /// Tracks mutations through theme methods, not direct writes to public
+  /// geometry fields. It cannot identify independent themes or cloned branches.
   pub fn revision(&self) -> u64 {
     self.revision
   }
@@ -603,7 +683,45 @@ mod tests {
     assert_eq!(theme.shadows, Theme::default().shadows);
   }
 
-  /// The revision is monotonic across the visible mutations.
+  #[test]
+  fn overlays_compose_both_alpha_channels() {
+    use crate::ColorExt as _;
+    let background = gpui::Hsla::black().opacity(0.25);
+    let overlay = gpui::Hsla::white().opacity(0.5);
+    assert!(almost_eq(background.with_overlay(overlay).a, 0.625));
+  }
+
+  #[test]
+  fn emphasis_is_text_on_its_surface_not_a_fill() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+      let theme = Theme::default().with_mode(mode);
+      assert_eq!(
+        theme.emphasis_foreground(),
+        theme.emphasis_on(theme.background)
+      );
+      for surface in [theme.background, theme.card, theme.sunken] {
+        let ink = super::hct_of_hsla(theme.emphasis_on(surface));
+        assert!(ink.has_contrast(
+          super::hct_of_hsla(surface),
+          woocraft_colors::Contrast::BODY_TEXT
+        ));
+      }
+    }
+  }
+
+  #[test]
+  fn palette_identity_tracks_color_inputs_not_local_revision() {
+    let theme = Theme::default();
+    let light = theme.clone().with_mode(ThemeMode::Light);
+    let dark = theme.clone().with_mode(ThemeMode::Dark);
+    assert_eq!(light.revision(), dark.revision());
+    assert_ne!(light.palette_id(), dark.palette_id());
+    assert_ne!(theme.palette_id(), Theme::default().palette_id());
+    let resized = theme.clone().with_radius(gpui::rems(0.5));
+    assert_eq!(resized.palette_id(), theme.palette_id());
+    assert_ne!(resized.revision(), theme.revision());
+  }
+
   #[test]
   fn revision_bumps_on_visible_mutations() {
     let base = Theme::default();

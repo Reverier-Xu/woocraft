@@ -6,9 +6,13 @@
 //! focus-id assignment and nested layout live here so the groups only differ in
 //! the leaf widget they render and the payload they report.
 
-use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, SharedString, Styled};
+use std::sync::Arc;
 
-use crate::{ActiveTheme, Size, v_flex};
+use gpui::{
+  AnyElement, App, Axis, Div, ElementId, IntoElement, ParentElement, SharedString, Styled,
+};
+
+use crate::{ActiveTheme, Size, h_flex, v_flex};
 
 /// A node of an option tree, implemented by
 /// [`CheckboxOption`](crate::CheckboxOption) and
@@ -16,6 +20,9 @@ use crate::{ActiveTheme, Size, v_flex};
 pub(super) trait OptionNode {
   /// The option's stable value.
   fn value(&self) -> &SharedString;
+
+  /// Whether this node disables its entire subtree.
+  fn is_disabled(&self) -> bool;
 
   /// The nested child options; empty for a leaf.
   fn child_options(&self) -> &[Self]
@@ -81,69 +88,100 @@ fn count_selected_leaves<N: OptionNode>(option: &N, selected: &[SharedString]) -
   (leaves, selected_leaves)
 }
 
-/// Collect the leaf values of `option`'s subtree in tree order.
-pub(super) fn option_leaves<N: OptionNode>(option: &N) -> Vec<SharedString> {
-  if option.child_options().is_empty() {
-    vec![option.value().clone()]
-  } else {
-    option
-      .child_options()
+/// Collect every leaf, including disabled ones, for ordered selection output.
+pub(super) fn tree_leaves<N: OptionNode>(options: &[N]) -> Vec<SharedString> {
+  let mut leaves = Vec::new();
+  for option in options {
+    if option.child_options().is_empty() {
+      leaves.push(option.value().clone());
+    } else {
+      leaves.extend(tree_leaves(option.child_options()));
+    }
+  }
+  leaves
+}
+
+/// Leaf identity is group-wide; branch identity follows the path of branch
+/// values. Neither depends on the position of a node among its siblings.
+pub(super) struct OptionTree<'a> {
+  leaf_root: Arc<ElementId>,
+  branch_root: Arc<ElementId>,
+  size: Size,
+  cx: &'a App,
+}
+
+impl<'a> OptionTree<'a> {
+  pub(super) fn new(name: SharedString, size: Size, cx: &'a App) -> Self {
+    let group = Arc::new(ElementId::Name(name));
+    Self {
+      leaf_root: Arc::new(ElementId::NamedChild(group.clone(), "leaves".into())),
+      branch_root: Arc::new(ElementId::NamedChild(group, "branches".into())),
+      size,
+      cx,
+    }
+  }
+
+  /// Each node receives only its actionable leaves, in tree order. The node
+  /// itself still includes all leaves for deriving the displayed selection.
+  pub(super) fn render<N: OptionNode>(
+    &self, options: &[N], disabled: bool,
+    render_node: impl Fn(&N, ElementId, &[SharedString]) -> AnyElement,
+  ) -> Vec<AnyElement> {
+    self.render_level(
+      options,
+      &self.branch_root,
+      disabled,
+      &mut Vec::new(),
+      &render_node,
+    )
+  }
+
+  fn render_level<N: OptionNode>(
+    &self, options: &[N], parent: &Arc<ElementId>, parent_disabled: bool,
+    enabled: &mut Vec<SharedString>,
+    render_node: &impl Fn(&N, ElementId, &[SharedString]) -> AnyElement,
+  ) -> Vec<AnyElement> {
+    options
       .iter()
-      .flat_map(|child| option_leaves(child))
+      .map(|option| {
+        let disabled = parent_disabled || option.is_disabled();
+        let start = enabled.len();
+        if option.child_options().is_empty() {
+          if !disabled {
+            enabled.push(option.value().clone());
+          }
+          let id = ElementId::NamedChild(self.leaf_root.clone(), option.value().clone());
+          return render_node(option, id, &enabled[start..]);
+        }
+
+        let id = ElementId::NamedChild(parent.clone(), option.value().clone());
+        let children = self.render_level(
+          option.child_options(),
+          &Arc::new(id.clone()),
+          disabled,
+          enabled,
+          render_node,
+        );
+        let node = render_node(option, id, &enabled[start..]);
+        layout_branch(self.size, self.cx, node, children)
+      })
       .collect()
   }
 }
 
-/// Collect the leaf values of a whole option tree in tree order.
-pub(super) fn tree_leaves<N: OptionNode>(options: &[N]) -> Vec<SharedString> {
-  options
-    .iter()
-    .flat_map(|option| option_leaves(option))
-    .collect()
+pub(super) fn option_group(layout: Axis, size: Size) -> Div {
+  match layout {
+    Axis::Vertical => v_flex(),
+    Axis::Horizontal => h_flex().flex_wrap(),
+  }
+  .gap(size.em(0.75))
 }
 
-/// The leaf a click on `option` selects: the first leaf of its subtree in tree
-/// order (for a leaf option, its own value).
-pub(super) fn first_leaf<N: OptionNode>(option: &N) -> SharedString {
-  match option.child_options().first() {
-    Some(first) => first_leaf(first),
-    None => option.value().clone(),
-  }
-}
-
-/// Hands out focus element ids to option nodes in tree (pre-order) order.
-///
-/// Nodes are addressed by `(group name, position)` so focus state stays with a
-/// node when the tree is rebuilt.
-pub(super) struct NodeIds {
-  name: SharedString,
-  next: usize,
-}
-
-impl NodeIds {
-  pub(super) fn new(name: SharedString) -> Self {
-    Self { name, next: 0 }
-  }
-
-  /// The id of the next node in tree order.
-  pub(super) fn next(&mut self) -> ElementId {
-    let position = self.next;
-    self.next += 1;
-    (self.name.clone(), position).into()
-  }
-}
-
-/// Lay out one rendered option node: a leaf on its own, or a branch with its
-/// children nested behind an indent guide.
-pub(super) fn layout_option_node(
-  size: Size, cx: &App, leaf: AnyElement, children: Vec<AnyElement>,
-) -> AnyElement {
-  if children.is_empty() {
-    return leaf;
-  }
+/// Nest a branch's children behind an indent guide.
+fn layout_branch(size: Size, cx: &App, node: AnyElement, children: Vec<AnyElement>) -> AnyElement {
   v_flex()
     .gap(size.component_gap())
-    .child(leaf)
+    .child(node)
     .child(
       v_flex()
         .gap(size.component_gap())

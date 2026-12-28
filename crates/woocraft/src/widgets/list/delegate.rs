@@ -8,7 +8,8 @@ use crate::{ActiveTheme as _, Icon, IconName, IndexPath, Selectable, Sizable, h_
 pub trait ListDelegate: Sized + 'static {
   type Item: Selectable + IntoElement;
 
-  /// Called when query input changes.
+  /// Called when the trimmed query changes. Keep asynchronous result updates
+  /// in the returned task so a new search can cancel them.
   fn perform_search(
     &mut self, _query: &str, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
   ) -> Task<()> {
@@ -25,7 +26,10 @@ pub trait ListDelegate: Sized + 'static {
 
   /// Render the item at the given index.
   ///
-  /// Return `None` to skip the item.
+  /// `None` leaves the row empty but still eligible for selection and
+  /// confirmation. To filter items out, exclude them from [`Self::items_count`]
+  /// and map row indices to the filtered data. The row used to measure item
+  /// height should return `Some`.
   fn render_item(
     &mut self, ix: IndexPath, window: &mut Window, cx: &mut Context<ListState<Self>>,
   ) -> Option<Self::Item>;
@@ -75,10 +79,13 @@ pub trait ListDelegate: Sized + 'static {
     Loading
   }
 
-  /// Set selected index (without confirming).
+  /// Optional notification when the list sets or confirms its selection.
+  /// Use [`Self::confirm_at`] to handle confirmation without tracking
+  /// selection.
   fn set_selected_index(
-    &mut self, ix: Option<IndexPath>, window: &mut Window, cx: &mut Context<ListState<Self>>,
-  );
+    &mut self, _ix: Option<IndexPath>, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
+  ) {
+  }
 
   /// Set the index of the item that has been right clicked.
   fn set_right_clicked_index(
@@ -86,7 +93,16 @@ pub trait ListDelegate: Sized + 'static {
   ) {
   }
 
-  /// Called when user confirms current selection.
+  /// Called with the validated index when the user confirms a row.
+  /// Defaults to [`Self::confirm`] for delegates using the original callback.
+  fn confirm_at(
+    &mut self, _ix: IndexPath, secondary: bool, window: &mut Window,
+    cx: &mut Context<ListState<Self>>,
+  ) {
+    self.confirm(secondary, window, cx);
+  }
+
+  /// Called by the default implementation of [`Self::confirm_at`].
   fn confirm(
     &mut self, _secondary: bool, _window: &mut Window, _cx: &mut Context<ListState<Self>>,
   ) {

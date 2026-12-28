@@ -1,6 +1,6 @@
 use gpui::{
-  Bounds, Context, EntityInputHandler as _, Hsla, Path, PathBuilder, Pixels, SharedString, TextRun,
-  TextStyle, Window, point, px,
+  Bounds, Context, Hsla, Path, PathBuilder, Pixels, SharedString, TextRun, TextStyle, Window,
+  point, px,
 };
 use ropey::RopeSlice;
 
@@ -285,140 +285,81 @@ impl InputState {
     if self.accept_inline_completion(window, cx) {
       return;
     }
-    self.indent(false, window, cx);
+    if self.selected_range.is_empty() {
+      let cursor = self.cursor();
+      let range = self.range_to_utf16(&(cursor..cursor));
+      self.replace_text_in_range_silent(Some(range), &self.tab_size.indent_string(), window, cx);
+    } else {
+      self.shift_indent(false, window, cx);
+    }
   }
 
   pub(super) fn indent_block(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
-    self.indent(true, window, cx);
+    self.shift_indent(false, window, cx);
   }
 
   pub(super) fn outdent_inline(
     &mut self, _: &OutdentInline, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.outdent(false, window, cx);
+    self.shift_indent(true, window, cx);
   }
 
   pub(super) fn outdent_block(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
-    self.outdent(true, window, cx);
+    self.shift_indent(true, window, cx);
   }
 
-  pub(super) fn indent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
-    let tab_indent = self.tab_size.indent_string();
-    let selected_range = self.selected_range;
-    let mut added_len = 0;
-    let is_selected = !self.selected_range.is_empty();
-
-    if is_selected || block {
-      let start_offset = self.start_of_line_of_selection(window, cx);
-      let mut offset = start_offset;
-
-      let selected_text = self
-        .text_for_range(
-          self.range_to_utf16(&(offset..selected_range.end)),
-          &mut None,
-          window,
-          cx,
-        )
-        .unwrap_or("".into());
-
-      for line in selected_text.split('\n') {
-        self.replace_text_in_range_silent(
-          Some(self.range_to_utf16(&(offset..offset))),
-          &tab_indent,
-          window,
-          cx,
-        );
-        added_len += tab_indent.len();
-        // +1 for "\n", the `\r` is included in the `line`.
-        offset += line.len() + tab_indent.len() + 1;
-      }
-
-      if is_selected {
-        self.selected_range = (start_offset..selected_range.end + added_len).into();
+  /// Submit one splice for the block. A failed revision check can install a
+  /// new document, so no subsequent line may use offsets from this snapshot.
+  fn shift_indent(&mut self, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let indent = self.tab_size.indent_string();
+    if indent.is_empty() {
+      return;
+    }
+    let selected = self.selected_range;
+    let start = self.start_of_line_of_selection(window, cx);
+    let (end, replacement, next) = if selected.is_empty() {
+      if outdent {
+        if !self
+          .text
+          .bytes_at(start)
+          .take(indent.len())
+          .eq(indent.bytes())
+        {
+          return;
+        }
+        let cursor = selected.start.saturating_sub(indent.len()).max(start);
+        (start + indent.len(), String::new(), cursor..cursor)
       } else {
-        self.selected_range =
-          (selected_range.start + added_len..selected_range.end + added_len).into();
+        let cursor = selected.start + indent.len();
+        (start, indent.to_string(), cursor..cursor)
       }
     } else {
-      // Selected none
-      let offset = self.selected_range.start;
-      self.replace_text_in_range_silent(
-        Some(self.range_to_utf16(&(offset..offset))),
-        &tab_indent,
-        window,
-        cx,
-      );
-      added_len = tab_indent.len();
-
-      self.selected_range =
-        (selected_range.start + added_len..selected_range.end + added_len).into();
-    }
-  }
-
-  pub(super) fn outdent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
-    let tab_indent = self.tab_size.indent_string();
-    let selected_range = self.selected_range;
-    let mut removed_len = 0;
-    let is_selected = !self.selected_range.is_empty();
-
-    if is_selected || block {
-      let start_offset = self.start_of_line_of_selection(window, cx);
-      let mut offset = start_offset;
-
-      let selected_text = self
-        .text_for_range(
-          self.range_to_utf16(&(offset..selected_range.end)),
-          &mut None,
-          window,
-          cx,
-        )
-        .unwrap_or("".into());
-
-      for line in selected_text.split('\n') {
-        if line.starts_with(tab_indent.as_ref()) {
-          self.replace_text_in_range_silent(
-            Some(self.range_to_utf16(&(offset..offset + tab_indent.len()))),
-            "",
-            window,
-            cx,
-          );
-          removed_len += tab_indent.len();
-
-          // +1 for "\n"
-          offset += line.len().saturating_sub(tab_indent.len()) + 1;
+      let source = self.text.slice(start..selected.end).to_string();
+      let mut replacement = String::with_capacity(source.len());
+      for (ix, line) in source.split('\n').enumerate() {
+        if ix != 0 {
+          replacement.push('\n');
+        }
+        if outdent {
+          replacement.push_str(line.strip_prefix(indent.as_str()).unwrap_or(line));
         } else {
-          offset += line.len() + 1;
+          replacement.push_str(&indent);
+          replacement.push_str(line);
         }
       }
-
-      if is_selected {
-        self.selected_range = (start_offset..selected_range.end.saturating_sub(removed_len)).into();
-      } else {
-        self.selected_range = (selected_range.start.saturating_sub(removed_len)
-          ..selected_range.end.saturating_sub(removed_len))
-          .into();
+      if replacement == source {
+        return;
       }
-    } else {
-      // Selected none
-      let start_offset = self.selected_range.start;
-      let offset = self.start_of_line_of_selection(window, cx);
-      let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-      if self
-        .text
-        .slice(offset..self.text.len())
-        .to_string()
-        .starts_with(tab_indent.as_ref())
-      {
-        self.replace_text_in_range_silent(
-          Some(self.range_to_utf16(&(offset..offset + tab_indent.len()))),
-          "",
-          window,
-          cx,
-        );
-        removed_len = tab_indent.len();
-        let new_offset = start_offset.saturating_sub(removed_len);
-        self.selected_range = (new_offset..new_offset).into();
-      }
+      let next = start..start + replacement.len();
+      (selected.end, replacement, next)
+    };
+    let range = self.range_to_utf16(&(start..end));
+    self.replace_text_in_range_silent(Some(range), &replacement, window, cx);
+    if self.last_edit_accepted
+      && self.text.is_char_boundary(next.start)
+      && self.text.is_char_boundary(next.end)
+    {
+      self.selected_range = next.into();
     }
   }
 }

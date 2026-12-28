@@ -22,7 +22,7 @@ pub trait TableDelegate: Sized + 'static {
 
   /// Returns the table column at the given index.
   ///
-  /// This only call on Table prepare or refresh.
+  /// Column keys must stay stable across refreshes, invalidation and moves.
   fn column(&self, col_ix: usize, cx: &App) -> Column;
 
   /// Perform sort on the column at the given index.
@@ -83,7 +83,11 @@ pub trait TableDelegate: Sized + 'static {
   ) -> impl IntoElement;
 
   /// Move the column at the given `col_ix` to insert before the column at the
-  /// given `to_ix`.
+  /// given `to_ix`. Both indices refer to the order before the move: after
+  /// removing the source, subtract one from `to_ix` when `col_ix < to_ix`.
+  /// The delegate owns the order; the table reads it back by column key.
+  /// Fixed columns display first, preserving the delegate order within each
+  /// strip. Dragging can reorder columns only within the same strip.
   fn move_column(
     &mut self, col_ix: usize, to_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>,
   ) {
@@ -151,7 +155,8 @@ pub trait TableDelegate: Sized + 'static {
     h_flex().w(cx.theme().spacing.sm).h_full().flex_shrink_0()
   }
 
-  /// Called when the visible range of the rows changed.
+  /// Called when the visible range of data rows changes. Stripe padding and
+  /// the bottom gap are excluded; the range may be empty.
   ///
   /// NOTE: Make sure this method is fast, because it will be called frequently.
   ///
@@ -162,7 +167,8 @@ pub trait TableDelegate: Sized + 'static {
   ) {
   }
 
-  /// Called when the visible range of the columns changed.
+  /// Called when the visible range in the scrolling strip changes.
+  /// Positions are relative to the delegate order excluding fixed columns.
   ///
   /// NOTE: Make sure this method is fast, because it will be called frequently.
   ///

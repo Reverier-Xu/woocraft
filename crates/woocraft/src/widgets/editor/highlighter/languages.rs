@@ -169,7 +169,7 @@ impl Language {
       "jsdoc" => Self::JsDoc,
       "json" | "jsonc" => Self::Json,
       "julia" | "jl" => Self::Julia,
-      "kt" | "kts" | "ktm" => Self::Kotlin,
+      "kotlin" | "kt" | "kts" | "ktm" => Self::Kotlin,
       "lua" => Self::Lua,
       "make" | "makefile" => Self::Make,
       "markdown" | "md" | "mdx" => Self::Markdown,

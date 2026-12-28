@@ -1,4 +1,4 @@
-use std::{ops::Range, rc::Rc};
+use std::{cell::RefCell, future::poll_fn, ops::Range, pin::Pin, rc::Rc, task::Poll};
 
 use gpui::{
   App, AppContext, AvailableSpace, ClickEvent, Context, DefiniteLength, EdgesRefinement,
@@ -11,10 +11,10 @@ use gpui::{
 use super::cache::{MeasuredEntrySize, RowEntry, RowsCache};
 use crate::{
   ActiveTheme as _, Icon, IconName, IndexPath, Input, InputEvent, InputState, ListDelegate,
-  MenuExt as _, PopupMenu, Scrollbar, Selectable, Sizable, Size, StyledExt,
+  MenuExt as _, PopupMenu, Scrollbar, Selectable, Sizable, Size, StyleSized as _, StyledExt,
   VirtualListScrollHandle, WidgetGroup, WidgetGroupChild,
   actions::{Cancel, Confirm, SelectDown, SelectUp},
-  t, v_flex, v_virtual_list,
+  v_flex, v_virtual_list,
 };
 
 pub(crate) fn init(cx: &mut App) {
@@ -72,15 +72,29 @@ impl Default for ListOptions {
   }
 }
 
+/// Created on the first searchable render and retained while hidden so the
+/// query and its single subscription survive toggling search.
+struct SearchSession {
+  input: gpui::Entity<InputState>,
+  // Check for focus transfer without reading the hidden input on each render.
+  focus_handle: FocusHandle,
+  request: Option<Rc<SearchRequest>>,
+  _subscription: Subscription,
+}
+
+struct SearchRequest {
+  query: String,
+  task: RefCell<Task<()>>,
+}
+
 /// The state for List.
 ///
 /// List requires all items to have same height.
 pub struct ListState<D: ListDelegate> {
   pub(crate) focus_handle: FocusHandle,
-  pub(crate) query_input: gpui::Entity<InputState>,
+  search: Option<SearchSession>,
   options: ListOptions,
   delegate: D,
-  last_query: Option<String>,
   scroll_handle: VirtualListScrollHandle,
   rows_cache: RowsCache,
   selected_index: Option<IndexPath>,
@@ -92,12 +106,8 @@ pub struct ListState<D: ListDelegate> {
   reset_on_cancel: bool,
   searchable: bool,
   selectable: bool,
-  /// Whether a `load_more` task is currently in flight, so repeated
-  /// triggers from scrolling do not spawn concurrent delegate calls.
-  loading_more: bool,
-  _search_task: Task<()>,
-  _load_more_task: Task<()>,
-  _query_input_subscription: Subscription,
+  load_more: crate::widgets::LoadMore,
+  _search_waiter: Task<()>,
 }
 
 impl<D> ListState<D>
@@ -105,19 +115,12 @@ where
   D: ListDelegate,
 {
   pub fn new(delegate: D, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let query_input =
-      cx.new(|cx| InputState::text_field(cx).placeholder(t!("list.search_placeholder")));
-
-    let _query_input_subscription =
-      cx.subscribe_in(&query_input, _window, Self::on_query_input_event);
-
     Self {
       focus_handle: cx.focus_handle(),
       options: ListOptions::default(),
       delegate,
       rows_cache: RowsCache::default(),
-      query_input,
-      last_query: None,
+      search: None,
       selected_index: None,
       selectable: true,
       searchable: false,
@@ -128,10 +131,8 @@ where
       context_menu_builder: None,
       scroll_handle: VirtualListScrollHandle::new(),
       reset_on_cancel: true,
-      loading_more: false,
-      _search_task: Task::ready(()),
-      _load_more_task: Task::ready(()),
-      _query_input_subscription,
+      load_more: Default::default(),
+      _search_waiter: Task::ready(()),
     }
   }
 
@@ -142,8 +143,10 @@ where
   }
 
   pub fn set_searchable(&mut self, searchable: bool, cx: &mut Context<Self>) {
-    self.searchable = searchable;
-    cx.notify();
+    if self.searchable != searchable {
+      self.searchable = searchable;
+      cx.notify();
+    }
   }
 
   /// Sets whether the list is selectable, default `true`.
@@ -189,8 +192,7 @@ where
       return;
     }
 
-    self.selected_index = ix;
-    self.delegate.set_selected_index(ix, window, cx);
+    self.set_selected_index(ix, window, cx);
     self.scroll_to_selected_item(window, cx);
   }
 
@@ -198,7 +200,10 @@ where
   pub fn set_selected_index(
     &mut self, ix: Option<IndexPath>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    self.selected_index = ix;
+    if self.selected_index != ix {
+      self.selected_index = ix;
+      cx.notify();
+    }
     self.delegate.set_selected_index(ix, window, cx);
   }
 
@@ -263,34 +268,115 @@ where
     }
   }
 
+  fn search_input(
+    &mut self, window: &mut Window, cx: &mut Context<Self>,
+  ) -> Option<gpui::Entity<InputState>> {
+    if !self.searchable {
+      if let Some(search) = &self.search
+        && search.focus_handle.is_focused(window)
+      {
+        self.focus_handle.focus(window, cx);
+      }
+      return None;
+    }
+
+    let placeholder = self
+      .options
+      .search_placeholder
+      .clone()
+      .unwrap_or_else(super::search_placeholder);
+    let search = self.search.get_or_insert_with(|| {
+      let input = cx.new(|cx| InputState::text_field(cx).placeholder(placeholder.clone()));
+      let subscription = cx.subscribe_in(&input, window, Self::on_query_input_event);
+      SearchSession {
+        focus_handle: input.focus_handle(cx),
+        input,
+        request: None,
+        _subscription: subscription,
+      }
+    });
+    if search.input.read(cx).placeholder != placeholder {
+      search.input.update(cx, |input, cx| {
+        input.set_placeholder(placeholder, window, cx)
+      });
+    }
+    // Focus may have been requested before the first searchable render.
+    if self.focus_handle.is_focused(window) {
+      search.focus_handle.focus(window, cx);
+    }
+    Some(search.input.clone())
+  }
+
+  fn first_item(&self, cx: &App) -> Option<IndexPath> {
+    (0..self.delegate.sections_count(cx))
+      .find(|&section| self.delegate.items_count(section, cx) > 0)
+      .map(|section| IndexPath::new(0).section(section))
+  }
+
+  fn is_valid_item(&self, ix: IndexPath, cx: &App) -> bool {
+    ix.column == 0
+      && ix.section < self.delegate.sections_count(cx)
+      && ix.row < self.delegate.items_count(ix.section, cx)
+  }
+
   fn on_query_input_event(
     &mut self, state: &gpui::Entity<InputState>, event: &InputEvent, window: &mut Window,
     cx: &mut Context<Self>,
   ) {
     match event {
       InputEvent::Change => {
+        let Some(session) = &mut self.search else {
+          return;
+        };
         let text = state.read(cx).value();
-        let text = text.trim().to_string();
-        if Some(&text) == self.last_query.as_ref() {
+        let text = text.trim();
+        if session
+          .request
+          .as_ref()
+          .is_some_and(|request| request.query == text)
+        {
           return;
         }
 
-        self.set_searching(true, window, cx);
-        let search = self.delegate.perform_search(&text, window, cx);
+        state.update(cx, |input, cx| input.set_loading(true, window, cx));
+        // The session owns the delegate task so replacing a request cancels
+        // even a queued result before the executor next polls the waiter.
+        let request = Rc::new(SearchRequest {
+          query: text.to_owned(),
+          task: RefCell::new(self.delegate.perform_search(text, window, cx)),
+        });
+        let search = Rc::downgrade(&request);
+        session.request = Some(request);
 
-        if self.rows_cache.len() > 0 {
-          self._set_selected_index(Some(IndexPath::default()), window, cx);
-        } else {
-          self._set_selected_index(None, window, cx);
-        }
+        // The cache still describes the previous query. Some delegates change
+        // their results immediately, others only when the task completes.
+        let first = self.first_item(cx);
+        self._set_selected_index(first, window, cx);
+        cx.notify();
 
-        self._search_task = cx.spawn_in(window, async move |this, window| {
-          search.await;
+        let input = state.clone();
+        self._search_waiter = cx.spawn_in(window, async move |this, window| {
+          let current = poll_fn(|cx| {
+            let Some(request) = search.upgrade() else {
+              return Poll::Ready(false);
+            };
+            Pin::new(&mut *request.task.borrow_mut())
+              .poll(cx)
+              .map(|()| true)
+          })
+          .await;
+          if !current {
+            return;
+          }
 
           _ = this.update_in(window, |this, window, cx| {
+            let result = this.first_item(cx);
+            if this.selected_index == first && result != first {
+              this._set_selected_index(result, window, cx);
+            }
             this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
-            this.last_query = Some(text);
-            this.set_searching(false, window, cx);
+            input.update(cx, |input, cx| input.set_loading(false, window, cx));
+            cx.notify();
           });
         });
       }
@@ -305,32 +391,19 @@ where
     }
   }
 
-  fn set_searching(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
-    self
-      .query_input
-      .update(cx, |input, cx| input.set_loading(searching, window, cx));
-  }
-
   /// Dispatch delegate `load_more` when visible range is near end.
   fn load_more_if_need(
     &mut self, entities_count: usize, visible_end: usize, window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    let threshold = self.delegate.load_more_threshold();
-    if visible_end >= entities_count.saturating_sub(threshold) {
-      // Skip while a previous `load_more` task is still in flight.
-      if self.loading_more || !self.delegate.has_more(cx) {
-        return;
-      }
-
-      self.loading_more = true;
-      self._load_more_task = cx.spawn_in(window, async move |view, cx| {
-        _ = view.update_in(cx, |view, window, cx| {
-          view.delegate.load_more(window, cx);
-          view.loading_more = false;
-        });
-      });
-    }
+    self.load_more.request(
+      entities_count.saturating_sub(visible_end),
+      self.delegate.load_more_threshold(),
+      || self.delegate.has_more(cx),
+      window,
+      cx,
+      |view, window, cx| view.delegate.load_more(window, cx),
+    );
   }
 
   fn on_action_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -345,18 +418,14 @@ where
   }
 
   fn on_action_confirm(&mut self, confirm: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-    if self.rows_cache.len() == 0 {
-      return;
-    }
-
-    let Some(ix) = self.selected_index else {
+    let Some(ix) = self.selected_index.filter(|&ix| self.is_valid_item(ix, cx)) else {
       return;
     };
 
     self
       .delegate
       .set_selected_index(self.selected_index, window, cx);
-    self.delegate.confirm(confirm.secondary, window, cx);
+    self.delegate.confirm_at(ix, confirm.secondary, window, cx);
     cx.emit(ListEvent::Confirm(ix));
     cx.notify();
   }
@@ -366,8 +435,7 @@ where
       return;
     }
 
-    self.selected_index = Some(ix);
-    self.delegate.set_selected_index(Some(ix), window, cx);
+    self.set_selected_index(Some(ix), window, cx);
     self.scroll_to_selected_item(window, cx);
     cx.emit(ListEvent::Select(ix));
     cx.notify();
@@ -376,27 +444,25 @@ where
   pub(crate) fn on_action_select_prev(
     &mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    if self.rows_cache.len() == 0 {
-      return;
+    if let Some(ix) = self.rows_cache.prev(self.selected_index)
+      && self.is_valid_item(ix, cx)
+    {
+      self.select_item(ix, window, cx);
     }
-
-    let prev_ix = self.rows_cache.prev(self.selected_index);
-    self.select_item(prev_ix, window, cx);
   }
 
   pub(crate) fn on_action_select_next(
     &mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    if self.rows_cache.len() == 0 {
-      return;
+    if let Some(ix) = self.rows_cache.next(self.selected_index)
+      && self.is_valid_item(ix, cx)
+    {
+      self.select_item(ix, window, cx);
     }
-
-    let next_ix = self.rows_cache.next(self.selected_index);
-    self.select_item(next_ix, window, cx);
   }
 
   fn prepare_items_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let sections_count = self.delegate.sections_count(cx).max(1);
+    let sections_count = self.delegate.sections_count(cx);
 
     // Collect per-section item counts first: these are cheap delegate
     // queries, while the measurement below renders elements and runs a real
@@ -410,22 +476,36 @@ where
 
     let mut measured_size = MeasuredEntrySize::default();
 
+    let Some(first_section) = new_sections.iter().position(|&count| count > 0) else {
+      self.rows_cache.prepare(measured_size, new_sections);
+      return;
+    };
+    let ix = self.item_to_measure_index;
+    let measure = if ix.column == 0
+      && new_sections
+        .get(ix.section)
+        .is_some_and(|&count| ix.row < count)
+    {
+      ix
+    } else {
+      IndexPath::new(0).section(first_section)
+    };
     let available_space = size(AvailableSpace::MinContent, AvailableSpace::MinContent);
     measured_size.item_size = self
-      .render_list_item(self.item_to_measure_index, window, cx)
+      .render_list_item(measure, window, cx)
       .into_any_element()
       .layout_as_root(available_space, window, cx);
 
     if let Some(mut el) = self
       .delegate
-      .render_section_header(0, window, cx)
+      .render_section_header(first_section, window, cx)
       .map(|r| r.into_any_element())
     {
       measured_size.section_header_size = el.layout_as_root(available_space, window, cx);
     }
     if let Some(mut el) = self
       .delegate
-      .render_section_footer(0, window, cx)
+      .render_section_footer(first_section, window, cx)
       .map(|r| r.into_any_element())
     {
       measured_size.section_footer_size = el.layout_as_root(available_space, window, cx);
@@ -457,6 +537,9 @@ where
       .when(selectable, |this| {
         this
           .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            if !this.is_valid_item(ix, cx) {
+              return;
+            }
             this.set_right_clicked_index(None, window, cx);
             this.selected_index = Some(ix);
             this.on_action_confirm(
@@ -471,6 +554,9 @@ where
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
               cx.stop_propagation();
+              if !this.is_valid_item(ix, cx) {
+                return;
+              }
               this.select_item(ix, window, cx);
               this.set_right_clicked_index(Some(ix), window, cx);
               cx.notify();
@@ -560,9 +646,11 @@ impl<D> Focusable for ListState<D>
 where
   D: ListDelegate,
 {
-  fn focus_handle(&self, cx: &App) -> FocusHandle {
-    if self.searchable {
-      self.query_input.focus_handle(cx)
+  fn focus_handle(&self, _: &App) -> FocusHandle {
+    if self.searchable
+      && let Some(search) = &self.search
+    {
+      search.focus_handle.clone()
     } else {
       self.focus_handle.clone()
     }
@@ -585,16 +673,7 @@ where
     }
 
     let loading = self.delegate().loading(cx);
-    let query_input = if self.searchable {
-      if let Some(placeholder) = &self.options.search_placeholder {
-        self.query_input.update(cx, |input, cx| {
-          input.set_placeholder(placeholder.clone(), window, cx);
-        });
-      }
-      Some(self.query_input.clone())
-    } else {
-      None
-    };
+    let query_input = self.search_input(window, cx);
 
     let loading_view = if loading {
       Some(self.delegate.render_loading(window, cx).into_any_element())
@@ -627,19 +706,16 @@ where
         this.child(
           v_flex()
             .child(
-              div()
-                .px(self.options.size.container_px())
-                .py(self.options.size.container_py())
-                .child(
-                  WidgetGroup::new("list-search-input")
-                    .with_size(self.options.size)
-                    .child(WidgetGroupChild::from(Icon::new(IconName::Search)))
-                    .child(WidgetGroupChild::from(
-                      Input::new(&input)
-                        .with_size(self.options.size)
-                        .cleanable(true),
-                    )),
-                ),
+              div().container_padding(self.options.size).child(
+                WidgetGroup::new("list-search-input")
+                  .with_size(self.options.size)
+                  .child(WidgetGroupChild::from(Icon::new(IconName::Search)))
+                  .child(WidgetGroupChild::from(
+                    Input::new(&input)
+                      .with_size(self.options.size)
+                      .cleanable(true),
+                  )),
+              ),
             )
             .child(div().w_full().h(px(1.0)).bg(cx.theme().border)),
         )

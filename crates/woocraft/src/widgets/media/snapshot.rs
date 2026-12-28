@@ -9,13 +9,13 @@ use super::player::{Player, PlayerState, PlaylistEntry, Track};
 /// A cheap, owned snapshot of what a [`Player`] is showing, taken once per
 /// `PlayerView` render.
 ///
-/// Why this exists: `PlayerView`'s slots ([`PlayerView::stage`],
-/// [`PlayerView::transport`], [`PlayerView::controls`]) are host closures
-/// called as `f(&PlayerSnapshot, &mut Window, &mut App)`. The snapshot owns
-/// every render input — the whole `PlayerState` and the current video frame —
-/// so a closure never has to capture the `Entity<Player>` it would otherwise
-/// need to read through `cx`, and never borrows the entity across the context
-/// either.
+/// The view's slots ([`crate::PlayerView::stage`],
+/// [`crate::PlayerView::transport`], [`crate::PlayerView::controls`]) are host
+/// closures called as `f(&PlayerSnapshot, &mut Window, &mut App)`. The snapshot
+/// owns every render input — the whole `PlayerState` and the current video
+/// frame — so a closure never has to capture the `Entity<Player>` it would
+/// otherwise need to read through `cx`, and never borrows the entity across the
+/// context either.
 ///
 /// Keeping the snapshot cheap rules out eagerly copying `tracks()` or
 /// `playlist()`: the player already caches them as an `Arc`, so

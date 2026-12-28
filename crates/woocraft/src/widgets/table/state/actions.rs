@@ -1,256 +1,142 @@
 //! Keyboard selection actions bound to the table key context.
 use super::*;
 
+enum ColumnNavigation {
+  First,
+  Last,
+  Previous,
+  Next,
+}
+
+fn adjacent_column(
+  mut columns: impl Iterator<Item = usize> + Clone, current: Option<usize>, wrap: bool,
+) -> Option<usize> {
+  let Some(current) = current else {
+    return columns.next();
+  };
+  let mut from_start = columns.clone();
+  columns.find(|&ix| ix == current)?;
+  columns
+    .next()
+    .or_else(|| from_start.next().filter(|&ix| wrap && ix != current))
+}
+
 impl<D> TableState<D>
 where
   D: TableDelegate,
 {
-  fn has_selection(&self) -> bool {
-    self.selected_row.is_some() || self.selected_col.is_some() || self.selected_cell.is_some()
+  pub(crate) fn action_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+    if self.selection.is_some() {
+      self.clear_selection(cx);
+    } else {
+      cx.propagate();
+    }
   }
 
-  pub(crate) fn action_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-    if self.has_selection() {
-      self.clear_selection(cx);
+  // Once selected, a row or header keeps its own navigation behavior. With
+  // no active target, cell-enabled tables start at a selectable cell.
+  fn navigate_cells(&self) -> bool {
+    self.cell_selectable && matches!(self.selection, None | Some(SelectionTarget::Cell(..)))
+  }
+
+  fn move_row(&mut self, down: bool, page: Option<usize>, cx: &mut Context<Self>) {
+    let Some(last) = self.delegate.rows_count(cx).checked_sub(1) else {
       return;
+    };
+    let cell = self.selected_cell();
+    let current = cell.map(|(row, _)| row).or_else(|| self.selected_row());
+    let row = match (current, page) {
+      (None, None) if !down && self.loop_selection && !self.navigate_cells() => last,
+      (None, _) => 0,
+      (Some(row), None) if self.loop_selection && down && row == last => 0,
+      (Some(0), None) if self.loop_selection && !down => last,
+      (Some(row), step) if down => row.saturating_add(step.unwrap_or(1)).min(last),
+      (Some(row), step) => row.saturating_sub(step.unwrap_or(1)),
+    };
+    if self.navigate_cells() {
+      let col = cell.map(|(_, col)| col).or_else(|| {
+        self
+          .column_order()
+          .indices()
+          .find(|&ix| self.selectable_column(ix))
+      });
+      if let Some(col) = col {
+        self.set_selected_cell(row, col, cx);
+      }
+    } else {
+      self.set_selected_row(row, cx);
     }
-    cx.propagate();
+  }
+
+  fn move_column_selection(&mut self, direction: ColumnNavigation, cx: &mut Context<Self>) {
+    let count = self.delegate.columns_count(cx);
+    let cell = self.selected_cell();
+    let current = cell.map(|(_, col)| col).or_else(|| self.selected_col());
+    let order = self.column_order();
+    let mut columns = order
+      .indices()
+      .filter(|&ix| ix < count && self.selectable_column(ix));
+    let col = match direction {
+      ColumnNavigation::First => columns.next(),
+      ColumnNavigation::Last => columns.next_back(),
+      ColumnNavigation::Next => adjacent_column(columns, current, self.loop_selection),
+      ColumnNavigation::Previous => adjacent_column(columns.rev(), current, self.loop_selection),
+    };
+    let Some(col) = col else {
+      return;
+    };
+    if self.navigate_cells() {
+      self.set_selected_cell(cell.map_or(0, |(row, _)| row), col, cx);
+    } else {
+      self.set_selected_col(col, cx);
+    }
   }
 
   pub(crate) fn action_select_prev(
     &mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    let rows_count = self.delegate.rows_count(cx);
-    if rows_count < 1 {
-      return;
-    }
-
-    // Cell selection mode: move up within the same column
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, col_ix)) = self.selected_cell {
-        let new_row = if row_ix > 0 {
-          row_ix.saturating_sub(1)
-        } else if self.loop_selection {
-          rows_count.saturating_sub(1)
-        } else {
-          row_ix
-        };
-        self.set_selected_cell(new_row, col_ix, cx);
-      } else {
-        // No cell selected, select first cell
-        self.set_selected_cell(0, 0, cx);
-      }
-      return;
-    }
-
-    // Row selection mode
-    let mut selected_row = self.selected_row.unwrap_or(0);
-    if selected_row > 0 {
-      selected_row = selected_row.saturating_sub(1);
-    } else if self.loop_selection {
-      selected_row = rows_count.saturating_sub(1);
-    }
-
-    self.set_selected_row(selected_row, cx);
+    self.move_row(false, None, cx);
   }
 
   pub(crate) fn action_select_next(
     &mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    let rows_count = self.delegate.rows_count(cx);
-    if rows_count < 1 {
-      return;
-    }
-
-    // Cell selection mode: move down within the same column
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, col_ix)) = self.selected_cell {
-        let new_row = if row_ix < rows_count.saturating_sub(1) {
-          row_ix + 1
-        } else if self.loop_selection {
-          0
-        } else {
-          row_ix
-        };
-        self.set_selected_cell(new_row, col_ix, cx);
-      } else {
-        // No cell selected, select first cell
-        self.set_selected_cell(0, 0, cx);
-      }
-      return;
-    }
-
-    // Row selection mode
-    let selected_row = match self.selected_row {
-      Some(selected_row) if selected_row < rows_count.saturating_sub(1) => selected_row + 1,
-      Some(selected_row) => {
-        if self.loop_selection {
-          0
-        } else {
-          selected_row
-        }
-      }
-      _ => 0,
-    };
-
-    self.set_selected_row(selected_row, cx);
+    self.move_row(true, None, cx);
   }
 
   pub(crate) fn action_select_first_column(
     &mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    // Cell selection mode: move to first cell in current row
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, _)) = self.selected_cell {
-        self.set_selected_cell(row_ix, 0, cx);
-      } else {
-        // No cell selected, select first cell of first row
-        self.set_selected_cell(0, 0, cx);
-      }
-      return;
-    }
-
-    // Column selection mode
-    self.set_selected_col(0, cx);
+    self.move_column_selection(ColumnNavigation::First, cx);
   }
 
   pub(crate) fn action_select_last_column(
     &mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    let columns_count = self.delegate.columns_count(cx);
-
-    // Cell selection mode: move to last cell in current row
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, _)) = self.selected_cell {
-        self.set_selected_cell(row_ix, columns_count.saturating_sub(1), cx);
-      } else {
-        // No cell selected, select last cell of first row
-        self.set_selected_cell(0, columns_count.saturating_sub(1), cx);
-      }
-      return;
-    }
-
-    // Column selection mode
-    self.set_selected_col(columns_count.saturating_sub(1), cx);
+    self.move_column_selection(ColumnNavigation::Last, cx);
   }
 
   pub(crate) fn action_select_page_up(
     &mut self, _: &SelectPageUp, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    let step = self.page_item_count(window);
-
-    // Cell selection mode: move up by page within the same column
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, col_ix)) = self.selected_cell {
-        let target = row_ix.saturating_sub(step);
-        self.set_selected_cell(target, col_ix, cx);
-      } else {
-        // No cell selected, select first cell
-        self.set_selected_cell(0, 0, cx);
-      }
-      return;
-    }
-
-    // Row selection mode
-    let current = self.selected_row.unwrap_or(0);
-    let target = current.saturating_sub(step);
-    self.set_selected_row(target, cx);
+    self.move_row(false, Some(self.page_item_count(window)), cx);
   }
 
   pub(crate) fn action_select_page_down(
     &mut self, _: &SelectPageDown, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    let rows_count = self.delegate.rows_count(cx);
-    if rows_count == 0 {
-      return;
-    }
-
-    let step = self.page_item_count(window);
-
-    // Cell selection mode: move down by page within the same column
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, col_ix)) = self.selected_cell {
-        let max_row = rows_count.saturating_sub(1);
-        let target = (row_ix + step).min(max_row);
-        self.set_selected_cell(target, col_ix, cx);
-      } else {
-        // No cell selected, select first cell
-        self.set_selected_cell(0, 0, cx);
-      }
-      return;
-    }
-
-    // Row selection mode
-    let current = self.selected_row.unwrap_or(0);
-    let max_row = rows_count.saturating_sub(1);
-    let target = (current + step).min(max_row);
-    self.set_selected_row(target, cx);
+    self.move_row(true, Some(self.page_item_count(window)), cx);
   }
 
   pub(crate) fn action_select_prev_col(
     &mut self, _: &SelectPrevColumn, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    let columns_count = self.delegate.columns_count(cx);
-
-    // Cell selection mode: move left within the same row
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, col_ix)) = self.selected_cell {
-        let new_col = if col_ix > 0 {
-          col_ix.saturating_sub(1)
-        } else if self.loop_selection {
-          columns_count.saturating_sub(1)
-        } else {
-          col_ix
-        };
-        self.set_selected_cell(row_ix, new_col, cx);
-      } else {
-        // No cell selected, select first cell
-        self.set_selected_cell(0, 0, cx);
-      }
-      return;
-    }
-
-    // Column selection mode
-    let mut selected_col = self.selected_col.unwrap_or(0);
-    if selected_col > 0 {
-      selected_col = selected_col.saturating_sub(1);
-    } else if self.loop_selection {
-      selected_col = columns_count.saturating_sub(1);
-    }
-    self.set_selected_col(selected_col, cx);
+    self.move_column_selection(ColumnNavigation::Previous, cx);
   }
 
   pub(crate) fn action_select_next_col(
     &mut self, _: &SelectNextColumn, _: &mut Window, cx: &mut Context<Self>,
   ) {
-    let columns_count = self.delegate.columns_count(cx);
-
-    // Cell selection mode: move right within the same row
-    if self.selection_mode.is_cell() {
-      if let Some((row_ix, col_ix)) = self.selected_cell {
-        let new_col = if col_ix < columns_count.saturating_sub(1) {
-          col_ix + 1
-        } else if self.loop_selection {
-          0
-        } else {
-          col_ix
-        };
-        self.set_selected_cell(row_ix, new_col, cx);
-      } else {
-        // No cell selected, select first cell
-        self.set_selected_cell(0, 0, cx);
-      }
-      return;
-    }
-
-    // Column selection mode
-    let mut selected_col = self.selected_col.unwrap_or(0);
-    if selected_col < columns_count.saturating_sub(1) {
-      selected_col += 1;
-    } else if self.loop_selection {
-      selected_col = 0;
-    }
-
-    self.set_selected_col(selected_col, cx);
+    self.move_column_selection(ColumnNavigation::Next, cx);
   }
 }

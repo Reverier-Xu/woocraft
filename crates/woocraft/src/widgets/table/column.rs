@@ -281,7 +281,7 @@ pub(crate) struct DragColumn {
   pub(crate) entity_id: EntityId,
   pub(crate) name: SharedString,
   pub(crate) width: Pixels,
-  pub(crate) col_ix: usize,
+  pub(crate) key: SharedString,
 }
 
 /// The sorting behavior of a column.
@@ -318,7 +318,11 @@ impl Render for DragColumn {
 }
 
 #[derive(Clone)]
-pub(crate) struct ResizeColumn(pub (EntityId, usize));
+pub(crate) struct ResizeColumn {
+  pub(crate) entity_id: EntityId,
+  pub(crate) key: SharedString,
+}
+
 impl Render for ResizeColumn {
   fn render(&mut self, _window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
     Empty

@@ -7,22 +7,23 @@
 
 use std::{
   borrow::Cow,
+  collections::HashSet,
   sync::{
     Arc, Mutex, OnceLock, PoisonError,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
   },
 };
 
 use alacritty_terminal::{
   event::{Event as AlacEvent, EventListener},
-  event_loop::{EventLoop, EventLoopSender, Msg},
+  event_loop::{EventLoop, EventLoopSendError, EventLoopSender, Msg},
   grid::{Dimensions as _, Row},
   index::{Column, Line, Point as AlacPoint, Side as AlacSide},
   selection::{Selection as AlacSelection, SelectionType as AlacSelectionType},
   sync::FairMutex,
   term::{
     Config as AlacConfig, SEMANTIC_ESCAPE_CHARS, Term,
-    cell::{Cell as AlacCell, Flags as AlacFlags},
+    cell::{Cell as AlacCell, Flags as AlacFlags, Hyperlink},
   },
   tty,
 };
@@ -49,51 +50,35 @@ pub(crate) type TermLock = FairMutex<Term<BackendListener>>;
 // ---------------------------------------------------------------------------
 
 /// A handle for writing to the PTY and controlling the I/O event loop.
+/// These sends can run under Term. Leave diagnostics to unlocked callers:
+/// tracing subscribers may synchronously inspect the same terminal.
 #[derive(Clone)]
 pub(crate) struct PtySender {
-  sender: Arc<Mutex<EventLoopSender>>,
+  sender: EventLoopSender,
 }
 
 impl PtySender {
   pub(crate) fn new(sender: EventLoopSender) -> Self {
-    Self {
-      sender: Arc::new(Mutex::new(sender)),
-    }
+    Self { sender }
   }
 
   /// Writes raw bytes into the PTY.
-  pub(crate) fn notify(&self, bytes: impl AsRef<[u8]>) {
-    let bytes = bytes.as_ref();
+  pub(crate) fn notify(&self, bytes: Vec<u8>) -> Result<(), EventLoopSendError> {
     // The event loop hangs if zero bytes are sent through.
     if bytes.is_empty() {
-      return;
+      return Ok(());
     }
-    // The event loop runs on its own thread and outlives this call, so the
-    // bytes must be owned (`Msg::Input` holds a `Cow<'static, [u8]>`). The
-    // copy is made once, here, so callers can hand in borrowed slices.
-    let bytes = Cow::Owned(bytes.to_vec());
-    if let Err(error) = self.lock().send(Msg::Input(bytes)) {
-      debug!("failed to write to pty: {error}");
-    }
+    self.sender.send(Msg::Input(Cow::Owned(bytes)))
   }
 
   /// Resizes the PTY to match the given bounds.
-  pub(crate) fn resize(&self, bounds: TerminalBounds) {
-    let window_size = bounds.to_window_size();
-    if let Err(error) = self.lock().send(Msg::Resize(window_size)) {
-      debug!("failed to resize pty: {error}");
-    }
+  pub(crate) fn resize(&self, bounds: TerminalBounds) -> Result<(), EventLoopSendError> {
+    self.sender.send(Msg::Resize(bounds.to_window_size()))
   }
 
-  /// Shuts the event loop down, which drops the PTY and terminates the child.
+  /// Best effort: the event loop may already have dropped the PTY.
   pub(crate) fn shutdown(&self) {
-    if let Err(error) = self.lock().send(Msg::Shutdown) {
-      debug!("failed to shut down pty event loop: {error}");
-    }
-  }
-
-  fn lock(&self) -> std::sync::MutexGuard<'_, EventLoopSender> {
-    self.sender.lock().unwrap_or_else(PoisonError::into_inner)
+    let _ = self.sender.send(Msg::Shutdown);
   }
 }
 
@@ -101,147 +86,176 @@ impl PtySender {
 // Session lifecycle
 // ---------------------------------------------------------------------------
 
-/// Capacity of the host event channel.
-///
-/// Bounds the memory a stalled host can pin while events (mostly `Wakeup`s)
-/// queue up. `Wakeup`s coalesce under pressure (see [`Lifecycle::send`]); the
-/// rare, must-deliver events apply backpressure instead of being dropped.
+/// Only the forwarding thread waits for space here. The parser may hold Term,
+/// and the host may need Term before it can consume the next event.
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+// Producers serialize under LifecycleState. Stop admitting requests at the
+// high-water mark, leaving room for one marker per advisory and the final pair.
+const PENDING_CAPACITY: usize = EVENT_CHANNEL_CAPACITY + 4 + 1;
 
-/// The host event channel plus the child lifecycle state, shared by the
-/// session handle and the PTY backend listener.
-///
-/// Two flags describe the exit, because it is observed in two stages:
-///
-/// - `exited` turns true as soon as the child's exit is observed, which is
-///   before its last output has been drained. [`Lifecycle::status`] and this
-///   flag always agree, so a host that read a status never sees a session it
-///   just observed as finished still reporting itself alive.
-/// - `reported` turns true when [`Lifecycle::finish_exit`] emits the lifecycle
-///   events. It is what makes that transition idempotent when a real exit races
-///   [`crate::TerminalSession::kill`].
-#[derive(Clone)]
-pub(crate) struct Lifecycle {
-  events_tx: async_channel::Sender<TerminalEvent>,
-  exited: Arc<AtomicBool>,
-  reported: Arc<AtomicBool>,
-  exit_status: Arc<Mutex<Option<ChildStatus>>>,
+/// At most one queued marker per advisory kind, carrying its latest value.
+/// The forwarder takes the value before waiting for host capacity, so a new
+/// update while it waits will enqueue another marker rather than get lost.
+type Advisory = Arc<Mutex<Option<TerminalEvent>>>;
+
+enum PendingEvent {
+  Advisory(Advisory),
+  Reliable(TerminalEvent),
+  Finish(ChildStatus),
 }
 
+#[derive(Default)]
+struct LifecycleState {
+  /// Taken at finalization, making Exit the last event even if kill races
+  /// the parser. No sender is held by the forwarder itself.
+  sender: Option<async_channel::Sender<PendingEvent>>,
+  delivery_failed: bool,
+  status: Option<ChildStatus>,
+  wakeup: Advisory,
+  bell: Advisory,
+  blink: Advisory,
+  title: Advisory,
+}
+
+impl LifecycleState {
+  /// The first of normal exit, kill, overload or I/O loop teardown wins.
+  fn finish_exit(&mut self) {
+    let Some(sender) = self.sender.take() else {
+      return;
+    };
+    let status = *self.status.get_or_insert(ChildStatus::Unavailable);
+    // The final slot is reserved, so only a disconnected host can prevent
+    // delivery. The forwarder drains previously accepted requests first.
+    let _ = sender.try_send(PendingEvent::Finish(status));
+  }
+}
+
+fn forward_events(
+  pending: async_channel::Receiver<PendingEvent>, events: async_channel::Sender<TerminalEvent>,
+) {
+  while let Ok(item) = pending.recv_blocking() {
+    let event = match item {
+      PendingEvent::Reliable(event) => event,
+      PendingEvent::Advisory(slot) => {
+        let Some(event) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+          continue;
+        };
+        event
+      }
+      PendingEvent::Finish(status) => {
+        let _ = events.send_blocking(TerminalEvent::ChildExit(status));
+        let _ = events.send_blocking(TerminalEvent::Exit);
+        return;
+      }
+    };
+    if events.send_blocking(event).is_err() {
+      return;
+    }
+  }
+}
+
+/// Shared by the session and both backend listeners. Producers only take
+/// short state locks and enqueue; the forwarder never holds a lock while
+/// sending to the host (which can also wake arbitrary executor code).
+#[derive(Clone)]
+pub(crate) struct Lifecycle(Arc<Mutex<LifecycleState>>);
+
 impl Lifecycle {
-  /// Creates the lifecycle state and the matching event receiver.
   pub(crate) fn new() -> (Self, async_channel::Receiver<TerminalEvent>) {
     let (events_tx, events_rx) = async_channel::bounded(EVENT_CHANNEL_CAPACITY);
-    let lifecycle = Self {
-      events_tx,
-      exited: Arc::new(AtomicBool::new(false)),
-      reported: Arc::new(AtomicBool::new(false)),
-      exit_status: Arc::new(Mutex::new(None)),
-    };
-    (lifecycle, events_rx)
-  }
-
-  /// Sends an event to the host.
-  ///
-  /// [`TerminalEvent::Wakeup`] is advisory (it only says "content changed,
-  /// re-snapshot") and is the common event during PTY output bursts, so it is
-  /// coalesced: when the bounded channel is full the wakeup is dropped, and
-  /// the host still re-snapshots when it drains the queued events — the
-  /// content revision makes a dropped wakeup harmless.
-  ///
-  /// Every other event carries state or drives lifecycle ordering
-  /// (`ChildExit` before `Exit`, `Exit` last), so it must never be dropped.
-  /// Those events use `send_blocking` to backpressure the producer until the
-  /// host drains, which is what actually bounds the queue: a slow host stalls
-  /// PTY parsing rather than accumulating unbounded output. This blocking is
-  /// safe because the receiver drains continuously and the sends happen on
-  /// the PTY event loop thread (or on the host thread during the single
-  /// [`Lifecycle::finish_exit`] transition, after which no further events are
-  /// produced).
-  pub(crate) fn send(&self, event: TerminalEvent) {
-    if matches!(event, TerminalEvent::Wakeup) {
-      let _ = self.events_tx.try_send(event);
-    } else if let Err(error) = self.events_tx.send_blocking(event) {
-      debug!("failed to send terminal event: {error}");
+    let (sender, pending) = async_channel::bounded(PENDING_CAPACITY);
+    let mut state = LifecycleState::default();
+    let host = events_tx.clone();
+    match std::thread::Builder::new()
+      .name("Terminal events".into())
+      .spawn(move || forward_events(pending, host))
+    {
+      Ok(_) => state.sender = Some(sender),
+      Err(error) => {
+        // Display-only construction is infallible. Publish failure directly
+        // before exposing the empty channel or creating the emulator.
+        tracing::error!(%error, "failed to start terminal event forwarder");
+        state.delivery_failed = true;
+        state.status = Some(ChildStatus::Unavailable);
+        let _ = events_tx.try_send(TerminalEvent::ChildExit(ChildStatus::Unavailable));
+        let _ = events_tx.try_send(TerminalEvent::Exit);
+      }
     }
+    (Self(Arc::new(Mutex::new(state))), events_rx)
   }
 
-  /// Whether the child is gone, whether or not its last output was drained
-  /// and its lifecycle events emitted yet.
-  pub(crate) fn has_exited(&self) -> bool {
-    self.exited.load(Ordering::SeqCst)
+  /// Returns true only to the producer that must shut down the PTY.
+  pub(crate) fn send(&self, event: TerminalEvent) -> bool {
+    let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(sender) = &state.sender else {
+      return false;
+    };
+    let slot = match &event {
+      TerminalEvent::Wakeup => Some(&state.wakeup),
+      TerminalEvent::Bell => Some(&state.bell),
+      TerminalEvent::CursorBlinkingChanged => Some(&state.blink),
+      TerminalEvent::Title(_) | TerminalEvent::ResetTitle => Some(&state.title),
+      _ => None,
+    };
+    // Only the private forwarder is woken here, never a host callback.
+    if let Some(slot) = slot {
+      let previous = slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(event);
+      if previous.is_none() {
+        let _ = sender.try_send(PendingEvent::Advisory(slot.clone()));
+      }
+      return false;
+    }
+    if sender.len() < EVENT_CHANNEL_CAPACITY
+      && sender.try_send(PendingEvent::Reliable(event)).is_ok()
+    {
+      return false;
+    }
+    state.delivery_failed = true;
+    state.finish_exit();
+    true
   }
 
-  /// The exit status of the child, once one was observed.
-  pub(crate) fn status(&self) -> Option<ChildStatus> {
-    *self
-      .exit_status
+  pub(crate) fn delivery_failed(&self) -> bool {
+    self
+      .0
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
+      .delivery_failed
   }
 
-  /// Records the status reported while the PTY event loop is still draining
-  /// its last output, and marks the child as gone.
-  ///
-  /// The lifecycle events are emitted later, by [`Lifecycle::finish_exit`], so
-  /// that [`TerminalEvent::Exit`] keeps meaning "every output byte has been
-  /// applied". Marking `exited` here rather than there is what keeps
-  /// [`Lifecycle::status`] and `has_exited` consistent: a host that polls the
-  /// status and then asks whether the session is alive must not get a status
-  /// and a live session.
-  ///
-  /// Ignored once the exit is final, so the status a host observed with the
-  /// lifecycle events cannot change behind its back.
-  ///
-  /// The status lock is what orders this against [`Lifecycle::finish_exit`]:
-  /// either the status is stored before the exit is finalized, or it is
-  /// rejected after the final status was chosen. A plain atomic check would
-  /// let `finish_exit` swap the flag first and then read a status that this
-  /// call is about to write, losing a real exit code.
-  pub(crate) fn record_status(&self, status: ChildStatus) {
-    // Poisoned lock recovery: a mutex can only be poisoned if a thread
-    // panicked while holding it; the guard still wraps a consistent `Option`,
-    // so keeping the session usable beats propagating the panic.
-    let mut recorded = self
-      .exit_status
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-    if self.reported.load(Ordering::SeqCst) {
-      return;
-    }
-    *recorded = Some(status);
-    self.exited.store(true, Ordering::SeqCst);
+  pub(crate) fn status(&self) -> Option<ChildStatus> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner).status
   }
 
-  /// The single child-exit transition: emits one [`TerminalEvent::ChildExit`]
-  /// followed by one [`TerminalEvent::Exit`] and marks the session as exited.
-  ///
-  /// `status` is the status the caller observed; when it is `None` the status
-  /// recorded by [`Lifecycle::record_status`] is used, falling back to
-  /// [`ChildStatus::unavailable`] so a waiter never hangs on a session that
-  /// was shut down before the child reported anything.
-  ///
-  /// Idempotent: the first caller wins, later ones emit nothing and leave the
-  /// recorded status alone.
-  pub(crate) fn finish_exit(&self, status: Option<ChildStatus>) {
-    // Hold the status lock across the swap and the status read, so a
-    // concurrent `record_status` either lands before this transition or is
-    // rejected by it; it can never slip between the two.
-    let mut recorded = self
-      .exit_status
+  /// Unlike the child status, this is only set after finalization. The host
+  /// queue may still be full, preventing the forwarder from publishing Exit.
+  pub(crate) fn finished(&self) -> bool {
+    self
+      .0
       .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-    if self.reported.swap(true, Ordering::SeqCst) {
-      return;
+      .unwrap_or_else(PoisonError::into_inner)
+      .sender
+      .is_none()
+  }
+
+  /// Mark the child gone immediately, but wait for the output drain before
+  /// publishing the lifecycle pair. Do not change an already final status.
+  fn record_status(&self, status: ChildStatus) {
+    let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.sender.is_some() {
+      state.status = Some(status);
     }
-    self.exited.store(true, Ordering::SeqCst);
-    let status = status
-      .or(*recorded)
-      .unwrap_or_else(ChildStatus::unavailable);
-    *recorded = Some(status);
-    drop(recorded);
-    self.send(TerminalEvent::ChildExit(status));
-    self.send(TerminalEvent::Exit);
+  }
+
+  pub(crate) fn finish_exit(&self) {
+    self
+      .0
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .finish_exit();
   }
 }
 
@@ -288,12 +302,17 @@ impl BackendListener {
   }
 
   fn send(&self, event: TerminalEvent) {
-    self.lifecycle.send(event);
+    if self.lifecycle.send(event)
+      && let Some(sender) = self.pty_sender.get()
+    {
+      sender.shutdown();
+    }
   }
 
   fn write_to_pty(&self, bytes: Vec<u8>) {
     if let Some(sender) = self.pty_sender.get() {
-      sender.notify(bytes);
+      // Parser replies are best effort if the event loop has already gone.
+      let _ = sender.notify(bytes);
     }
   }
 }
@@ -338,7 +357,7 @@ impl EventListener for BackendListener {
       }
       // Sent by the emulator once the event loop applied its last output.
       AlacEvent::Exit => {
-        self.lifecycle.finish_exit(None);
+        self.lifecycle.finish_exit();
       }
     }
   }
@@ -371,15 +390,6 @@ pub(crate) fn default_word_separators() -> String {
   format!("{SEMANTIC_ESCAPE_CHARS}\u{2500}")
 }
 
-pub(crate) fn normalize_terminal_bounds(bounds: TerminalBounds) -> TerminalBounds {
-  TerminalBounds::new(
-    bounds.line_height(),
-    bounds.cell_width(),
-    bounds.num_columns(),
-    bounds.num_lines(),
-  )
-}
-
 pub(crate) fn new_term(
   config: AlacConfig, bounds: TerminalBounds, listener: BackendListener,
   disable_alternate_scroll: bool,
@@ -399,7 +409,7 @@ pub(crate) fn new_term(
 /// On unix the current signal mask is captured and applied in the child before
 /// exec so that a blocked `SIGCHLD` in the host does not leak into it.
 pub(crate) fn open_pty(
-  options: &SpawnOptions, bounds: TerminalBounds, listener: &BackendListener, term: Arc<TermLock>,
+  options: &SpawnOptions, listener: &BackendListener, term: Arc<TermLock>,
 ) -> Result<(PtySender, Option<u32>)> {
   let (shell, args) = options
     .shell
@@ -419,6 +429,10 @@ pub(crate) fn open_pty(
     escape_args: true,
   };
 
+  let bounds = *listener
+    .bounds
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner);
   let pty = tty::new(&tty_options, bounds.to_window_size(), 0).context("failed to open pty")?;
   let child_pid = child_pid_of_pty(&pty);
 
@@ -426,9 +440,23 @@ pub(crate) fn open_pty(
     .context("failed to create pty event loop")?;
   let pty_sender = PtySender::new(event_loop.channel());
   listener.set_pty_sender(pty_sender.clone());
-  // The event loop thread keeps the PTY alive until shutdown; dropping the
-  // join handle detaches it so the session never has to be joined.
-  let _io_thread = event_loop.spawn();
+
+  // Register, poll and I/O failures can return without an Exit callback.
+  // Join off the host thread and finalize *before* dropping the returned
+  // loop: on Unix the PTY destructor itself waits for the child.
+  let io_thread = event_loop.spawn();
+  let lifecycle = listener.lifecycle.clone();
+  std::thread::Builder::new()
+    .name("PTY supervisor".into())
+    .spawn(move || {
+      let result = io_thread.join();
+      lifecycle.finish_exit();
+      if result.is_err() {
+        debug!("PTY event loop panicked");
+      }
+    })
+    .inspect_err(|_| pty_sender.shutdown())
+    .context("failed to supervise pty event loop")?;
   Ok((pty_sender, child_pid))
 }
 
@@ -486,6 +514,12 @@ pub(crate) fn set_selection(
   let mut selection = AlacSelection::new(selection_type, start.to_alacritty(), AlacSide::Left);
   selection.update(end.to_alacritty(), AlacSide::Right);
   term.selection = Some(selection);
+}
+
+pub(crate) fn select_all(term: &mut Term<BackendListener>) {
+  let start = Point::new(term.topmost_line().0, 0);
+  let end = Point::new(term.bottommost_line().0, term.last_column().0);
+  set_selection(term, start, end, SelectionKind::Characters);
 }
 
 pub(crate) fn clear_saved_screen(term: &mut Term<BackendListener>) {
@@ -577,10 +611,11 @@ pub(crate) fn make_content(
 ) -> Content {
   let content = term.renderable_content();
 
+  let mut hyperlinks = SnapshotHyperlinks::default();
   let mut cells = Vec::with_capacity(content.display_iter.size_hint().0);
   cells.extend(content.display_iter.map(|indexed| IndexedCell {
     point: Point::from_alacritty(indexed.point),
-    cell: cell_from_alacritty(indexed.cell),
+    cell: cell_from_alacritty(indexed.cell, &mut hyperlinks),
   }));
 
   let grid = term.grid();
@@ -637,13 +672,41 @@ fn dynamic_colors(term: &Term<BackendListener>) -> DynamicColors {
   }
 }
 
-fn cell_from_alacritty(cell: &AlacCell) -> Cell {
+/// Copy each OSC 8 URI once per snapshot. A single link can span the whole
+/// viewport, so avoid hashing its full URI again for each successive cell.
+#[derive(Default)]
+struct SnapshotHyperlinks {
+  last: Option<(Hyperlink, Arc<str>)>,
+  uris: HashSet<Arc<str>>,
+}
+
+impl SnapshotHyperlinks {
+  fn uri(&mut self, link: Hyperlink) -> Arc<str> {
+    if let Some((last, uri)) = &self.last
+      && last == &link
+    {
+      return uri.clone();
+    }
+    let uri = match self.uris.get(link.uri()) {
+      Some(uri) => uri.clone(),
+      None => {
+        let uri: Arc<str> = Arc::from(link.uri());
+        self.uris.insert(uri.clone());
+        uri
+      }
+    };
+    self.last = Some((link, uri.clone()));
+    uri
+  }
+}
+
+fn cell_from_alacritty(cell: &AlacCell, hyperlinks: &mut SnapshotHyperlinks) -> Cell {
   Cell {
     c: cell.c,
     fg: cell.fg,
     bg: cell.bg,
     flags: CellFlags::from_alacritty(cell.flags),
-    hyperlink: cell.hyperlink().map(|link| Arc::from(link.uri())),
+    hyperlink: cell.hyperlink().map(|link| hyperlinks.uri(link)),
     zerowidth: cell.zerowidth().map(<[char]>::to_vec).unwrap_or_default(),
   }
 }

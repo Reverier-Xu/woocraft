@@ -1,7 +1,9 @@
 //! The table render pass: headers, rows, cells, scrollbars and the [`Render`]
 //! impl.
 use super::*;
-use crate::widgets::WheelRoute;
+use crate::{ScrollbarHandle, widgets::WheelRoute};
+
+const RESIZE_HANDLE_SIZE: Pixels = px(2.);
 
 impl<D> TableState<D>
 where
@@ -41,24 +43,12 @@ where
       })
   }
 
-  /// Paints the column selection style when the column is selected and the
-  /// selection mode is Column. A cell selection suppresses it.
+  /// Paint the active column, but not the column of a selected cell.
   fn render_col_wrap(
     &self, _row_ix: Option<usize>, col_ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) -> Div {
     let el = h_flex().h_full();
-    let selectable = self.col_selectable
-      && self
-        .col_groups
-        .get(col_ix)
-        .map(|col_group| col_group.column.selectable)
-        .unwrap_or(false);
-
-    if self.selection_mode.is_cell() {
-      return el;
-    }
-
-    if selectable && self.is_active_selection(SelectionTarget::Col(col_ix)) {
+    if self.is_active_selection(SelectionTarget::Col(col_ix)) {
       el.bg(cx.theme().table_active())
     } else {
       el
@@ -68,35 +58,29 @@ where
   fn render_resize_handle(
     &self, ix: usize, _: &mut Window, cx: &mut Context<Self>,
   ) -> impl IntoElement {
-    const HANDLE_SIZE: Pixels = px(2.);
-
-    let resizable = self.col_resizable
-      && self
-        .col_groups
-        .get(ix)
-        .map(|col| col.is_resizable())
-        .unwrap_or(false);
-    if !resizable {
-      return div().into_any_element();
-    }
-
-    let Some(group_id) = self.col_groups.get(ix).map(|col| col.group_name.clone()) else {
+    let Some(group) = self
+      .col_groups
+      .get(ix)
+      .filter(|group| self.col_resizable && group.is_resizable())
+    else {
       return div().into_any_element();
     };
-    let handle_color = if self.resizing_col == Some(ix) {
+    let group_id = group.group_name.clone();
+    let view = cx.entity();
+    let handle_color = if self.resizing_col.as_ref() == Some(&group.column.key) {
       cx.theme().primary
     } else {
       cx.theme().border
     };
 
     h_flex()
-      .id(("resizable-handle", ix))
+      .id(group_id.clone())
       .group(group_id.clone())
       .occlude()
       .cursor_col_resize()
       .h_full()
-      .w(HANDLE_SIZE)
-      .ml(-(HANDLE_SIZE))
+      .w(RESIZE_HANDLE_SIZE)
+      .ml(-RESIZE_HANDLE_SIZE)
       .justify_end()
       .items_center()
       .child(
@@ -107,50 +91,19 @@ where
           .group_hover(&group_id, |this| this.bg(handle_color).h_full())
           .w(px(1.)),
       )
-      .on_drag_move(
-        cx.listener(move |view, e: &DragMoveEvent<ResizeColumn>, window, cx| {
-          match e.drag(cx) {
-            ResizeColumn((entity_id, ix)) => {
-              if cx.entity_id() != *entity_id {
-                return;
-              }
-
-              let ix = *ix;
-              view.resizing_col = Some(ix);
-
-              let col_group = view
-                .col_groups
-                .get(ix)
-                .expect("BUG: invalid col index")
-                .clone();
-
-              view.resize_cols(
-                ix,
-                e.event.position.x - HANDLE_SIZE - col_group.bounds.left(),
-                window,
-                cx,
-              );
-
-              // scroll the table if the drag is near the edge
-              view.scroll_table_by_col_resizing(e.event.position, &col_group);
-            }
-          };
-        }),
-      )
-      .on_drag(ResizeColumn((cx.entity_id(), ix)), |drag, _, _, cx| {
-        cx.stop_propagation();
-        cx.new(|_| drag.clone())
-      })
-      .on_mouse_up_out(
-        MouseButton::Left,
-        cx.listener(|view, _, _, cx| {
-          if view.resizing_col.is_none() {
-            return;
-          }
-
-          view.resizing_col = None;
-          view.commit_resized_columns(cx);
-        }),
+      .on_drag(
+        ResizeColumn {
+          entity_id: cx.entity_id(),
+          key: group.column.key.clone(),
+        },
+        move |drag, _, _, cx| {
+          cx.stop_propagation();
+          view.update(cx, |table, cx| {
+            table.resizing_col = Some(drag.key.clone());
+            cx.notify();
+          });
+          cx.new(|_| drag.clone())
+        },
       )
       .into_any_element()
   }
@@ -250,11 +203,13 @@ where
               .child(th_label),
           )
           .when(movable, |this| {
+            let view = cx.entity();
+            let key = col_group.column.key.clone();
             this
               .on_drag(
                 DragColumn {
                   entity_id,
-                  col_ix,
+                  key: key.clone(),
                   name,
                   width: col_group.current_width(),
                 },
@@ -263,19 +218,30 @@ where
                   cx.new(|_| drag.clone())
                 },
               )
-              .drag_over::<DragColumn>(|this, _, _, cx| {
-                this
-                  .rounded_l_none()
-                  .border_l_2()
-                  .border_r_0()
-                  .border_color(cx.theme().drag_border)
+              .drag_over::<DragColumn>({
+                let key = key.clone();
+                move |this, drag, _, cx| {
+                  if drag.entity_id != entity_id
+                    || view
+                      .read(cx)
+                      .column_drop_indices(&drag.key, &key, cx)
+                      .is_none()
+                  {
+                    return this;
+                  }
+                  this
+                    .rounded_l_none()
+                    .border_l_2()
+                    .border_r_0()
+                    .border_color(cx.theme().focus_ring)
+                }
               })
               .on_drop(cx.listener(move |table, drag: &DragColumn, window, cx| {
                 if drag.entity_id != cx.entity_id() {
                   return;
                 }
 
-                table.move_column(drag.col_ix, col_ix, window, cx);
+                table.move_column(&drag.key, &key, window, cx);
               }))
           }),
       )
@@ -285,10 +251,14 @@ where
       // anchoring.
       .on_prepaint({
         let view = cx.entity().clone();
+        let key = col_group.column.key.clone();
         move |bounds, _, cx| {
           view.update(cx, |r, _| {
-            if r.col_groups[col_ix].bounds != bounds {
-              r.col_groups[col_ix].bounds = bounds;
+            if let Some(group) = r.col_groups.get_mut(col_ix)
+              && group.column.key == key
+              && group.bounds != bounds
+            {
+              group.bounds = bounds;
             }
           })
         }
@@ -296,13 +266,13 @@ where
   }
 
   fn render_table_header(
-    &mut self, left_columns_count: usize, window: &mut Window, cx: &mut Context<Self>,
+    &mut self, order: &columns::ColumnOrder, window: &mut Window, cx: &mut Context<Self>,
   ) -> impl IntoElement {
     let view = cx.entity().clone();
     let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
 
     // Reset fixed head columns bounds when there are no fixed columns.
-    if left_columns_count == 0 {
+    if order.fixed.is_empty() {
       self.fixed_head_cols_bounds = Bounds::default();
     }
 
@@ -319,7 +289,7 @@ where
       .when(self.cell_selectable, |this| {
         this.child(self.render_row_selector_cell(0, true, window, cx))
       })
-      .when(left_columns_count > 0, |this| {
+      .when(!order.fixed.is_empty(), |this| {
         let view = view.clone();
         // Render left fixed columns
         this.child(
@@ -328,9 +298,10 @@ where
             .h_full()
             .bg(cx.theme().table_head())
             .children(
-              // Only the count of fixed groups is used: render the first
-              // `left_columns_count` columns directly.
-              (0..left_columns_count).map(|col_ix| self.render_th(col_ix, window, cx)),
+              order
+                .fixed
+                .iter()
+                .map(|&col_ix| self.render_th(col_ix, window, cx)),
             )
             .child(
               // The pinned-column seam is a real 1px div, not a border on the
@@ -367,8 +338,10 @@ where
             h_flex()
               .relative()
               .children(
-                (left_columns_count..self.col_groups.len())
-                  .map(|col_ix| self.render_th(col_ix, window, cx)),
+                order
+                  .scrolled
+                  .iter()
+                  .map(|&col_ix| self.render_th(col_ix, window, cx)),
               )
               .child(self.delegate.render_last_empty_col(window, cx)),
           ),
@@ -412,15 +385,12 @@ where
       )
   }
 
-  #[allow(clippy::too_many_arguments)]
   fn render_table_row(
-    &mut self, row_ix: usize, rows_count: usize, left_columns_count: usize,
-    col_sizes: Rc<Vec<gpui::Size<Pixels>>>, columns_count: usize, window: &mut Window,
-    cx: &mut Context<Self>,
+    &mut self, row_ix: usize, rows_count: usize, order: Rc<columns::ColumnOrder>,
+    col_sizes: Rc<Vec<gpui::Size<Pixels>>>, window: &mut Window, cx: &mut Context<Self>,
   ) -> Stateful<Div> {
-    let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
     let is_stripe_row = self.options.stripe && !row_ix.is_multiple_of(2);
-    let is_selected = self.selected_row == Some(row_ix);
+    let is_selected = self.selected_row() == Some(row_ix);
     let view = cx.entity().clone();
     let row_height = self.options.size.table_row_height();
 
@@ -449,15 +419,17 @@ where
         .when(self.cell_selectable, |this| {
           this.child(self.render_row_selector_cell(row_ix, false, window, cx))
         })
-        .when(left_columns_count > 0, |this| {
+        .when(!order.fixed.is_empty(), |this| {
           // Left fixed columns
           this.child(
             h_flex()
               .relative()
               .h_full()
               .children(
-                (0..left_columns_count)
-                  .map(|col_ix| self.render_table_cell(row_ix, col_ix, window, cx)),
+                order
+                  .fixed
+                  .iter()
+                  .map(|&col_ix| self.render_table_cell(row_ix, col_ix, window, cx)),
               )
               .child(
                 // The pinned-column seam, as its own 1px box — see the header
@@ -494,14 +466,10 @@ where
                     cx,
                   );
 
-                  let mut items = Vec::with_capacity(visible_range.end - visible_range.start);
-
-                  visible_range.for_each(|col_ix| {
-                    let col_ix = col_ix + left_columns_count;
-                    items.push(table.render_table_cell(row_ix, col_ix, window, cx));
-                  });
-
-                  items
+                  order.scrolled[visible_range]
+                    .iter()
+                    .map(|&col_ix| table.render_table_cell(row_ix, col_ix, window, cx))
+                    .collect()
                 }
               },
             ))
@@ -522,29 +490,12 @@ where
           this.on_row_left_click(e, row_ix, window, cx);
         }))
     } else {
-      // Fake rows fill the rest of the table space.
-      self
-        .delegate
-        .render_tr(row_ix, window, cx)
+      // Stripe padding has no delegate row or cells.
+      div()
+        .id(("table-stripe", row_ix))
         .w_full()
         .h(row_height)
         .when(is_stripe_row, |this| this.bg(cx.theme().table_even()))
-        .when(self.cell_selectable, |this| {
-          // Empty row selector cell for fake rows.
-          this.child(
-            div()
-              .w_3()
-              .h_full()
-              .flex_shrink_0()
-              .component_size(self.options.size),
-          )
-        })
-        .children((0..columns_count).map(|col_ix| {
-          h_flex()
-            .left(horizontal_scroll_handle.offset().x)
-            .child(self.render_cell(None, col_ix, window, cx))
-        }))
-        .child(self.delegate.render_last_empty_col(window, cx))
     }
   }
 
@@ -607,6 +558,7 @@ where
   D: TableDelegate,
 {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    self.validate_selection(cx);
     self.apply_auto_detect_col_widths(window, cx);
 
     // Horizontal header/body share one handle; keep y locked to avoid transient
@@ -619,26 +571,18 @@ where
 
     let vertical_wheel_handle = self.vertical_scroll_handle.clone();
     let horizontal_wheel_handle = self.horizontal_scroll_handle.clone();
-    let wheel_offset = Point::new(
-      horizontal_wheel_handle.offset().x,
-      vertical_wheel_handle.0.borrow().base_handle.offset().y,
-    );
-    let wheel_route = window
-      .use_keyed_state(("table-wheel-route", cx.entity_id()), cx, |_, _| {
-        WheelRoute::new(wheel_offset)
-      })
-      .read(cx)
-      .clone();
-    wheel_route.sync(wheel_offset);
 
-    let columns_count = self.delegate.columns_count(cx);
-    let left_columns_count = self
-      .col_groups
-      .iter()
-      .filter(|col| self.col_fixed && col.column.fixed == Some(ColumnFixed::Left))
-      .count();
+    let order = self.column_order();
+    // An empty virtual list never calls its visible-range callback.
+    if order.scrolled.is_empty() {
+      self.update_visible_range_if_need(0..0, Axis::Horizontal, window, cx);
+    }
     let rows_count = self.delegate.rows_count(cx);
     let loading = self.delegate.loading(cx);
+    if rows_count == 0 || loading {
+      self.last_rows_count = rows_count;
+      self.update_visible_range_if_need(0..0, Axis::Vertical, window, cx);
+    }
     let bordered = self.options.bordered;
 
     let row_height = self
@@ -657,17 +601,14 @@ where
     let actual_height = row_height * rows_count as f32;
     let extra_rows_count =
       self.calculate_extra_rows_needed(total_height, actual_height, row_height);
-    let render_rows_count = if self.options.stripe {
+    let striped_rows_count = if self.options.stripe {
       rows_count + extra_rows_count
     } else {
       rows_count
     };
-    let bottom_gap = self.options.bottom_gap;
-    let render_rows_count = if bottom_gap.is_some() {
-      render_rows_count + 1
-    } else {
-      render_rows_count
-    };
+    let (tail_rows, padding) =
+      crate::widgets::uniform_list_tail(self.options.bottom_gap, row_height);
+    let render_rows_count = striped_rows_count.saturating_add(tail_rows);
     let has_right_click_target = self.right_clicked_row.is_some()
       || self.right_clicked_cell.is_some()
       || self.right_clicked_blank;
@@ -704,7 +645,7 @@ where
           this.on_blank_right_click(e, window, cx);
         }),
       )
-      .child(self.render_table_header(left_columns_count, window, cx))
+      .child(self.render_table_header(&order, window, cx))
       // The header rule is its own 1px box: a border on the header row would
       // make it `table_row_height + 1` tall and push every row below it out of
       // step with the body's own row grid.
@@ -732,38 +673,15 @@ where
                   "table-uniform-list",
                   render_rows_count,
                   cx.processor(move |table, visible_range: Range<usize>, window, cx| {
-                    let col_sizes = table.scrolled_col_sizes(left_columns_count);
-
-                    table.load_more_if_need(rows_count, visible_range.end, window, cx);
-                    table.update_visible_range_if_need(
-                      visible_range.clone(),
-                      Axis::Vertical,
-                      window,
-                      cx,
-                    );
-
-                    // Clamp the scroll position only when the data has shrunk:
-                    // the uniform list row count includes stripe/gap padding
-                    // rows, so `visible_range.end > rows_count` is the common
-                    // case and must not re-trigger scrolling every frame.
-                    let data_shrunk = rows_count < table.last_rows_count;
-                    table.last_rows_count = rows_count;
-                    if data_shrunk && visible_range.end > rows_count {
-                      table.scroll_to_row(
-                        std::cmp::min(visible_range.start, rows_count.saturating_sub(1)),
-                        cx,
-                      );
-                    }
+                    let col_sizes = table.scrolled_col_sizes(&order.scrolled);
 
                     let mut items =
                       Vec::with_capacity(visible_range.end.saturating_sub(visible_range.start));
 
                     visible_range.for_each(|row_ix| {
                       // Bottom gap placeholder.
-                      if row_ix >= rows_count + extra_rows_count {
-                        if let Some(gap) = bottom_gap {
-                          items.push(div().h(gap).into_any_element());
-                        }
+                      if row_ix >= striped_rows_count {
+                        items.push(div().h(row_height).into_any_element());
                         return;
                       }
 
@@ -772,9 +690,8 @@ where
                           .render_table_row(
                             row_ix,
                             rows_count,
-                            left_columns_count,
+                            order.clone(),
                             col_sizes.clone(),
-                            columns_count,
                             window,
                             cx,
                           )
@@ -786,6 +703,11 @@ where
                   }),
                 )
                 .size_full()
+                .pb(padding)
+                .with_decoration(scroll::VisibleRows {
+                  table: cx.entity(),
+                  rows_count,
+                })
                 .with_sizing_behavior(ListSizingBehavior::Auto)
                 .track_scroll(&self.vertical_scroll_handle.clone()),
               ),
@@ -833,71 +755,100 @@ where
       })
       .at_pointer();
 
-    div()
-      .id("table")
-      .key_context("Table")
-      .track_focus(&self.focus_handle)
-      .on_scroll(move |_, _, cx| {
-        let offset = Point::new(
-          horizontal_wheel_handle.offset().x,
-          vertical_wheel_handle.0.borrow().base_handle.offset().y,
-        );
-        if wheel_route.moved(offset) {
-          cx.stop_propagation();
+    WheelRoute::viewport("table", move || {
+      Point::new(
+        horizontal_wheel_handle.offset().x,
+        vertical_wheel_handle.offset().y,
+      )
+    })
+    // Listen once on the table: a rebuild can remove every resize handle.
+    .on_drag_move(
+      cx.listener(|table, event: &DragMoveEvent<ResizeColumn>, window, cx| {
+        let drag = event.drag(cx);
+        if drag.entity_id != cx.entity_id() {
+          return;
         }
-      })
-      .on_action(cx.listener(Self::action_cancel))
-      .on_action(cx.listener(Self::action_select_next))
-      .on_action(cx.listener(Self::action_select_prev))
-      .on_action(cx.listener(Self::action_select_next_col))
-      .on_action(cx.listener(Self::action_select_prev_col))
-      .on_action(cx.listener(Self::action_select_first_column))
-      .on_action(cx.listener(Self::action_select_last_column))
-      .on_action(cx.listener(Self::action_select_page_up))
-      .on_action(cx.listener(Self::action_select_page_down))
-      .size_full()
-      .bg(cx.theme().table_bg())
-      .when(bordered, |this| {
-        this
-          .rounded(cx.theme().radius)
-          .border_1()
-          .border_color(cx.theme().border)
-      })
-      .children(loading_view)
-      .when(!loading, |this| {
-        this
-          .child(inner_table)
-          .when(has_right_click_target, |this| {
-            this.on_mouse_down_out(cx.listener(|this, e, window, cx| {
-              this.on_row_right_click(e, None, window, cx);
-              cx.notify();
-            }))
-          })
-      })
-      .on_prepaint({
-        let state = cx.entity();
-        move |bounds, _, cx| {
-          state.update(cx, |state, _| {
-            if state.bounds != bounds {
-              state.bounds = bounds;
-            }
-          })
+        let Some(group) = table
+          .resizing_group(cx)
+          .filter(|group| group.column.key == drag.key)
+        else {
+          cx.stop_active_drag(window);
+          cx.notify();
+          return;
+        };
+        let bounds = group.bounds;
+        let width = (event.event.position.x - RESIZE_HANDLE_SIZE - bounds.left())
+          .clamp(group.column.min_width, group.column.max_width);
+        if group.current_width() != width {
+          group.preview_width = Some(width);
+          cx.notify();
         }
-      })
-      .when(!window.is_inspector_picking(cx), |this| {
-        this.child(
-          div()
-            .absolute()
-            .top_0()
-            .size_full()
-            .when(self.options.scrollbar_visible.bottom, |this| {
-              this.child(self.render_horizontal_scrollbar(window, cx))
-            })
-            .when(
-              self.options.scrollbar_visible.right && rows_count > 0,
-              |this| this.children(self.render_vertical_scrollbar(window, cx)),
-            ),
-        )
-      })
+        table.scroll_table_by_col_resizing(event.event.position, bounds);
+      }),
+    )
+    .capture_any_mouse_up(cx.listener(|table, event: &gpui::MouseUpEvent, _, cx| {
+      if event.button == MouseButton::Left {
+        table.finish_resize(cx);
+      }
+    }))
+    .on_mouse_up_out(
+      MouseButton::Left,
+      cx.listener(|table, _, _, cx| table.finish_resize(cx)),
+    )
+    .key_context("Table")
+    .track_focus(&self.focus_handle)
+    .on_action(cx.listener(Self::action_cancel))
+    .on_action(cx.listener(Self::action_select_next))
+    .on_action(cx.listener(Self::action_select_prev))
+    .on_action(cx.listener(Self::action_select_next_col))
+    .on_action(cx.listener(Self::action_select_prev_col))
+    .on_action(cx.listener(Self::action_select_first_column))
+    .on_action(cx.listener(Self::action_select_last_column))
+    .on_action(cx.listener(Self::action_select_page_up))
+    .on_action(cx.listener(Self::action_select_page_down))
+    .size_full()
+    .bg(cx.theme().table_bg())
+    .when(bordered, |this| {
+      this
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+    })
+    .children(loading_view)
+    .when(!loading, |this| {
+      this
+        .child(inner_table)
+        .when(has_right_click_target, |this| {
+          this.on_mouse_down_out(cx.listener(|this, e, window, cx| {
+            this.on_row_right_click(e, None, window, cx);
+            cx.notify();
+          }))
+        })
+    })
+    .on_prepaint({
+      let state = cx.entity();
+      move |bounds, _, cx| {
+        state.update(cx, |state, _| {
+          if state.bounds != bounds {
+            state.bounds = bounds;
+          }
+        })
+      }
+    })
+    .when(!window.is_inspector_picking(cx), |this| {
+      this.child(
+        div()
+          .absolute()
+          .top_0()
+          .size_full()
+          .when(self.options.scrollbar_visible.bottom, |this| {
+            this.child(self.render_horizontal_scrollbar(window, cx))
+          })
+          .when(
+            self.options.scrollbar_visible.right && rows_count > 0,
+            |this| this.children(self.render_vertical_scrollbar(window, cx)),
+          ),
+      )
+    })
   }
 }

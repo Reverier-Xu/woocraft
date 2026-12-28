@@ -32,21 +32,17 @@
 //! The loading spinner animates through gpui's local `with_animation`, which
 //! repaints only the spinner element rather than the whole button.
 
-use std::{
-  rc::Rc,
-  sync::{LazyLock, RwLock},
-};
+use std::rc::Rc;
 
 use gpui::{
-  AnimationExt as _, AnyElement, AnyView, App, ClickEvent, Corners, ElementId, Hsla,
-  InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-  StatefulInteractiveElement as _, StyleRefinement, Styled, Transformation, Window, percentage,
-  prelude::FluentBuilder, px,
+  AnyElement, AnyView, App, ClickEvent, Corners, ElementId, Hsla, InteractiveElement as _,
+  IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+  StyleRefinement, Styled, Window, prelude::FluentBuilder, px,
 };
 
 use crate::{
-  ActiveTheme, ColorExt, Icon, IconName, InteractionColors, RemsExt, Sizable, Size, StyleSized,
-  StyledExt, h_flex, opacity, spinner_animation,
+  ActiveTheme, ColorExt, Icon, InteractionColors, InteractionInk, RemsExt, Sizable, Size, Spinner,
+  StyleSized, StyledExt, h_flex, masked_radii, opacity,
 };
 
 type ButtonClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -339,12 +335,13 @@ impl Button {
     self.id.clone()
   }
 
-  fn clickable(&self) -> bool {
-    !self.disabled && !self.loading && self.on_click.is_some()
+  /// A menu-only trigger does not need a direct click handler.
+  pub(crate) fn can_activate(&self) -> bool {
+    !self.disabled && !self.loading
   }
 
-  fn hoverable(&self) -> bool {
-    !self.disabled && !self.loading
+  pub(super) fn resolved_border(&self, theme: &crate::Theme) -> Hsla {
+    compute_button_colors(self.variant, self.outline, self.disabled, theme).border
   }
 }
 
@@ -366,6 +363,8 @@ pub(crate) struct ButtonColors {
   pub(crate) fg: Hsla,
   pub(crate) border: Hsla,
   pub(crate) hover_bg: Hsla,
+  hover_fg: Option<Hsla>,
+  active_fg: Option<Hsla>,
   /// Hover for an already-selected button: one step past `selected_bg` rather
   /// than back down to `hover_bg`.
   pub(crate) selected_hover_bg: Hsla,
@@ -374,51 +373,49 @@ pub(crate) struct ButtonColors {
   pub(crate) selected_fg: Hsla,
 }
 
-/// The filled-button interaction colors, precomputed per theme revision.
-///
-/// [`InteractionColors::solid`] runs two tone-axis solves (hover and press) per
-/// filled variant, and every filled button on screen would repeat them every
-/// render. The filled variants depend only on the theme, so their interaction
-/// colors are memoized keyed on [`crate::Theme::revision`] and shared by every
-/// button. Flat and outline variants stay derived per render: they only read
-/// already-solved state layers, so there is nothing to cache.
 #[derive(Clone, Copy)]
-struct FilledButtonColors {
-  primary: InteractionColors,
-  success: InteractionColors,
-  warning: InteractionColors,
-  info: InteractionColors,
-  danger: InteractionColors,
+struct SemanticButtonColors {
+  solid: InteractionColors,
+  solid_ink: InteractionInk,
+  outline_ink: InteractionInk,
 }
 
-type FilledButtonCache = RwLock<Option<(u64, FilledButtonColors)>>;
+#[derive(Clone, Copy)]
+struct ButtonPalette {
+  primary: SemanticButtonColors,
+  success: SemanticButtonColors,
+  warning: SemanticButtonColors,
+  info: SemanticButtonColors,
+  danger: SemanticButtonColors,
+}
 
-static FILLED_BUTTON_CACHE: LazyLock<FilledButtonCache> = LazyLock::new(|| RwLock::new(None));
-
-fn filled_interaction_colors(theme: &crate::Theme) -> FilledButtonColors {
-  let revision = theme.revision();
-  {
-    let cached = FILLED_BUTTON_CACHE
-      .read()
-      .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((cached_revision, colors)) = cached.as_ref()
-      && *cached_revision == revision
-    {
-      return *colors;
+/// Both solid state tones and outline inks need gamut solves. Share them
+/// across all buttons, leaving flat and neutral variants uncached.
+fn button_palette(theme: &crate::Theme) -> ButtonPalette {
+  use crate::base::PaletteCache;
+  static CACHE: PaletteCache<ButtonPalette> = PaletteCache::new();
+  CACHE.get_or_build(theme.palette_id(), || {
+    let tokens = theme.tokens();
+    let role = |hue, fill, foreground| {
+      let solid = InteractionColors::solid(theme.background, fill, foreground);
+      SemanticButtonColors {
+        solid,
+        solid_ink: solid.solid_ink(),
+        outline_ink: InteractionInk {
+          base: tokens.semantic_ink_on(hue, theme.background),
+          hover: tokens.semantic_ink_on(hue, theme.muted),
+          active: tokens.semantic_ink_on(hue, theme.sunken),
+        },
+      }
+    };
+    ButtonPalette {
+      primary: role(tokens.primary, theme.primary, theme.primary_foreground),
+      success: role(tokens.success, theme.success, theme.success_foreground),
+      warning: role(tokens.warning, theme.warning, theme.warning_foreground),
+      info: role(tokens.info, theme.info, theme.info_foreground),
+      danger: role(tokens.error, theme.danger, theme.danger_foreground),
     }
-  }
-
-  let colors = FilledButtonColors {
-    primary: InteractionColors::solid(theme.background, theme.primary, theme.primary_foreground),
-    success: InteractionColors::solid(theme.background, theme.success, theme.success_foreground),
-    warning: InteractionColors::solid(theme.background, theme.warning, theme.warning_foreground),
-    info: InteractionColors::solid(theme.background, theme.info, theme.info_foreground),
-    danger: InteractionColors::solid(theme.background, theme.danger, theme.danger_foreground),
-  };
-  *FILLED_BUTTON_CACHE
-    .write()
-    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((revision, colors));
-  colors
+  })
 }
 
 pub(crate) fn compute_button_colors(
@@ -429,23 +426,25 @@ pub(crate) fn compute_button_colors(
   // get the same visual weight without the button knowing which it is.
   let state = theme.state;
   let is_flat = matches!(variant, ButtonVariant::Flat | ButtonVariant::Link);
-  let filled = filled_interaction_colors(theme);
 
-  let interaction_colors = match variant {
-    // Each variant pairs its own fill with that fill's foreground, so a role's
-    // readability depends only on its own tone.
-    ButtonVariant::Primary => filled.primary,
-    ButtonVariant::Success => filled.success,
-    ButtonVariant::Warning => filled.warning,
-    ButtonVariant::Info => filled.info,
-    ButtonVariant::Danger => filled.danger,
-    ButtonVariant::Default => {
-      InteractionColors::flat(theme.foreground, state.hover, state.active).with_border(theme.border)
-    }
-    // A flat button has no fill of its own: its states are translucent layers
-    // that composite onto whatever surface it sits on.
-    ButtonVariant::Link => InteractionColors::flat(theme.primary, state.hover, state.active),
-    ButtonVariant::Flat => InteractionColors::flat(theme.foreground, state.hover, state.active),
+  let semantic = |role: SemanticButtonColors| {
+    let ink = if outline {
+      role.outline_ink
+    } else {
+      role.solid_ink
+    };
+    (role.solid, Some(ink))
+  };
+  let flat = |ink| InteractionColors::flat(ink, state.hover, state.active);
+  let (interaction_colors, semantic_ink) = match variant {
+    ButtonVariant::Primary => semantic(button_palette(theme).primary),
+    ButtonVariant::Success => semantic(button_palette(theme).success),
+    ButtonVariant::Warning => semantic(button_palette(theme).warning),
+    ButtonVariant::Info => semantic(button_palette(theme).info),
+    ButtonVariant::Danger => semantic(button_palette(theme).danger),
+    ButtonVariant::Default => (flat(theme.foreground).with_border(theme.border), None),
+    ButtonVariant::Link => (flat(theme.emphasis_foreground()), None),
+    ButtonVariant::Flat => (flat(theme.foreground), None),
   };
 
   // `border` is resolved once and never swapped per state. gpui paints a style
@@ -454,17 +453,12 @@ pub(crate) fn compute_button_colors(
   // transparent and opaque would make that quad appear and disappear as the
   // pointer moved. `component_size` supplies the 1px width, so the box is
   // identical in every state either way.
-  let transparent = Hsla::transparent_black();
-  let (bg, fg, border) = if outline {
-    if variant == ButtonVariant::Default {
-      (transparent, theme.foreground, theme.foreground)
-    } else {
-      (
-        transparent,
-        interaction_colors.base,
-        interaction_colors.base,
-      )
-    }
+  let (bg, fg, border) = if outline && let Some(ink) = semantic_ink {
+    (Hsla::transparent_black(), ink.base, interaction_colors.base)
+  } else if outline {
+    // Unfilled variants have no base to turn into an outline.
+    let ink = interaction_colors.foreground;
+    (Hsla::transparent_black(), ink, ink)
   } else {
     (
       interaction_colors.base,
@@ -507,14 +501,10 @@ pub(crate) fn compute_button_colors(
   } else {
     active_bg
   };
-  let selected_fg = if is_flat {
-    state.selected_foreground
-  } else if outline {
-    if variant == ButtonVariant::Default {
-      theme.foreground
-    } else {
-      interaction_colors.base
-    }
+  let selected_fg = if let Some(ink) = semantic_ink {
+    if outline { ink.hover } else { ink.active }
+  } else if is_flat && !outline {
+    theme.foreground
   } else {
     fg
   };
@@ -524,6 +514,8 @@ pub(crate) fn compute_button_colors(
     fg,
     border,
     hover_bg,
+    hover_fg: semantic_ink.map(|ink| ink.hover),
+    active_fg: semantic_ink.map(|ink| ink.active),
     selected_hover_bg,
     active_bg,
     selected_bg,
@@ -537,24 +529,14 @@ pub(crate) fn compute_button_colors(
   // Disabled is the same control, faded: every colour it paints is dimmed by
   // one factor, so the whole thing recedes toward the surface instead of taking
   // on a second look.
-  //
-  // A variant with no fill of its own gets a faint one, so a disabled button
-  // still reads as a button rather than as plain text. The border is dimmed,
-  // never dropped: gpui skips the border quad when the colour is transparent,
-  // so a transparent border would cost the control its 1px box.
   let dim = |color: Hsla| color.opacity(opacity::DISABLED);
-  // A variant that paints no fill keeps painting none: adding a faint one would
-  // make a disabled flat button heavier than an enabled one.
-  let dimmed_fill = if colors.bg.a == 0.0 {
-    colors.bg
-  } else {
-    dim(colors.bg)
-  };
   ButtonColors {
-    bg: dimmed_fill,
+    bg: dim(colors.bg),
     fg: dim(colors.fg),
     border: dim(colors.border),
     hover_bg: dim(colors.hover_bg),
+    hover_fg: colors.hover_fg.map(dim),
+    active_fg: colors.active_fg.map(dim),
     selected_hover_bg: dim(colors.selected_hover_bg),
     active_bg: dim(colors.active_bg),
     selected_bg: dim(colors.selected_bg),
@@ -571,6 +553,8 @@ impl RenderOnce for Button {
       fg,
       border,
       hover_bg,
+      hover_fg,
+      active_fg,
       selected_hover_bg,
       active_bg,
       selected_bg,
@@ -578,31 +562,18 @@ impl RenderOnce for Button {
     } = colors;
 
     let has_only_icon = self.label.is_none() && self.children.is_empty() && self.icon.is_some();
-    let clickable = self.clickable();
-    let hoverable = self.hoverable();
+    let can_activate = self.can_activate();
     let id = self.id;
-    let icon = if self.loading {
-      self.loading_icon.or(Some(Icon::new(IconName::SpinnerIos)))
-    } else {
-      self.icon
-    };
 
     let content = h_flex()
-      .items_center()
       .justify_center()
       .component_gap(self.size)
       .when(self.expanded, |this| this.flex_1().w_full().justify_start())
-      .when_some(icon, |this, icon| {
-        let icon = icon.with_size(self.size);
-        if self.loading {
-          this.child(icon.with_animation(
-            "loading-spin",
-            spinner_animation(),
-            |this: Icon, delta| this.transform(Transformation::rotate(percentage(delta))),
-          ))
-        } else {
-          this.child(icon)
-        }
+      .when(self.loading, |this| {
+        this.child(Spinner::inline(self.size, self.loading_icon))
+      })
+      .when_some(self.icon.filter(|_| !self.loading), |this, icon| {
+        this.child(icon.with_size(self.size))
       })
       .when_some(self.label, |this, label| this.child(label))
       .children(self.children)
@@ -629,52 +600,19 @@ impl RenderOnce for Button {
       .border_color(border)
       .text_color(fg)
       .component_size(self.size)
-      .rounded_tl(if self.border_corners.top_left {
-        radius
-      } else {
-        px(0.)
-      })
-      .rounded_tr(if self.border_corners.top_right {
-        radius
-      } else {
-        px(0.)
-      })
-      .rounded_bl(if self.border_corners.bottom_left {
-        radius
-      } else {
-        px(0.)
-      })
-      .rounded_br(if self.border_corners.bottom_right {
-        radius
-      } else {
-        px(0.)
-      })
-      .when(self.selected && !self.bare, |this| {
-        this.bg(selected_bg).text_color(selected_fg)
-        // The border stays transparent: the fill already covers the whole box,
-        // so a second translucent layer on the 1px edge would composite the
-        // selection twice.
-      })
-      // A bare button still forwards the selected foreground: it paints no
-      // background, but its label must brighten with the container that does.
-      .when(self.selected && self.bare, |this| {
-        this.text_color(selected_fg)
-      })
-      .when(!has_only_icon, |this| {
-        this
-          .px(self.size.component_px())
-          .min_w(self.size.component_height())
-      })
+      .corner_radius(masked_radii(self.border_corners, radius))
+      // A bare solid keeps its resting fill, so it keeps the paired ink too.
+      .when(
+        self.selected && (!self.bare || bg.is_transparent()),
+        |this| {
+          this
+            .text_color(selected_fg)
+            .when(!self.bare, |this| this.bg(selected_bg))
+        },
+      )
+      .min_w(self.size.component_height())
       .when(has_only_icon, |this| {
-        // A square icon button is `component_height` on the outside. `.size()`
-        // sets the *content* box, so the padding and the 1px border would push
-        // the control past `component_height`; `component_h` pins the outer box
-        // and centring places the icon inside it.
-        this
-          .p_0()
-          .flex_shrink_0()
-          .component_h(self.size)
-          .min_w(self.size.component_height())
+        this.p_0().flex_shrink_0().component_h(self.size)
       })
       .when(self.expanded, |this| this.w_full())
       .when(!self.disabled, |this| {
@@ -685,7 +623,8 @@ impl RenderOnce for Button {
         )
       })
       .child(content)
-      .when(hoverable && !self.disabled && !self.bare, |this| {
+      .when(can_activate, |this| this.cursor_pointer())
+      .when(can_activate && !self.bare, |this| {
         // Hover builds on the current state: a selected button brightens past
         // its selection rather than dropping back to the plain hover wash.
         let hover = if self.selected {
@@ -694,18 +633,20 @@ impl RenderOnce for Button {
           hover_bg
         };
         this
-          .cursor_pointer()
-          .hover(move |this| this.bg(hover))
-          .active(move |this| this.bg(active_bg))
-      })
-      .when(hoverable && !self.disabled && self.bare, |this| {
-        this.cursor_pointer()
+          .hover(move |this| match hover_fg {
+            Some(ink) => this.bg(hover).text_color(ink),
+            None => this.bg(hover),
+          })
+          .active(move |this| match active_fg {
+            Some(ink) => this.bg(active_bg).text_color(ink),
+            None => this.bg(active_bg),
+          })
       })
       .when(self.disabled, |this| this.cursor_not_allowed())
-      .when_some(self.on_hover, |this, on_hover| {
+      .when_some(self.on_hover.filter(|_| can_activate), |this, on_hover| {
         this.on_hover(move |hovered, window, cx| on_hover(hovered, window, cx))
       })
-      .when_some(self.on_click.filter(|_| clickable), |this, on_click| {
+      .when_some(self.on_click.filter(|_| can_activate), |this, on_click| {
         this.on_click(move |event, window, cx| on_click(event, window, cx))
       })
       .when_some(self.tooltip_builder, |this, tooltip_builder| {

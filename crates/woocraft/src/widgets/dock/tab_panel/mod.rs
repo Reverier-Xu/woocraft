@@ -2,11 +2,13 @@
 use std::sync::Arc;
 
 use gpui::{
-  Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, Empty, Entity,
-  EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
-  Pixels, Point, Rems, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-  StyleRefinement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, rems,
+  Along, Anchor, AnyElement, App, AppContext, Axis, Bounds, Context, DismissEvent, Div, Empty,
+  Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+  ParentElement, Pixels, Point, Rems, Render, ScrollHandle, SharedString,
+  StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div,
+  prelude::FluentBuilder, rems,
 };
+use smallvec::SmallVec;
 
 use super::{
   super::{
@@ -14,7 +16,7 @@ use super::{
     menu::PopupMenu,
     tab::{Tab, TabBar},
   },
-  ClosePanel, DockArea, InsertTarget, NodeId, Panel, PanelControl, PanelEvent, PanelInfo,
+  ClosePanel, DockArea, InsertTarget, NodeId, Panel, PanelControl, PanelEvent, PanelId, PanelInfo,
   PanelState, PanelStyle, PanelView, StackPanel, ToggleZoom,
 };
 use crate::{
@@ -38,8 +40,8 @@ struct TabState {
   draggable: bool,
   droppable: bool,
   active_panel: Option<Arc<dyn PanelView>>,
-  /// Number of visible panels, computed once per render.
-  visible_count: usize,
+  /// Structural indices in the same order as the rendered tab slots.
+  visible_indices: SmallVec<[usize; 8]>,
   /// Whether the owning dock is collapsed, computed once per render.
   is_dock_collapsed: bool,
 }
@@ -72,6 +74,13 @@ pub(crate) enum TabPanelDropZone {
   PanelContent,
 }
 
+/// A visible slot identifies the panel to insert before, not a layout index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabInsertion {
+  Before(PanelId),
+  Append,
+}
+
 /// Width of the panel drag ghost, so a dragged tab reads as a mini tab
 /// rather than a full-width bar.
 const DRAG_PANEL_WIDTH: Rems = rems(12.);
@@ -88,8 +97,8 @@ impl Render for DragPanel {
       .border_1()
       .border_color(cx.theme().border)
       .rounded(cx.theme().radius)
-      .text_color(cx.theme().tab_foreground)
-      .bg(cx.theme().tab_active)
+      .text_color(cx.theme().foreground)
+      .bg(cx.theme().background)
       .opacity(crate::opacity::DRAG_PANEL)
       .child(
         IconLabel::new("drag-panel-label")
@@ -110,8 +119,7 @@ pub struct TabPanel {
   /// The `Tabs` node of the region's [`PaneTree`] this panel mirrors, when
   /// the region is tree-driven. While attached, all structural mutations go
   /// through the tree and this panel's `panels`/`active_ix` are synced back
-  /// from it. Side docks are still entity-driven, so `None` selects the
-  /// legacy path.
+  /// from it. Standalone groups (e.g. tiles) have no node.
   pub(crate) node_id: Option<NodeId>,
   pub(crate) panels: Vec<Arc<dyn PanelView>>,
   pub(crate) active_ix: usize,
@@ -126,8 +134,7 @@ pub struct TabPanel {
   zoomed: bool,
   /// When drag move, will get the placement of the panel to be split
   will_split_placement: Option<Placement>,
-  /// Computed drop index from on_drag_move on the tab bar container
-  pending_drop_index: Option<usize>,
+  tab_drop_active: bool,
   /// Whether the mouse is in the center drop zone of this panel
   center_drop_active: bool,
   /// Is TabPanel used in Tiles.

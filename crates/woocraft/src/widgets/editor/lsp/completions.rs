@@ -1,16 +1,17 @@
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use anyhow::Result;
-use gpui::{Context, EntityInputHandler, Task, Window};
+use gpui::{Context, EntityId, EntityInputHandler, Task, Window};
 use lsp_types::{
   CompletionContext, CompletionItem, CompletionResponse, InlineCompletionContext,
-  InlineCompletionItem, InlineCompletionResponse, InlineCompletionTriggerKind, request::Completion,
+  InlineCompletionResponse, InlineCompletionTriggerKind, request::Completion,
 };
 use ropey::Rope;
 
 use crate::widgets::editor::{
   InputState,
   popovers::{CompletionMenu, ContextMenu},
+  rope_ext::lsp_range_to_bytes,
 };
 
 /// Default debounce duration for inline completions.
@@ -25,7 +26,7 @@ pub trait CompletionProvider {
   ///
   /// textDocument/completion
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_completion
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_completion>
   fn completions(
     &self, text: &Rope, offset: usize, trigger: CompletionContext, window: &mut Window,
     cx: &mut Context<InputState>,
@@ -35,8 +36,9 @@ pub trait CompletionProvider {
   ///
   /// This is called after a debounce period when the user stops typing.
   /// The provider can analyze the text and cursor position to determine
-  /// what inline completion suggestion to show.
-  ///
+  /// what inline completion suggestion to show. An explicit replacement
+  /// range uses UTF-16 columns on a single line. Without a range, the text
+  /// is inserted at the requested cursor position.
   ///
   /// # Arguments
   /// * `rope` - The current text content
@@ -44,7 +46,7 @@ pub trait CompletionProvider {
   ///
   /// textDocument/inlineCompletion
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlineCompletion
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlineCompletion>
   fn inline_completion(
     &self, _rope: &Rope, _offset: usize, _trigger: InlineCompletionContext, _window: &mut Window,
     _cx: &mut Context<InputState>,
@@ -76,18 +78,29 @@ pub trait CompletionProvider {
   ) -> bool;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompletionPosition {
+  revision: u64,
+  backend_revision: Option<u64>,
+  pub(crate) offset: usize,
+}
+
+struct InlineEdit {
+  position: CompletionPosition,
+  bytes: Range<usize>,
+  text: String,
+}
+
 pub(crate) struct InlineCompletion {
-  /// Completion item to display as an inline completion suggestion
-  pub(crate) item: Option<InlineCompletionItem>,
-  /// Task for debouncing inline completion requests
-  pub(crate) task: Task<Result<InlineCompletionResponse>>,
+  item: Option<InlineEdit>,
+  task: Task<Result<()>>,
 }
 
 impl Default for InlineCompletion {
   fn default() -> Self {
     Self {
       item: None,
-      task: Task::ready(Ok(InlineCompletionResponse::Array(vec![]))),
+      task: Task::ready(Ok(())),
     }
   }
 }
@@ -108,30 +121,33 @@ impl InputState {
     // It will check if menu is open before showing the suggestion.
     self.schedule_inline_completion(window, cx);
 
-    let start = range.end;
-    let new_offset = self.cursor();
-
-    if !provider.is_completion_trigger(start, new_text, cx) {
+    let Some(position) = self.completion_position() else {
+      return;
+    };
+    let new_offset = position.offset;
+    if !provider.is_completion_trigger(range.end, new_text, cx) {
+      if matches!(self.context_menu, Some(ContextMenu::Completion(_))) {
+        self.hide_context_menu(cx);
+      }
       return;
     }
 
     let menu = match self.context_menu.as_ref() {
-      Some(ContextMenu::Completion(menu)) => Some(menu),
-      _ => None,
-    };
-
-    // To create or get the existing completion menu.
-    let menu = match menu {
-      Some(menu) => menu.clone(),
-      None => {
-        let menu = CompletionMenu::new(cx.entity(), window, cx);
+      Some(ContextMenu::Completion(menu)) => menu.clone(),
+      _ => {
+        let menu = CompletionMenu::new(cx.weak_entity(), window, cx);
         self.context_menu = Some(ContextMenu::Completion(menu.clone()));
         menu
       }
     };
 
-    let start_offset = menu.read(cx).trigger_start_offset.unwrap_or(start);
-    if new_offset < start_offset {
+    let start_offset = menu
+      .read(cx)
+      .trigger_start_offset
+      .unwrap_or(range.start)
+      .min(range.start);
+    if new_offset < start_offset || !self.text.is_char_boundary(start_offset) {
+      self.hide_context_menu(cx);
       return;
     }
 
@@ -144,8 +160,9 @@ impl InputState {
       )
       .map(|s| s.trim().to_string())
       .unwrap_or_default();
-    menu.update(cx, |menu, _| {
+    menu.update(cx, |menu, cx| {
       menu.update_query(start_offset, query.clone());
+      cx.notify();
     });
 
     let completion_context = CompletionContext {
@@ -164,31 +181,40 @@ impl InputState {
         }
       }
 
-      if completions.is_empty() {
+      editor.update_in(cx, |editor, window, cx| {
+        let current = editor.is_current_completion(position, menu.entity_id());
         menu.update(cx, |menu, cx| {
-          menu.hide(cx);
-          cx.notify();
-        });
-
-        return Ok(());
-      }
-
-      editor
-        .update_in(cx, |editor, window, cx| {
-          if !editor.focus_handle.is_focused(window) {
-            return;
+          if !current || completions.is_empty() || !editor.focus_handle.is_focused(window) {
+            menu.hide(cx);
+          } else {
+            menu.show(position, completions, window, cx);
           }
-
-          menu.update(cx, |menu, cx| {
-            menu.show(new_offset, completions, window, cx);
-          });
-
-          cx.notify();
-        })
-        .ok();
+        });
+        cx.notify();
+      })?;
 
       Ok(())
     });
+  }
+
+  fn completion_position(&self) -> Option<CompletionPosition> {
+    self
+      .backend_snapshot_is_current()
+      .then(|| CompletionPosition {
+        revision: self.text_revision,
+        backend_revision: self
+          .backend_snapshot
+          .as_ref()
+          .map(|snapshot| snapshot.revision()),
+        offset: self.cursor(),
+      })
+  }
+
+  pub(crate) fn is_current_completion(
+    &self, position: CompletionPosition, menu_id: EntityId,
+  ) -> bool {
+    self.completion_position() == Some(position)
+      && matches!(&self.context_menu, Some(ContextMenu::Completion(menu)) if menu.entity_id() == menu_id)
   }
 
   /// Schedule an inline completion request after debouncing.
@@ -200,8 +226,9 @@ impl InputState {
       return;
     };
 
-    let offset = self.cursor();
-    let text = self.text.clone();
+    let Some(position) = self.completion_position() else {
+      return;
+    };
     let debounce = provider.inline_completion_debounce();
 
     self.inline_completion.task = cx.spawn_in(window, async move |editor, cx| {
@@ -211,8 +238,7 @@ impl InputState {
 
       // Now fetch the inline completion after the debounce period
       let task = editor.update_in(cx, |editor, window, cx| {
-        // Check if cursor has moved during debounce
-        if editor.cursor() != offset {
+        if editor.completion_position() != Some(position) {
           return None;
         }
 
@@ -226,18 +252,20 @@ impl InputState {
           selected_completion_info: None,
         };
 
-        Some(provider.inline_completion(&text, offset, trigger, window, cx))
+        Some(provider.inline_completion(&editor.text, position.offset, trigger, window, cx))
       })?;
 
       let Some(task) = task else {
-        return Ok(InlineCompletionResponse::Array(vec![]));
+        return Ok(());
       };
 
-      let response = task.await?;
+      let items = match task.await? {
+        InlineCompletionResponse::Array(items) => items,
+        InlineCompletionResponse::List(list) => list.items,
+      };
 
       editor.update_in(cx, |editor, _window, cx| {
-        // Only apply if cursor still hasn't moved
-        if editor.cursor() != offset {
+        if editor.completion_position() != Some(position) {
           return;
         }
 
@@ -246,23 +274,37 @@ impl InputState {
           return;
         }
 
-        if let Some(item) = match response.clone() {
-          InlineCompletionResponse::Array(items) => items.into_iter().next(),
-          InlineCompletionResponse::List(comp_list) => comp_list.items.into_iter().next(),
-        } {
-          editor.inline_completion.item = Some(item);
+        // Resolve against the request snapshot. A malformed range is not an
+        // invitation to insert the entire replacement at the cursor.
+        editor.inline_completion.item = items.into_iter().find_map(|item| {
+          let bytes = match item.range {
+            Some(range) if range.start.line != range.end.line => return None,
+            Some(range) => lsp_range_to_bytes(&editor.text, range)?,
+            None => position.offset..position.offset,
+          };
+          Some(InlineEdit {
+            position,
+            bytes,
+            text: item.insert_text,
+          })
+        });
+        if editor.inline_completion.item.is_some() {
           cx.notify();
         }
       })?;
 
-      Ok(response)
+      Ok(())
     });
   }
 
   /// Check if an inline completion suggestion is currently displayed.
   #[inline]
   pub(crate) fn has_inline_completion(&self) -> bool {
-    self.inline_completion.item.is_some()
+    self
+      .inline_completion
+      .item
+      .as_ref()
+      .is_some_and(|edit| Some(edit.position) == self.completion_position())
   }
 
   /// Clear the inline completion suggestion.
@@ -271,19 +313,23 @@ impl InputState {
     cx.notify();
   }
 
-  /// Accept the inline completion, inserting it at the cursor position.
-  /// Returns true if a completion was accepted, false if there was none.
+  /// Consume the key only for a current suggestion, even if a field
+  /// constraint rejects the edit (do not insert an unrelated tab).
   pub(crate) fn accept_inline_completion(
     &mut self, window: &mut Window, cx: &mut Context<Self>,
   ) -> bool {
-    let Some(completion_item) = self.inline_completion.item.take() else {
+    let Some(edit) = self.inline_completion.item.take() else {
       return false;
     };
-
-    let cursor = self.cursor();
-    let range_utf16 = self.range_to_utf16(&(cursor..cursor));
-    let completion_text = completion_item.insert_text;
-    self.replace_text_in_range_silent(Some(range_utf16), &completion_text, window, cx);
+    if Some(edit.position) != self.completion_position() {
+      return false;
+    }
+    self.replace_text_in_range_silent(
+      Some(self.range_to_utf16(&edit.bytes)),
+      &edit.text,
+      window,
+      cx,
+    );
     true
   }
 }

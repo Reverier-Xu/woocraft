@@ -19,48 +19,56 @@
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-  AnyElement, ClickEvent, Div, ElementId, HighlightStyle, InteractiveElement as _, MouseButton,
-  MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-  Styled as _, Window, div,
+  AnyElement, App, ClickEvent, Div, ElementId, HighlightStyle, InteractiveElement as _,
+  IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, RenderOnce, SharedString,
+  StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
 };
 
 use super::element::{RenderContext, SelectionChangeHandler};
 
-pub(super) fn with_selection_highlight(
-  highlights: &[(Range<usize>, HighlightStyle)], run_start: usize, run_len: usize,
-  ctx: &RenderContext<'_>,
-) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
-  let selection = ctx.selection.as_ref()?;
-  let range = selection.range()?;
+/// A later run can invalidate a selection spanning multiple runs. Wait until
+/// all runs are registered before applying any part of its highlight.
+#[derive(IntoElement)]
+struct PendingHighlight<F: FnOnce() -> AnyElement + 'static>(F);
 
-  let from = range.start.max(run_start);
-  let to = range.end.min(run_start + run_len);
-  if from >= to {
-    return None;
+impl<F: FnOnce() -> AnyElement + 'static> RenderOnce for PendingHighlight<F> {
+  fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    (self.0)()
   }
-
-  Some(
-    gpui::combine_highlights(
-      highlights.iter().cloned(),
-      [(
-        from - run_start..to - run_start,
-        HighlightStyle {
-          background_color: Some(ctx.palette.selection),
-          ..Default::default()
-        },
-      )],
-    )
-    .collect(),
-  )
 }
 
-/// The document offset the next run will be registered at.
-pub(super) fn next_run_start(ctx: &RenderContext<'_>) -> usize {
-  ctx
-    .selection
-    .as_ref()
-    .map(MarkdownSelection::next_start)
-    .unwrap_or_default()
+pub(super) fn with_selection_highlight(
+  styled: StyledText, highlights: &[(Range<usize>, HighlightStyle)], len: usize,
+  ctx: &RenderContext<'_>, build: impl FnOnce(StyledText) -> AnyElement + 'static,
+) -> AnyElement {
+  let overlap = ctx.selection.as_ref().and_then(|selection| {
+    let range = selection.range()?;
+    let start = selection.next_start();
+    let from = range.start.saturating_sub(start);
+    let to = range.end.saturating_sub(start).min(len);
+    (from < to).then(|| (selection.clone(), from..to))
+  });
+  let Some((selection, range)) = overlap else {
+    return build(if highlights.is_empty() {
+      styled
+    } else {
+      styled.with_highlights(highlights.iter().cloned())
+    });
+  };
+
+  let highlights = highlights.to_vec();
+  let background = HighlightStyle {
+    background_color: Some(ctx.palette.selection),
+    ..Default::default()
+  };
+  PendingHighlight(move || {
+    if selection.is_empty() {
+      build(styled.with_highlights(highlights))
+    } else {
+      build(styled.with_highlights(gpui::combine_highlights(highlights, [(range, background)])))
+    }
+  })
+  .into_any_element()
 }
 
 /// Extra layers painted around a text run.
@@ -241,13 +249,10 @@ pub(super) fn line_range(text: &str, offset: usize) -> (usize, usize) {
   (start, end)
 }
 
-/// Maps a pointer position to a document offset inside one text run.
-///
-/// Falls back to the run's start/end when the pointer is outside the run, so a
-/// drag that leaves the text still extends the selection in a sensible
-/// direction.
+/// Interaction state shared by the text runs of one displayed document.
 #[derive(Default, Clone)]
 pub(crate) struct MarkdownSelection {
+  source: Rc<RefCell<SharedString>>,
   /// The committed selection as a normalised `(start, end)` pair; an empty
   /// pair (`start == end`) means no selection.
   pub(super) range_state: Rc<RefCell<(usize, usize)>>,
@@ -259,9 +264,9 @@ pub(crate) struct MarkdownSelection {
   /// Registered runs, in render order: document offset, layout and length.
   /// The root uses these to map a pointer anywhere in the document to an
   /// offset, instead of every run guessing from its own bounds.
-  pub(super) runs: Rc<RefCell<Vec<RegisteredRun>>>,
+  runs: Rc<RefCell<Vec<RegisteredRun>>>,
   /// Invoked with the new selection text whenever the range changes.
-  pub(super) on_change: Rc<RefCell<Option<SelectionChangeHandler>>>,
+  on_change: Rc<RefCell<Option<SelectionChangeHandler>>>,
   /// URL of the link under the pointer, if any. Drives the "copy link" menu
   /// item, which is only meaningful while a link is hovered.
   pub(super) hovered_link: Rc<RefCell<Option<SharedString>>>,
@@ -286,6 +291,52 @@ impl RegisteredRun {
 }
 
 impl MarkdownSelection {
+  /// Keep the old projection only if there are offsets to validate.
+  pub(super) fn begin_frame(
+    &self, source: &SharedString, handler: Option<SelectionChangeHandler>, cx: &mut App,
+  ) -> Vec<RegisteredRun> {
+    *self.on_change.borrow_mut() = handler;
+    let previous = self.source.replace(source.clone());
+    if source != &previous && !source.starts_with(previous.as_str()) {
+      self.invalidate(cx);
+    }
+    if self.is_empty() && self.drag_anchor().is_none() {
+      self.runs.borrow_mut().clear();
+      Vec::new()
+    } else {
+      self.runs.take()
+    }
+  }
+
+  /// Appending a closing delimiter can remove markup from earlier runs. The
+  /// rendered bytes through the selection must still match, regardless of how
+  /// runs were split. The normalized end includes the drag anchor even for
+  /// a collapsed or reversed gesture. Reparsing later blocks is harmless.
+  pub(super) fn finish_frame(&self, previous: Vec<RegisteredRun>, cx: &mut App) {
+    if previous.is_empty() {
+      return;
+    }
+    let end = self.range_state.borrow().1;
+    fn prefix(runs: &[RegisteredRun], end: usize) -> impl Iterator<Item = u8> {
+      runs.iter().flat_map(|run| run.text.bytes()).take(end)
+    }
+    if !prefix(&previous, end).eq(prefix(&self.runs.borrow(), end)) {
+      self.invalidate(cx);
+    }
+  }
+
+  fn invalidate(&self, cx: &mut App) {
+    self.cancel_drag();
+    self.set_hovered_link(None);
+    let (start, end) = self.range_state.replace((0, 0));
+    if start < end
+      && let Some(callback) = self.on_change.borrow().clone()
+    {
+      // User code can update the entity currently rendering this document.
+      cx.defer(move |_| callback(None));
+    }
+  }
+
   /// Document offset at which the next run will start.
   ///
   /// Runs are laid out in render order, so this is simply the end of the last
@@ -462,19 +513,6 @@ impl MarkdownSelection {
     // Rebuilt from the runs, not the `text` buffer, which is cleared at the
     // start of every render and therefore empty inside event callbacks.
     let text = self.document_text()?;
-    let start = range.start.min(text.len());
-    let end = range.end.min(text.len());
-
-    // Snap to char boundaries: offsets come from glyph indices.
-    let mut start = start;
-    while start > 0 && !text.is_char_boundary(start) {
-      start -= 1;
-    }
-    let mut end = end;
-    while end < text.len() && !text.is_char_boundary(end) {
-      end += 1;
-    }
-
-    (start < end).then(|| text[start..end].to_string())
+    text.get(range).map(str::to_owned)
   }
 }

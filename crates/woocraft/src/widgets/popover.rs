@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-  Anchor, AnyElement, App, Bounds, Deferred, DismissEvent, ElementId, Entity, EventEmitter,
+  Anchor, Anchored, AnyElement, App, Bounds, DismissEvent, ElementId, Entity, EventEmitter,
   FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels,
   Point, Render, RenderOnce, Stateful, StyleRefinement, Styled, Subscription, Window, anchored,
   deferred, div, prelude::FluentBuilder as _, px, size,
@@ -23,6 +23,18 @@ type OpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// pixels. This is a window-edge safety margin (geometry), not a design token:
 /// it stays a fixed pixel count so a settled popover never clips at any zoom.
 const SNAP_MARGIN: Pixels = px(8.);
+
+pub(crate) struct PopoverPlacement {
+  side: Anchor,
+  corner: Anchor,
+  position: Point<Pixels>,
+}
+
+impl PopoverPlacement {
+  pub(crate) fn anchored(self) -> Anchored {
+    anchored().anchor(self.corner).position(self.position)
+  }
+}
 
 #[derive(IntoElement)]
 pub struct Popover {
@@ -160,22 +172,12 @@ impl Popover {
   /// Returns the popover corner that lands on the trigger corner, and that
   /// corner's position. This is the *requested* side;
   /// [`Self::resolve_placement`] may flip it.
-  pub(crate) fn side_placement(anchor: Anchor, trigger: Bounds<Pixels>) -> (Anchor, Point<Pixels>) {
-    let corner = match anchor {
-      Anchor::TopLeft => Anchor::BottomLeft,
-      Anchor::TopCenter => Anchor::BottomCenter,
-      Anchor::TopRight => Anchor::BottomRight,
-      Anchor::BottomLeft => Anchor::TopLeft,
-      Anchor::BottomCenter => Anchor::TopCenter,
-      Anchor::BottomRight => Anchor::TopRight,
-      Anchor::LeftCenter => Anchor::RightCenter,
-      Anchor::RightCenter => Anchor::LeftCenter,
-    };
-    (corner, trigger.corner(anchor))
+  fn side_placement(anchor: Anchor, trigger: Bounds<Pixels>) -> (Anchor, Point<Pixels>) {
+    (Self::opposite_side(anchor), trigger.corner(anchor))
   }
 
   /// The opposite side of the trigger: `Top*` ↔ `Bottom*`, `Left*` ↔ `Right*`.
-  fn opposite_side(anchor: Anchor) -> Anchor {
+  pub(crate) fn opposite_side(anchor: Anchor) -> Anchor {
     match anchor {
       Anchor::TopLeft => Anchor::BottomLeft,
       Anchor::TopCenter => Anchor::BottomCenter,
@@ -202,7 +204,7 @@ impl Popover {
   pub(crate) fn resolve_placement(
     anchor: Anchor, trigger: Bounds<Pixels>, content: Option<gpui::Size<Pixels>>,
     viewport: gpui::Size<Pixels>,
-  ) -> (Anchor, Anchor, Point<Pixels>) {
+  ) -> PopoverPlacement {
     let requested = Self::side_placement(anchor, trigger);
     let opposite_anchor = Self::opposite_side(anchor);
     let opposite = Self::side_placement(opposite_anchor, trigger);
@@ -211,7 +213,11 @@ impl Popover {
       // No measurement yet: trust the request and let the next frame correct
       // it.
       let (corner, position) = requested;
-      return (anchor, corner, position);
+      return PopoverPlacement {
+        side: anchor,
+        corner,
+        position,
+      };
     };
 
     // The axis the anchor places the popover along.
@@ -256,22 +262,11 @@ impl Popover {
         (viewport.height - content.height).max(Pixels::ZERO),
       ),
     };
-    (side, corner, position + (origin - bounds.origin))
-  }
-
-  fn render_popover<E>(corner: Anchor, position: Point<Pixels>, content: E) -> Deferred
-  where
-    E: IntoElement + 'static, {
-    // The side was already chosen by `resolve_placement`; snapping is only a
-    // safety net for a viewport that shrank under a settled popover.
-    deferred(
-      anchored()
-        .snap_to_window_with_margin(SNAP_MARGIN)
-        .anchor(corner)
-        .position(position)
-        .child(div().relative().child(content)),
-    )
-    .with_priority(1)
+    PopoverPlacement {
+      side,
+      corner,
+      position: position + (origin - bounds.origin),
+    }
   }
 
   fn render_popover_content(
@@ -323,6 +318,7 @@ pub struct PopoverState {
   /// popover on the requested side and the next frame corrects it.
   content_size: Option<gpui::Size<Pixels>>,
   open: bool,
+  controlled: bool,
   on_open_change: Option<OpenChangeHandler>,
   dismiss_subscription: Option<Subscription>,
 }
@@ -335,6 +331,7 @@ impl PopoverState {
       trigger_bounds: Bounds::default(),
       content_size: None,
       open: default_open,
+      controlled: false,
       on_open_change: None,
       dismiss_subscription: None,
     }
@@ -345,9 +342,7 @@ impl PopoverState {
   }
 
   pub fn dismiss(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
-    if self.open {
-      self.toggle_open(window, cx);
-    }
+    self.request_open(false, window, cx);
   }
 
   fn on_action_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut gpui::Context<Self>) {
@@ -355,39 +350,44 @@ impl PopoverState {
   }
 
   pub fn show(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
-    if !self.open {
-      self.toggle_open(window, cx);
+    self.request_open(true, window, cx);
+  }
+
+  fn request_open(&mut self, open: bool, window: &mut Window, cx: &mut gpui::Context<Self>) {
+    if self.open == open {
+      return;
+    }
+    if !self.controlled {
+      self.apply_open(open, window, cx);
+      cx.notify();
+    }
+    // The callback may access this entity, so release its update lease first.
+    if let Some(callback) = self.on_open_change.clone() {
+      window.defer(cx, move |window, cx| callback(&open, window, cx));
     }
   }
 
-  fn toggle_open(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
-    self.open = !self.open;
-
-    if self.open {
-      let state = cx.entity();
-      let focus_handle = self
+  fn apply_open(&mut self, open: bool, window: &mut Window, cx: &mut gpui::Context<Self>) {
+    self.open = open;
+    // Initial-open state also needs focus and a subscription on its first
+    // render.
+    if self.dismiss_subscription.is_some() == open {
+      return;
+    }
+    self.dismiss_subscription = open.then(|| {
+      self
         .tracked_focus_handle
-        .clone()
-        .unwrap_or_else(|| self.focus_handle.clone());
-      focus_handle.focus(window, cx);
-
-      self.dismiss_subscription =
-        Some(
-          window.subscribe(&cx.entity(), cx, move |_, _: &DismissEvent, window, cx| {
-            state.update(cx, |state, cx| {
-              state.dismiss(window, cx);
-            });
-          }),
-        );
-    } else {
-      self.dismiss_subscription = None;
-    }
-
-    if let Some(callback) = self.on_open_change.as_ref() {
-      callback(&self.open, window, cx);
-    }
-
-    cx.notify();
+        .as_ref()
+        .unwrap_or(&self.focus_handle)
+        .focus(window, cx);
+      cx.subscribe_in(
+        &cx.entity(),
+        window,
+        |state, _, _: &DismissEvent, window, cx| {
+          state.dismiss(window, cx);
+        },
+      )
+    });
   }
 }
 
@@ -407,45 +407,24 @@ impl EventEmitter<DismissEvent> for PopoverState {}
 
 impl RenderOnce for Popover {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let force_open = self.open;
-    let default_open = self.default_open;
-    let tracked_focus_handle = self.tracked_focus_handle.clone();
+    let Some(trigger) = self.trigger else {
+      return div().id("empty");
+    };
     let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
-      PopoverState::new(default_open, cx)
+      PopoverState::new(self.default_open, cx)
     });
-
-    state.update(cx, |state, _| {
-      // Write back only what actually changed; `Popover::render` runs on every
-      // parent re-render, so unconditional per-frame rewrites here would be
-      // pure churn.
-      if tracked_focus_handle != state.tracked_focus_handle {
-        state.tracked_focus_handle = tracked_focus_handle;
-      }
-      let on_open_changed = match (&self.on_open_change, &state.on_open_change) {
-        (Some(new), Some(old)) => !Rc::ptr_eq(new, old),
-        (None, None) => false,
-        _ => true,
-      };
-      if on_open_changed {
-        state.on_open_change = self.on_open_change.clone();
-      }
-      if let Some(forced) = force_open
-        && state.open != forced
-      {
-        state.open = forced;
-      }
+    state.update(cx, |state, cx| {
+      state.tracked_focus_handle = self.tracked_focus_handle;
+      state.on_open_change = self.on_open_change;
+      state.controlled = self.open.is_some();
+      state.apply_open(self.open.unwrap_or(state.open), window, cx);
     });
 
     let open = state.read(cx).open;
     let focus_handle = state.read(cx).focus_handle.clone();
     let trigger_bounds = state.read(cx).trigger_bounds;
     let position_at_mouse = self.position_at_mouse;
-
-    let Some(trigger) = self.trigger else {
-      return div().id("empty");
-    };
-
-    let parent_view_id = window.current_view();
+    let overlay_closable = self.overlay_closable;
 
     // The measurement lives on the trigger's own box: the outer box also holds
     // the deferred overlay in its layout, so measuring it would report the
@@ -464,59 +443,62 @@ impl RenderOnce for Popover {
       .child((trigger)(open, window, cx))
       .when_some(self.trigger_style.clone(), |this, trigger_style| {
         this.refine_style(&trigger_style)
-      });
-
-    let el = div()
-      .id(self.id.clone())
-      .child(trigger_el)
+      })
       .on_mouse_down(self.mouse_button, {
         let state = state.clone();
         move |event, window, cx| {
           cx.stop_propagation();
+          // Outside clicks (including a second trigger press) already requested
+          // dismissal in the capture phase, even if the owner declined it.
+          if open && overlay_closable {
+            return;
+          }
           state.update(cx, |state, cx| {
-            state.open = open;
             if position_at_mouse {
               state.trigger_bounds = Bounds::new(event.position, size(px(0.), px(0.)));
             }
-            state.toggle_open(window, cx);
+            state.request_open(!open, window, cx);
           });
-          cx.notify(parent_view_id);
         }
       });
 
+    let el = div().id(self.id).child(trigger_el);
     if !open {
       return el;
     }
 
     let content_size = state.read(cx).content_size;
-    let (side, corner, position) = Self::resolve_placement(
+    let placement = Self::resolve_placement(
       self.anchor,
       trigger_bounds,
       content_size,
       window.viewport_size(),
     );
 
-    let popover_content = Self::render_popover_content(&state, side, self.size, window, cx)
-      .track_focus(&focus_handle)
-      .key_context(POPOVER_CONTEXT)
-      .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
-      .when_some(self.content, |this, content| {
-        this.child(state.update(cx, |state, cx| (content)(state, window, cx)))
-      })
-      .children(self.children)
-      .when(self.overlay_closable, |this| {
-        this.on_mouse_down_out({
-          let state = state.clone();
-          move |_, window, cx| {
-            state.update(cx, |state, cx| {
-              state.dismiss(window, cx);
-            });
-            cx.notify(parent_view_id);
-          }
+    let popover_content =
+      Self::render_popover_content(&state, placement.side, self.size, window, cx)
+        .track_focus(&focus_handle)
+        .key_context(POPOVER_CONTEXT)
+        .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
+        .when_some(self.content, |this, content| {
+          this.child(state.update(cx, |state, cx| (content)(state, window, cx)))
         })
-      })
-      .refine_style(&self.style);
+        .children(self.children)
+        .when(overlay_closable, |this| {
+          this.on_mouse_down_out(window.listener_for(&state, |state, _, window, cx| {
+            state.dismiss(window, cx);
+          }))
+        })
+        .refine_style(&self.style);
 
-    el.child(Self::render_popover(corner, position, popover_content))
+    el.child(
+      deferred(
+        placement
+          .anchored()
+          .snap_to_window_with_margin(SNAP_MARGIN)
+          .child(div().relative().child(popover_content)),
+      )
+      .with_priority(1),
+    )
   }
 }

@@ -31,19 +31,39 @@ Typical external-control usage, no GUI required:
 use std::time::Duration;
 
 use woocraft_terminal::control::{spawn_with_events, wait_for_text_blocking};
-use woocraft_terminal::{SpawnOptions, TerminalBounds};
+use woocraft_terminal::{Rgb, SpawnOptions, TerminalBounds, TerminalEvent};
 
 let (session, events) = spawn_with_events(
   SpawnOptions::shell(("sh".into(), vec![])),
   TerminalBounds::new(20.0, 8.0, 80, 24),
 )?;
-session.input_str("echo hello-woocraft\r");
-let text = wait_for_text_blocking(&events, &session, "hello-woocraft", Duration::from_secs(5))?;
+let text = std::thread::scope(|scope| {
+  // Example host policy: never share clipboard contents and report gray.
+  scope.spawn(|| {
+    while let Ok(event) = events.recv_blocking() {
+      match event {
+        TerminalEvent::ClipboardLoad(format) => session.write_pty(format("")),
+        TerminalEvent::ColorRequest { formatter, .. } => {
+          session.write_pty(formatter(Rgb { r: 128, g: 128, b: 128 }));
+        }
+        TerminalEvent::Exit => break,
+        _ => {}
+      }
+    }
+  });
+  session.input_str("echo hello-woocraft\r");
+  let result = wait_for_text_blocking(&events, &session, "hello-woocraft", Duration::from_secs(5));
+  session.kill(); // End the pump even on timeout, before joining it.
+  result
+})?;
 assert!(text.contains("hello-woocraft"));
-session.kill();
 ```
 
 Events are delivered through an `async_channel` receiver, so they can be awaited from any executor (for example the one built into GPUI) or consumed synchronously via `recv_blocking`.
+
+Use **one event consumer per session**. `session.events()` and all receiver clones share one queue; they do not subscribe to independent broadcasts. A `TerminalView` already consumes that queue. Neither `wait_for_text_blocking` nor `wait_for_exit_blocking` takes events, so a headless host can run its own event pump while waiting. Without a pump, a child waiting for a protocol reply can stall until the wait times out.
+
+Drain events while the session runs. Delivery is asynchronous even for `feed_display`: a snapshot can already reflect a change before the corresponding event arrives. Wakeups, bells, cursor blink changes and titles may coalesce. Clipboard and color requests are ordered and use a bounded backlog. If that backlog fills, the session requests PTY shutdown instead of blocking the emulator or growing memory indefinitely. `session.event_delivery_failed()` distinguishes this case from a normal exit. Drain already accepted events through `ChildExit` and `Exit` before discarding the receiver.
 
 ## Run Examples
 

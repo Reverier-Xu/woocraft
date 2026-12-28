@@ -56,6 +56,9 @@ impl LinkSpan {
 
 /// The text and cells of one viewport row, handed to providers.
 ///
+/// Concealed cells appear as spaces without combining marks or hyperlinks.
+/// A span that includes any concealed cell is rejected.
+///
 /// The row's plain text is *not* aligned with grid columns: a `WIDE_CHAR` cell
 /// contributes one character (two columns), and zero-width characters extend
 /// the text without occupying cells. Use [`Self::column_of_byte`] to map
@@ -88,6 +91,26 @@ impl LineContext<'_> {
   pub fn cell(&self, column: usize) -> Option<&Cell> {
     self.cells.get(column).map(|indexed| &indexed.cell)
   }
+}
+
+fn is_hidden(indexed: &IndexedCell) -> bool {
+  indexed.cell.flags.contains(CellFlags::HIDDEN)
+}
+
+/// Mask both the text source and the cells providers can inspect directly.
+/// Keep the width flags so offsets after a concealed wide glyph still map
+/// to the original grid columns. Only rows with concealed cells need a copy.
+fn provider_cells(cells: &[IndexedCell]) -> Cow<'_, [IndexedCell]> {
+  let mut visible = Cow::Borrowed(cells);
+  for (column, indexed) in cells.iter().enumerate() {
+    if is_hidden(indexed) {
+      let cell = &mut visible.to_mut()[column].cell;
+      cell.c = ' ';
+      cell.zerowidth.clear();
+      cell.hyperlink = None;
+    }
+  }
+  visible
 }
 
 /// Builds a [`LineContext`] from one row's cells. The byte→column table is
@@ -158,20 +181,22 @@ fn osc8_links(cells: &[IndexedCell], line: i32) -> Vec<GridLink> {
     // character: while a span is open it belongs to it (so a click on either
     // half of the last glyph hits). A leading spacer starts a new wrapped
     // character and never extends a span.
-    if indexed.cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+    let link = if is_hidden(indexed) {
+      None
+    } else if indexed.cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
       if let Some((_, end, _)) = &mut current {
         *end = column + 1;
       }
       continue;
-    }
-    if indexed
+    } else if indexed
       .cell
       .flags
       .contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
     {
       continue;
-    }
-    let link = indexed.cell.hyperlink.clone();
+    } else {
+      indexed.cell.hyperlink.clone()
+    };
     match (&mut current, link) {
       (Some((_, end, uri)), Some(new_link)) if *uri == new_link => {
         *end = column + 1;
@@ -222,26 +247,29 @@ pub fn links_for_row(
   let Some((line, cells)) = row_cells(content, row) else {
     return Vec::new();
   };
-  let context = line_context(cells);
+  if providers.is_empty() {
+    return Vec::new();
+  }
+  let cells = provider_cells(cells);
+  let context = line_context(&cells);
   if context.text.trim().is_empty() && cells.iter().all(|cell| cell.cell.hyperlink.is_none()) {
     return Vec::new();
   }
   providers
     .iter()
     .flat_map(|provider| provider.links_for_line(&context))
-    .filter(|span| span.end > span.start)
-    .map(|span| {
+    .filter_map(|span| {
       let start = context.column_of_byte(span.start);
       let end = context.column_of_byte(span.end);
-      GridLink {
-        range: Range {
-          start: GridPoint::new(line, start),
-          end: GridPoint::new(line, end),
-        },
-        uri: span.uri,
+      // Providers can match across whitespace, including our masked cells.
+      if start >= end || cells.get(start..end)?.iter().any(is_hidden) {
+        return None;
       }
+      Some(GridLink {
+        range: GridPoint::new(line, start)..GridPoint::new(line, end),
+        uri: span.uri,
+      })
     })
-    .filter(|link| link.range.end.column > link.range.start.column)
     .collect()
 }
 
@@ -262,11 +290,11 @@ pub fn all_links_for_row(
 pub fn link_at(
   content: &Content, point: GridPoint, providers: &[Arc<dyn LinkProvider>],
 ) -> Option<GridLink> {
-  let row = point.line + content.display_offset as i32;
-  if row < 0 {
+  let row = usize::try_from(point.line + content.display_offset as i32).ok()?;
+  if is_hidden(content.row(row)?.get(point.column)?) {
     return None;
   }
-  all_links_for_row(content, row as usize, providers)
+  all_links_for_row(content, row, providers)
     .into_iter()
     .find(|link| link.contains(point))
 }

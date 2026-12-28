@@ -10,9 +10,10 @@ use super::tokens::step;
 /// whatever is underneath, so one set is correct on the page, on a card and
 /// over an image without the widget knowing which it is painting on.
 ///
-/// The alpha is per polarity, because the compositor blends in sRGB (gpui's
-/// `Rgba::blend`) while the targets are relative-luminance ratios: 1.45:1 needs
-/// alpha 0.13 over a dark page but 0.16 over a light one.
+/// Paint one layer, not a stack. Hover and selection share a six-tone wash;
+/// press and hover-on-selected share a twelve-tone wash. A control that needs
+/// persistent selection to be distinguishable from hover must supply a cue
+/// such as a check mark.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct InteractionStates {
   /// The translucent layer a hovered widget paints.
@@ -22,109 +23,60 @@ pub struct InteractionStates {
   pub hover_foreground: Hsla,
   /// The layer a pressed widget paints, one step past `hover`.
   pub active: Hsla,
-  /// The layer a selected widget paints, one step past `active`.
+  /// The selected layer, the same strength as `hover`.
   pub selected: Hsla,
-  /// The layer a selected widget paints while the pointer is over it: one step
-  /// past `selected`, so hovering an already selected row reads as "still
-  /// selected, and now pointed at".
+  /// Hover on a selected surface, the same strength as `active`.
   pub selected_hover: Hsla,
   /// Foreground on a selected surface: the body text colour, because the layer
   /// is a neutral wash and the label on it is neutral too.
   pub selected_foreground: Hsla,
 }
 
-/// The ink a state layer is made of: white to lift a dark surface, black to
-/// recess a light one.
-fn state_ink(is_dark: bool) -> Hsla {
-  if is_dark {
+/// Neutral washes calibrated to a tone distance from the page. GPUI blends
+/// in sRGB, so the alpha for a given tone distance depends on the page tone.
+/// Solve once per strength when constructing the theme, not per frame.
+fn layer_solver(is_dark: bool, surface_tone: Tone) -> impl Fn(f32) -> Hsla {
+  let ink = if is_dark {
     Hsla::white()
   } else {
     Hsla::black()
-  }
-}
-
-/// The alpha that makes `ink` move the surface's tone by `delta` steps.
-///
-/// Anchored to a *tone* distance rather than to a contrast ratio, and that is
-/// the point of the function. Compositing is linear in relative luminance while
-/// tone is a perceptual (CIE L\*) scale, so one ratio means a different visible
-/// change on a light page than on a dark one: `1.35:1` asked for a tone step of
-/// 11.2 on the light page and 10.2 on the dark one, and the alphas it produced
-/// were 0.128 and 0.097 — the light wash read as markedly heavier. A tone step
-/// is the same perceived change in both modes, so its alpha lands within a
-/// fifth of itself (0.137 vs 0.115 at twelve steps).
-///
-/// The search runs when a theme is built, which happens only on a mode change
-/// or a token load — not per frame. That is why it can afford to solve rather
-/// than carry a table: the surface tone is a configurable token, so a baked-in
-/// table would be wrong for any theme that moves the page.
-fn state_alpha(is_dark: bool, surface_tone: Tone, delta: f32) -> f32 {
-  let ink = state_ink(is_dark);
+  };
   // A binary search over alpha: composite in sRGB, measure how far the result
   // moved along the tone axis.
   let surface = hct_to_hsla(Hct::new(0.0, 0.0, surface_tone), 1.0);
-  let (mut lo, mut hi) = (0.0f32, 1.0f32);
-  let target = hct_of_hsla(surface).tone();
-  for _ in 0..24 {
-    let mid = (lo + hi) / 2.0;
-    let blended = surface.blend(Hsla { a: mid, ..ink });
-    let reached = (hct_of_hsla(blended).tone().value() - target.value()).abs();
-    if reached < f64::from(delta) {
-      lo = mid;
-    } else {
-      hi = mid;
+  let target = tone_of_hsla(surface);
+  move |delta| {
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+      let mid = (lo + hi) / 2.0;
+      let blended = surface.blend(Hsla { a: mid, ..ink });
+      let reached = (hct_of_hsla(blended).tone().value() - target.value()).abs();
+      if reached < f64::from(delta) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    Hsla {
+      a: (lo + hi) / 2.0,
+      ..ink
     }
   }
-  (lo + hi) / 2.0
 }
 
-/// How far a hovered surface moves away from the page, in tone.
-///
-/// A distance on the tone axis rather than a contrast ratio: tone is the
-/// perceptual scale, so this is the same visible step in both modes. Solved as
-/// a ratio instead, `1.2:1` came out as a 6.8-tone step on the light page and
-/// 6.4 on the dark one, and the gap widens as the step grows.
+/// Tone distances from the page, not increments on top of other layers.
 const HOVER_STEP: f32 = 6.0;
-
-/// How much further a pressed surface goes than a hovered one.
-///
-/// A press has to be distinguishable from a hover at a glance, so this is a
-/// clear step and not a nudge.
-const PRESS_STEP: f32 = 6.0;
-
-/// How far a selected surface moves away from the page, in tone.
-///
-/// Just under one hover step past a press: a selection reads as the state you
-/// chose without the row turning into a block of colour, which is what happens
-/// once it passes roughly twenty tones on a light page.
-const SELECTION_STEP: f32 = 6.0;
-
-/// How far the scrollbar track steps away from the page, in tone.
-///
-/// The track is the lane the thumb runs in, painted over arbitrary content
-/// (the editor draws it over the text column), so it is a translucent layer
-/// like the state layers rather than a solved surface. It sits behind a thumb
-/// that rests on [`HOVER_STEP`], so half a hover step keeps it a quiet recess
-/// that still reads as a lane.
-const SCROLLBAR_STEP: f32 = 3.0;
+const ACTIVE_STEP: f32 = 2.0 * HOVER_STEP;
+const OVERLAY_TRACK_STEP: f32 = 0.5 * HOVER_STEP;
 
 impl InteractionStates {
-  /// Build the layers for one polarity from the page tone.
-  fn solve(is_dark: bool, page_tone: Tone, foreground: Hsla) -> Self {
-    let layer = |delta: f32| Hsla {
-      a: state_alpha(is_dark, page_tone, delta),
-      ..state_ink(is_dark)
-    };
-
+  fn from_layers(hover: Hsla, active: Hsla, foreground: Hsla) -> Self {
     Self {
-      // The four steps, as distances on the tone axis: a tone step is the same
-      // perceived change on a light page and a dark one, so the wash does not
-      // come out heavier in one mode (see [`state_alpha`]).
-      hover: layer(HOVER_STEP),
+      hover,
       hover_foreground: foreground,
-      active: layer(HOVER_STEP + PRESS_STEP),
-      selected: layer(SELECTION_STEP),
-      selected_hover: layer(SELECTION_STEP + PRESS_STEP),
+      active,
+      selected: hover,
+      selected_hover: active,
       selected_foreground: foreground,
     }
   }
@@ -141,20 +93,38 @@ impl InteractionStates {
   }
 }
 
+/// Solved surfaces, ink, fills and layers. Choose a role by its purpose, not
+/// by which component happens to use it.
+///
+/// [`Self::from_tokens`] also projects these roles onto legacy fields for
+/// struct literals and serialized palettes. Those fields are copies, not live
+/// references: editing a standalone palette does not update other fields.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ThemeColors {
+  /// Page surface.
   pub background: Hsla,
+  /// Strong ink on the page.
   pub foreground: Hsla,
   pub accent: Hsla,
   pub accent_foreground: Hsla,
+  /// Raised surface.
   pub card: Hsla,
+  /// Strong ink on the raised surface. For body text see
+  /// [`Self::raised_body_foreground`].
   pub card_foreground: Hsla,
+  /// Legacy name for [`Self::card`].
   pub popover: Hsla,
+  /// Legacy name for [`Self::card_foreground`].
   pub popover_foreground: Hsla,
+  /// Brand fill, not text on the page.
   pub primary: Hsla,
+  /// Text on the brand fill.
   pub primary_foreground: Hsla,
+  /// Secondary ink on the page.
   pub muted_foreground: Hsla,
+  /// Opaque hairline or low-emphasis mark.
   pub border: Hsla,
+  /// Legacy name for [`Self::border`], not an input fill.
   pub input: Hsla,
   /// The unfilled half of a recessed control — a track, a thumb, a guide line.
   /// Solved against the page, so it reads as a recess rather than as a filled
@@ -173,19 +143,23 @@ pub struct ThemeColors {
   pub danger_foreground: Hsla,
   pub info: Hsla,
   pub info_foreground: Hsla,
+  /// Legacy palette alias for [`Self::danger`].
   pub red: Hsla,
+  /// Legacy palette alias for [`Self::danger_foreground`].
   pub red_foreground: Hsla,
+  /// Legacy palette alias for [`Self::success`].
   pub green: Hsla,
+  /// Legacy palette alias for [`Self::success_foreground`].
   pub green_foreground: Hsla,
+  /// Legacy palette alias for [`Self::primary`].
   pub blue: Hsla,
+  /// Legacy palette alias for [`Self::primary_foreground`].
   pub blue_foreground: Hsla,
+  /// Legacy palette alias for [`Self::warning`].
   pub orange: Hsla,
+  /// Legacy palette alias for [`Self::warning_foreground`].
   pub orange_foreground: Hsla,
-  /// The scrollbar track — the lane the thumb runs in, a translucent ink layer
-  /// over arbitrary content, solved to a tone step against the page so it reads
-  /// as a recess without hiding what sits under it. Only the hand-drawn editor
-  /// bar paints it; the shared [`Scrollbar`](crate::Scrollbar) element paints
-  /// the thumb alone.
+  /// Legacy storage for [`Self::overlay_track`].
   pub scrollbar: Hsla,
   pub transparent: Hsla,
   /// Text selection: the wash behind selected glyphs in the editor, the
@@ -199,11 +173,17 @@ pub struct ThemeColors {
   /// the terminal alike. It is [`Self::primary`], so it belongs to the focus
   /// language rather than to the body text.
   pub caret: Hsla,
+  /// Legacy name for [`Self::background`].
   pub editor_background: Hsla,
+  /// Legacy name for [`Self::foreground`].
   pub editor_foreground: Hsla,
+  /// Legacy name for [`Self::muted`].
   pub editor_active_line: Hsla,
+  /// Legacy name for [`Self::muted_foreground`].
   pub editor_line_number: Hsla,
+  /// Legacy name for [`Self::foreground`].
   pub editor_active_line_number: Hsla,
+  /// Legacy name for [`Self::border`].
   pub editor_invisible: Hsla,
   pub secondary: Hsla,
   pub secondary_hover: Hsla,
@@ -212,18 +192,26 @@ pub struct ThemeColors {
   /// directly on [`Self::background`] — a list or tree row, a table row, the
   /// editor's scrollbar — paints these.
   pub state: InteractionStates,
+  /// Legacy name for [`Self::card`].
   pub tab_bar: Hsla,
+  /// Legacy name for [`Self::track`].
   pub tab_bar_segmented: Hsla,
+  /// Legacy storage for [`Self::raised_body_foreground`].
   pub tab_foreground: Hsla,
+  /// Legacy name for [`Self::background`].
   pub tab_active: Hsla,
+  /// Legacy name for [`Self::foreground`].
   pub tab_active_foreground: Hsla,
+  /// Legacy name for [`Self::card`].
   pub title_bar: Hsla,
+  /// Emphasis edge during a drag.
   pub drag_border: Hsla,
   /// The drop-target preview overlay — a translucent primary wash painted over
   /// whatever content sits under the pointer while a panel is dragged. It
   /// composites over arbitrary content, so like [`Self::scrim`] it is a fixed
   /// alpha rather than a solved tone.
   pub drop_target: Hsla,
+  /// Legacy name for [`Self::card`].
   pub tiles: Hsla,
   /// A recessed surface one step below the page — an input well, an inset
   /// code block, a table header. Solved, not an alpha, so it recesses the same
@@ -236,12 +224,11 @@ pub struct ThemeColors {
   /// A faint recessed surface for de-emphasised regions — inline code, image
   /// placeholders, alternating table stripes, block-quote fills.
   pub muted: Hsla,
-  /// Background of inline code; alias of [`Self::muted`].
+  /// Legacy name for [`Self::muted`].
   pub inline_code: Hsla,
-  /// Text colour of placeholders (empty-input hints, missing assets): the
-  /// secondary-text tone, solved against the page.
+  /// Legacy name for [`Self::muted_foreground`].
   pub placeholder: Hsla,
-  /// Background of an alternating table row; alias of [`Self::muted`].
+  /// Legacy name for [`Self::muted`].
   pub table_stripe: Hsla,
   /// The focus ring drawn around a focused control. Belongs to the focus
   /// language, like the caret.
@@ -438,11 +425,11 @@ fn default_secondary_hue() -> f32 {
 /// The hue of each role, spaced by measured CAM16-UCS distance at the fill tone
 /// and chroma.
 ///
-/// Twelve roles, seven hues: the wheel roles `red`, `green`, `blue` and
+/// Seven semantic hues: the wheel roles `red`, `green`, `blue` and
 /// `orange` are `error`, `success`, `primary` and `warning`, so an alias is not
 /// a hue.
 ///
-/// The six semantic roles are the ones a fill is capped for, so they are the
+/// The seven semantic roles are the ones a fill is capped for, so they are the
 /// ones spaced deliberately: `secondary` sits 6.7 CAM16-UCS units from
 /// `primary` and the rest are further apart. `info` leans to indigo because the
 /// cyan-to-teal arc of the sRGB gamut is its tightest point, and every degree a
@@ -506,10 +493,7 @@ impl ThemeTokens {
   /// A syntax color for `hue` at a *precomputed* text chroma.
   ///
   /// [`Self::syntax_color_in_mode`] recomputes [`Self::text_chroma`] on every
-  /// call, which runs the gamut solver once per syntax token. Building all
-  /// forty tokens (see [`crate::SyntaxColors`]) hoists that one chroma ceiling
-  /// computation and passes it here instead, so the solver runs once per theme
-  /// construction rather than forty times.
+  /// call. Use this method when the chroma ceiling is already available.
   pub fn syntax_color_with_chroma(&self, hue: f32, chroma: f64, is_dark: bool) -> Hsla {
     self.text_color_in_mode(hue, chroma, is_dark)
   }
@@ -536,25 +520,30 @@ impl ThemeTokens {
     )
   }
 
+  fn page(&self, is_dark: bool) -> Hct {
+    neutral_surface(self, self.bg_tone(is_dark), self.primary)
+  }
+
   fn text_color_in_mode(&self, hue: f32, chroma: f64, is_dark: bool) -> Hsla {
-    hct_to_hsla(
-      Hct::new(f64::from(hue), chroma, self.text_tone(is_dark)),
-      1.0,
+    text_color_on(self.page(is_dark), hue, chroma)
+  }
+
+  /// Text in a semantic role's hue, not the fill or the ink on that fill.
+  pub(crate) fn semantic_ink_on(&self, hue: f32, surface: Hsla) -> Hsla {
+    text_color_on(hct_of_hsla(surface), hue, f64::from(self.chroma))
+  }
+
+  /// Resolve the surface and chroma budget once for a full palette. Diff
+  /// washes override the page but share its budget for code and comments.
+  pub(crate) fn syntax_inks(
+    &self, is_dark: bool, surface: Option<Hsla>,
+  ) -> (impl Fn(f32) -> Hsla, impl Fn(f32) -> Hsla) {
+    let surface = surface.map_or_else(|| self.page(is_dark), hct_of_hsla);
+    let chroma = self.text_chroma(is_dark);
+    (
+      move |hue| text_color_on(surface, hue, chroma),
+      move |hue| text_color_on(surface, hue, chroma * COMMENT_CHROMA),
     )
-  }
-
-  /// A syntax color for `hue` on an arbitrary surface, keeping the token's
-  /// hue/chroma and solving the tone for [`Contrast::BODY_TEXT`] against
-  /// `surface`. Used by diff views, where decorated rows sit on their own wash
-  /// rather than on the page.
-  pub(crate) fn syntax_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
-    let tone = against(tone_of_hsla(surface), Contrast::BODY_TEXT);
-    hct_to_hsla(Hct::new(f64::from(hue), chroma, tone), 1.0)
-  }
-
-  /// The comment derivation of [`Self::syntax_color_on_surface`].
-  pub(crate) fn comment_color_on_surface(&self, hue: f32, chroma: f64, surface: Hsla) -> Hsla {
-    self.syntax_color_on_surface(hue, chroma * COMMENT_CHROMA, surface)
   }
 
   /// The tone semantic fills use in the given mode.
@@ -570,9 +559,10 @@ impl ThemeTokens {
     against(ink, Contrast::FILL)
   }
 
-  /// The tone body text — including syntax tokens — is readable at.
+  /// The nominal text tone for the shared chroma budget. Individual colors
+  /// may need a further adjustment after 8-bit quantization.
   pub fn text_tone(&self, is_dark: bool) -> Tone {
-    against(self.bg_tone(is_dark), Contrast::BODY_TEXT)
+    against(self.page(is_dark).tone(), Contrast::BODY_TEXT)
   }
 
   /// The chroma every fill is built at: the request, capped by the largest
@@ -620,11 +610,12 @@ impl ThemeTokens {
   /// The hues semantic fills are painted at: the roles a component asks for by
   /// name. Every wheel role is an alias of one of these, so there is nothing
   /// outside this list to cap for.
-  fn fill_hues(&self) -> [f32; 6] {
+  fn fill_hues(&self) -> [f32; 7] {
     [
       self.primary,
       self.info,
       self.warning,
+      self.success,
       self.error,
       self.secondary,
       self.accent,
@@ -805,14 +796,19 @@ const WASH_CHROMA: f64 = 0.45;
 /// the way back toward the surface, so the filled part stays the strong one in
 /// both modes.
 pub fn fill_track_color(theme: &super::Theme, fill: Hsla) -> Hsla {
-  let fill = hct_of_hsla(fill);
-  let surface = hct_of_hsla(theme.background);
-  let tone =
-    fill.tone().value() + (surface.tone().value() - fill.tone().value()) * FILL_TRACK_TO_SURFACE;
+  fill_track_on(theme.background, fill)
+}
 
+/// Both cached and custom tracks use the realized GPUI colors, not the
+/// requested page tone or an intermediate fill from the gamut solver.
+fn fill_track_on(surface: Hsla, fill: Hsla) -> Hsla {
+  let fill = hct_of_hsla(fill);
+  let tone = fill
+    .tone()
+    .toward(tone_of_hsla(surface), FILL_TRACK_TO_SURFACE);
   hct_to_hsla(
     fill
-      .with_tone(Tone::new(tone))
+      .with_tone(tone)
       .with_chroma(fill.chroma() * FILL_TRACK_CHROMA),
     1.0,
   )
@@ -871,6 +867,12 @@ fn scale_alpha(color: Hsla, factor: f32) -> Hsla {
     a: (color.a * factor).clamp(0.0, 1.0),
     ..color
   }
+}
+
+/// Solve on the realized surface and check the quantized glyph color.
+fn text_color_on(surface: Hct, hue: f32, chroma: f64) -> Hsla {
+  let ink = surface.foreground_with(Contrast::BODY_TEXT, f64::from(hue), chroma);
+  hct_to_hsla(ink, 1.0)
 }
 
 /// A neutral surface at `tone`, tinted with `hue` by the theme's surface
@@ -933,215 +935,189 @@ pub(crate) fn tone_of_hsla(color: Hsla) -> Tone {
 }
 
 impl ThemeColors {
-  /// Derives the full token set from the theme's hue, chroma and tone tokens.
-  ///
-  /// Every lightness is a tone, and every foreground is solved for a contrast
-  /// ratio against its own surface, so `foreground` reaches
-  /// [`Contrast::BODY_TEXT`] against `background` whatever the hue.
+  /// Body-text ink on [`Self::card`], distinct from its stronger ink and
+  /// from body text on a recessed surface.
+  pub fn raised_body_foreground(&self) -> Hsla {
+    self.tab_foreground
+  }
+
+  /// A translucent lane over arbitrary content, calibrated to half a hover
+  /// step on the page. Unlike [`Self::track`], it does not obscure its
+  /// backdrop.
+  pub fn overlay_track(&self) -> Hsla {
+    self.scrollbar
+  }
+
+  /// Solve each role once, then project the results onto the public palette.
   pub fn from_tokens(tokens: ThemeTokens, is_dark: bool) -> Self {
+    let opaque = |color: Hct| hct_to_hsla(color, 1.0);
     let bg_tone = tokens.bg_tone(is_dark);
-    let fill_tone = tokens.fill_tone(is_dark);
-    let hue = tokens.primary;
+    let page = tokens.page(is_dark);
+    let background = opaque(page);
+    let foreground = opaque(page.foreground(Contrast::INK));
+    let muted_foreground = opaque(page.foreground(Contrast::SECONDARY_TEXT));
+    let border = opaque(page.foreground(Contrast::HAIRLINE));
+    let track = opaque(page.foreground(Contrast::TRACK));
+    let muted = opaque(page.foreground(Contrast::HINT));
 
-    // `bg_tone` is the theme's one free lightness. Everything below is solved
-    // against it or stepped a documented fraction toward or away from it, so
-    // there is no `if is_dark` past this line.
-    let background = neutral_surface(&tokens, bg_tone, hue);
-    // A raised surface is a surface contract, not a tone offset, so it answers
-    // the same question the same way in both modes.
-    let card = neutral_surface(&tokens, against(bg_tone, Contrast::SURFACE), hue);
-    // One chroma and one tone for every fill: hue is the only axis a role
-    // varies on, and chroma is the largest every semantic hue holds in either
-    // mode, so no fill is gamut-mapped and the wheel roles match the semantic
-    // ones.
+    // Raised surfaces start at the configured tone; recesses inherit the
+    // realized page's tint and tone. They need not round to the same color.
+    let raised = neutral_surface(&tokens, against(bg_tone, Contrast::SURFACE), tokens.primary);
+    let card = opaque(raised);
+    let card_foreground = opaque(raised.foreground(Contrast::INK));
+    let raised_body_foreground = opaque(raised.foreground(Contrast::BODY_TEXT));
+    let recessed = page.foreground(Contrast::SURFACE);
+    let sunken = opaque(recessed);
+    let sunken_foreground = opaque(recessed.foreground(Contrast::BODY_TEXT));
+
+    // Every semantic fill uses the shared gamut budget, but carries its own
+    // ink.
     let chroma = tokens.fill_chroma(is_dark);
+    let fill_tone = tokens.fill_tone(is_dark);
     let fill = |hue: f32| Hct::new(f64::from(hue), chroma, fill_tone);
+    let pair = |color: Hct| (opaque(color), opaque(color.foreground(Contrast::BODY_TEXT)));
+    let brand = fill(tokens.primary);
+    let (primary, primary_foreground) = pair(brand);
+    let (accent, accent_foreground) = pair(fill(tokens.accent));
+    let (secondary, secondary_foreground) = pair(fill(tokens.secondary));
+    let (success, success_foreground) = pair(fill(tokens.success));
+    let (warning, warning_foreground) = pair(fill(tokens.warning));
+    let (danger, danger_foreground) = pair(fill(tokens.error));
+    let (info, info_foreground) = pair(fill(tokens.info));
+    let primary_track = fill_track_on(background, primary);
+    let secondary_hover = toward_surface(background, secondary, step::TOWARD);
 
-    let accent = Hct::new(f64::from(tokens.accent), chroma, fill_tone);
-    let secondary = Hct::new(f64::from(tokens.secondary), chroma, fill_tone);
-    // A popover floats on the same step as a card; what separates it from the
-    // page is its edge and its shadow.
-    let popover = card;
-
-    // Fills share one tone, so they are equally prominent and reach the same
-    // contrast against the page whatever their hue.
-    let primary = fill(hue);
-    let info = fill(tokens.info);
-    let success = fill(tokens.success);
-    let warning = fill(tokens.warning);
-    let danger = fill(tokens.error);
-    // The other half of a primary-filled control: the primary fill stepped most
-    // of the way back toward the page (see [`fill_track_color`]), solved once
-    // here so the common case is a token rather than a per-render solve.
-    let primary_track = hct_to_hsla(
-      primary
-        .with_tone(Tone::new(
-          primary.tone().value()
-            + (bg_tone.value() - primary.tone().value()) * FILL_TRACK_TO_SURFACE,
-        ))
-        .with_chroma(primary.chroma() * FILL_TRACK_CHROMA),
-      1.0,
+    // Text selection is a tinted surface, not the selectable-row layer.
+    let selection = opaque(
+      brand
+        .with_tone(against(bg_tone, Contrast::SELECTION))
+        .with_chroma(chroma * WASH_CHROMA),
     );
-    // The wheel roles are the semantic fills under the names a chart series, a
-    // terminal ANSI slot or a diagnostic asks for: the same `Hct`, so there is
-    // no second value that could drift.
-    let red = danger;
-    let green = success;
-    let blue = primary;
-    let orange = warning;
-
-    // Every fill carries its own foreground, derived from that fill rather than
-    // reused, so the pair stays correct if a theme gives a role its own tone
-    // and a caller-supplied fill color can ask for its matching text.
-    let fill_foreground = |color: Hct| hct_to_hsla(color.foreground(Contrast::BODY_TEXT), 1.0);
-    let success_foreground = fill_foreground(success);
-    let warning_foreground = fill_foreground(warning);
-    let danger_foreground = fill_foreground(danger);
-    let info_foreground = fill_foreground(info);
-    let red_foreground = danger_foreground;
-    let green_foreground = success_foreground;
-    let orange_foreground = warning_foreground;
-
-    // Every surface picks a foreground that reaches the ink ratio against it:
-    // the tone axis answers this, so there is no candidate list to audit.
-    let foreground = background.foreground(Contrast::INK);
-    let card_foreground = card.foreground(Contrast::INK);
-    let popover_foreground = card_foreground;
-    let accent_foreground = fill_foreground(accent);
-    let primary_foreground = primary.foreground(Contrast::BODY_TEXT);
-    // The aliases take their counterpart's foreground: they are the same
-    // colour, so a second foreground could only disagree.
-    let blue_foreground = hct_to_hsla(primary_foreground, 1.0);
-    // Secondary text is the page's own hue solved for the secondary-text ratio,
-    // so it is quieter than `foreground` by a stated amount in both modes.
-    let muted_foreground = hct_to_hsla(background.foreground(Contrast::SECONDARY_TEXT), 1.0);
-    let secondary_foreground = fill_foreground(secondary);
-
-    // An edge is an opaque tone, not the text colour at an opacity: compositing
-    // is linear in luminance, so the same 10% vanishes on a light surface and
-    // stands out on a dark one. Solving the tone gives the same edge in both
-    // modes, derived from the surface so the hue stays the page's own.
-    let border = hct_to_hsla(background.foreground(Contrast::HAIRLINE), 1.0);
-    let input = border;
-    let track = hct_to_hsla(background.foreground(Contrast::TRACK), 1.0);
-
-    // Scroll chrome is the lane the bar runs in. It is painted over arbitrary
-    // content — the editor draws its track over the text column — so like the
-    // state layers it is a translucent ink layer solved to a tone step against
-    // the page, not an opaque surface. The thumb itself paints a state layer,
-    // so it needs no token of its own.
-    let scrollbar = Hsla {
-      a: state_alpha(is_dark, background.tone(), SCROLLBAR_STEP),
-      ..state_ink(is_dark)
-    };
-    let transparent = gpui::transparent_white();
-    // A wash keeps the brand hue at a fraction of its chroma and sits on the
-    // selection contract, so it covers the page by the same amount either way.
-    let tinted_wash = |ratio: f64| {
-      hct_to_hsla(
-        primary
-          .with_tone(against(bg_tone, ratio))
-          .with_chroma(chroma * WASH_CHROMA),
-        1.0,
-      )
-    };
-    let selection = tinted_wash(Contrast::SELECTION);
-    // The drop-target preview is a translucent wash over arbitrary content, so
-    // it keeps the brand fill at a fixed alpha instead of a solved tone.
-    let drop_target = hct_to_hsla(primary, DROP_TARGET_ALPHA);
-    // The caret is the accent, so the insertion point reads as one with the
-    // rest of the focus language.
-    let caret = hct_to_hsla(primary, 1.0);
-    let editor_background = hct_to_hsla(background, 1.0);
-    let editor_foreground = hct_to_hsla(foreground, 1.0);
-    // The current-line band and the invisible characters are hints, not text:
-    // they mark the row without competing with the code on it.
-    let editor_active_line = hct_to_hsla(background.foreground(Contrast::HINT), 1.0);
-    // Gutter numbers are read, so they are solved as secondary text rather than
-    // as chrome: the track's tone means "a recess", not "a grey you can read".
-    let editor_line_number = hct_to_hsla(background.foreground(Contrast::SECONDARY_TEXT), 1.0);
-    let editor_active_line_number = hct_to_hsla(foreground, 1.0);
-    let editor_invisible = hct_to_hsla(background.foreground(Contrast::HAIRLINE), 1.0);
-    // A hover step is a fraction of the distance back toward the page, so it
-    // lifts the fill in both modes without a hard-coded sign.
-    let secondary_hover = toward_surface(
-      hct_to_hsla(background, 1.0),
-      hct_to_hsla(secondary, 1.0),
-      step::TOWARD,
-    );
-    // Every hoverable surface in the crate — a flat button, a list or tree row,
-    // a menu item, a table row, a scrollbar thumb — paints `hover`, and every
-    // selectable one paints `selected` on top of it.
-    let state = InteractionStates::solve(is_dark, background.tone(), hct_to_hsla(foreground, 1.0));
-    let tab_bar_segmented = track;
-    let tab_bar = hct_to_hsla(card, 1.0);
-    // An inactive tab label sits on the tab bar, which is a raised surface, so
-    // it is solved against that surface rather than against the page.
-    let tab_foreground = hct_to_hsla(card.foreground(Contrast::BODY_TEXT), 1.0);
-    let tab_active = hct_to_hsla(background, 1.0);
-    let tab_active_foreground = hct_to_hsla(foreground, 1.0);
-    let title_bar = hct_to_hsla(card, 1.0);
-    let drag_border = hct_to_hsla(primary, 1.0);
-    let tiles = hct_to_hsla(card, 1.0);
-
-    // The surface hierarchy below the page. `sunken` is a full recess (an
-    // input well, a code block); `muted` is a faint recess that text can sit
-    // on (inline code, table stripes, quotes). Both are solved washes, so they
-    // recess by the same amount in both modes and on any surface.
-    let sunken_hct = background.foreground(Contrast::SURFACE);
-    let sunken = hct_to_hsla(sunken_hct, 1.0);
-    // A foreground solved against the sunken surface, not borrowed from the
-    // page: a table header sits on `sunken`, so its label must reach the body
-    // ratio against that surface in both modes.
-    let sunken_foreground = hct_to_hsla(sunken_hct.foreground(Contrast::BODY_TEXT), 1.0);
-    let muted = hct_to_hsla(background.foreground(Contrast::HINT), 1.0);
-    let inline_code = muted;
-    let table_stripe = muted;
-    // Placeholder text is the same secondary-text tone as `muted_foreground`;
-    // the two names read the same, so a placeholder never competes with a
-    // label but stays legible.
-    let placeholder = muted_foreground;
-    // The focus ring is the focus language, one with the caret.
-    let focus_ring = hct_to_hsla(primary, 1.0);
-    // The modal scrim: a translucent black overlay. It dims arbitrary content,
-    // so there is no single surface to solve against — a documented constant,
-    // not a solved tone.
-    let scrim = Hsla {
-      a: SCRIM_ALPHA,
-      ..Hsla::black()
-    };
+    let layer = layer_solver(is_dark, page.tone());
+    let state = InteractionStates::from_layers(layer(HOVER_STEP), layer(ACTIVE_STEP), foreground);
+    let overlay_track = layer(OVERLAY_TRACK_STEP);
 
     Self {
-      background: hct_to_hsla(background, 1.0),
-      foreground: hct_to_hsla(foreground, 1.0),
-      accent: hct_to_hsla(accent, 1.0),
+      background,
+      foreground,
+      card,
+      card_foreground,
+      sunken,
+      sunken_foreground,
+      muted,
+      muted_foreground,
+      border,
+      track,
+      primary,
+      primary_foreground,
+      primary_track,
+      accent,
       accent_foreground,
-      card: hct_to_hsla(card, 1.0),
-      card_foreground: hct_to_hsla(card_foreground, 1.0),
-      popover: hct_to_hsla(popover, 1.0),
-      popover_foreground: hct_to_hsla(popover_foreground, 1.0),
-      primary: hct_to_hsla(primary, 1.0),
-      primary_foreground: hct_to_hsla(primary_foreground, 1.0),
+      secondary,
+      secondary_foreground,
+      secondary_hover,
+      success,
+      success_foreground,
+      warning,
+      warning_foreground,
+      danger,
+      danger_foreground,
+      info,
+      info_foreground,
+      state,
+      selection,
+      caret: primary,
+      focus_ring: primary,
+      drag_border: primary,
+      drop_target: Hsla {
+        a: DROP_TARGET_ALPHA,
+        ..primary
+      },
+      scrim: Hsla {
+        a: SCRIM_ALPHA,
+        ..Hsla::black()
+      },
+      transparent: gpui::transparent_white(),
+
+      // Compatibility projection. No component-specific solves here.
+      tab_foreground: raised_body_foreground,
+      scrollbar: overlay_track,
+      popover: card,
+      popover_foreground: card_foreground,
+      input: border,
+      editor_background: background,
+      editor_foreground: foreground,
+      editor_active_line: muted,
+      editor_line_number: muted_foreground,
+      editor_active_line_number: foreground,
+      editor_invisible: border,
+      tab_bar: card,
+      tab_bar_segmented: track,
+      tab_active: background,
+      tab_active_foreground: foreground,
+      title_bar: card,
+      tiles: card,
+      inline_code: muted,
+      placeholder: muted_foreground,
+      table_stripe: muted,
+      red: danger,
+      red_foreground: danger_foreground,
+      green: success,
+      green_foreground: success_foreground,
+      blue: primary,
+      blue_foreground: primary_foreground,
+      orange: warning,
+      orange_foreground: warning_foreground,
+    }
+  }
+
+  pub fn disabled(&self) -> Self {
+    self.with_alpha(super::tokens::opacity::DISABLED)
+  }
+
+  /// Scale each stored alpha independently, including caller-customized
+  /// compatibility fields and translucent layers.
+  pub fn with_alpha(&self, alpha: f32) -> Self {
+    // An exhaustive literal makes omitting a new field a compile error.
+    macro_rules! scaled {
+      ($($field:ident),+ $(,)?) => {
+        Self {
+          $($field: scale_alpha(self.$field, alpha),)+
+          state: self.state.with_alpha(alpha),
+        }
+      };
+    }
+    scaled!(
+      background,
+      foreground,
+      accent,
+      accent_foreground,
+      card,
+      card_foreground,
+      popover,
+      popover_foreground,
+      primary,
+      primary_foreground,
       muted_foreground,
       border,
       input,
       track,
       primary_track,
-      success: hct_to_hsla(success, 1.0),
+      success,
       success_foreground,
-      warning: hct_to_hsla(warning, 1.0),
+      warning,
       warning_foreground,
-      danger: hct_to_hsla(danger, 1.0),
+      danger,
       danger_foreground,
-      info: hct_to_hsla(info, 1.0),
+      info,
       info_foreground,
-      red: hct_to_hsla(red, 1.0),
+      red,
       red_foreground,
-      green: hct_to_hsla(green, 1.0),
+      green,
       green_foreground,
-      blue: hct_to_hsla(blue, 1.0),
+      blue,
       blue_foreground,
-      orange: hct_to_hsla(orange, 1.0),
+      orange,
       orange_foreground,
       scrollbar,
       transparent,
@@ -1153,9 +1129,8 @@ impl ThemeColors {
       editor_line_number,
       editor_active_line_number,
       editor_invisible,
-      secondary: hct_to_hsla(secondary, 1.0),
+      secondary,
       secondary_hover,
-      state,
       secondary_foreground,
       tab_bar,
       tab_bar_segmented,
@@ -1174,80 +1149,7 @@ impl ThemeColors {
       table_stripe,
       focus_ring,
       scrim,
-    }
-  }
-
-  pub fn disabled(&self) -> Self {
-    self.with_alpha(super::tokens::opacity::DISABLED)
-  }
-
-  /// Multiplies the alpha of every token, so already-translucent tokens
-  /// (borders, overlays, muted text) keep their relative transparency.
-  pub fn with_alpha(&self, alpha: f32) -> Self {
-    Self {
-      background: scale_alpha(self.background, alpha),
-      foreground: scale_alpha(self.foreground, alpha),
-      accent: scale_alpha(self.accent, alpha),
-      accent_foreground: scale_alpha(self.accent_foreground, alpha),
-      card: scale_alpha(self.card, alpha),
-      card_foreground: scale_alpha(self.card_foreground, alpha),
-      popover: scale_alpha(self.popover, alpha),
-      popover_foreground: scale_alpha(self.popover_foreground, alpha),
-      primary: scale_alpha(self.primary, alpha),
-      primary_foreground: scale_alpha(self.primary_foreground, alpha),
-      muted_foreground: scale_alpha(self.muted_foreground, alpha),
-      border: scale_alpha(self.border, alpha),
-      input: scale_alpha(self.input, alpha),
-      track: scale_alpha(self.track, alpha),
-      primary_track: scale_alpha(self.primary_track, alpha),
-      success: scale_alpha(self.success, alpha),
-      success_foreground: scale_alpha(self.success_foreground, alpha),
-      warning: scale_alpha(self.warning, alpha),
-      warning_foreground: scale_alpha(self.warning_foreground, alpha),
-      danger: scale_alpha(self.danger, alpha),
-      danger_foreground: scale_alpha(self.danger_foreground, alpha),
-      info: scale_alpha(self.info, alpha),
-      info_foreground: scale_alpha(self.info_foreground, alpha),
-      red: scale_alpha(self.red, alpha),
-      red_foreground: scale_alpha(self.red_foreground, alpha),
-      green: scale_alpha(self.green, alpha),
-      green_foreground: scale_alpha(self.green_foreground, alpha),
-      blue: scale_alpha(self.blue, alpha),
-      blue_foreground: scale_alpha(self.blue_foreground, alpha),
-      orange: scale_alpha(self.orange, alpha),
-      orange_foreground: scale_alpha(self.orange_foreground, alpha),
-      scrollbar: scale_alpha(self.scrollbar, alpha),
-      transparent: scale_alpha(self.transparent, alpha),
-      selection: scale_alpha(self.selection, alpha),
-      caret: scale_alpha(self.caret, alpha),
-      editor_background: scale_alpha(self.editor_background, alpha),
-      editor_foreground: scale_alpha(self.editor_foreground, alpha),
-      editor_active_line: scale_alpha(self.editor_active_line, alpha),
-      editor_line_number: scale_alpha(self.editor_line_number, alpha),
-      editor_active_line_number: scale_alpha(self.editor_active_line_number, alpha),
-      editor_invisible: scale_alpha(self.editor_invisible, alpha),
-      secondary: scale_alpha(self.secondary, alpha),
-      secondary_hover: scale_alpha(self.secondary_hover, alpha),
-      state: self.state.with_alpha(alpha),
-      secondary_foreground: scale_alpha(self.secondary_foreground, alpha),
-      tab_bar: scale_alpha(self.tab_bar, alpha),
-      tab_bar_segmented: scale_alpha(self.tab_bar_segmented, alpha),
-      tab_foreground: scale_alpha(self.tab_foreground, alpha),
-      tab_active: scale_alpha(self.tab_active, alpha),
-      tab_active_foreground: scale_alpha(self.tab_active_foreground, alpha),
-      title_bar: scale_alpha(self.title_bar, alpha),
-      drag_border: scale_alpha(self.drag_border, alpha),
-      drop_target: scale_alpha(self.drop_target, alpha),
-      tiles: scale_alpha(self.tiles, alpha),
-      sunken: scale_alpha(self.sunken, alpha),
-      sunken_foreground: scale_alpha(self.sunken_foreground, alpha),
-      muted: scale_alpha(self.muted, alpha),
-      inline_code: scale_alpha(self.inline_code, alpha),
-      placeholder: scale_alpha(self.placeholder, alpha),
-      table_stripe: scale_alpha(self.table_stripe, alpha),
-      focus_ring: scale_alpha(self.focus_ring, alpha),
-      scrim: scale_alpha(self.scrim, alpha),
-    }
+    )
   }
 
   pub fn light() -> Self {
@@ -1265,10 +1167,10 @@ mod tests {
   use woocraft_colors::{Contrast, Hct, Tone};
 
   use super::{
-    DROP_TARGET_ALPHA, HOVER_STEP, PRESS_STEP, SCROLLBAR_STEP, SELECTION_STEP, ThemeColors,
-    ThemeTokens, away_from_surface, hct_of_hsla, hct_to_hsla, thumb_color, tone_of_hsla,
-    toward_surface, wash,
+    ACTIVE_STEP, DROP_TARGET_ALPHA, HOVER_STEP, OVERLAY_TRACK_STEP, ThemeColors, ThemeTokens,
+    away_from_surface, hct_of_hsla, hct_to_hsla, thumb_color, tone_of_hsla, toward_surface, wash,
   };
+  use crate::{Theme, ThemeMode};
 
   /// Contrast ratio between two theme colors, measured on the tone axis.
   fn ratio(a: gpui::Hsla, b: gpui::Hsla) -> f64 {
@@ -1349,7 +1251,7 @@ mod tests {
 
       // On the page it was solved for, each layer moves the tone by its step.
       // A tone distance, not a contrast ratio: the ratio a step produces
-      // differs between modes by design (see `state_alpha`). Signed, because
+      // differs between modes by design (see `layer_solver`). Signed, because
       // the direction is the whole point — a layer that lightened a light page
       // would pass a distance check while doing the opposite of what it is for.
       let tone_shift = |layer: gpui::Hsla| {
@@ -1359,8 +1261,13 @@ mod tests {
       let tone_step = |layer: gpui::Hsla| tone_shift(layer).abs();
       for (state_name, layer, target) in [
         ("hover", states.hover, f64::from(HOVER_STEP)),
-        ("active", states.active, f64::from(HOVER_STEP + PRESS_STEP)),
-        ("selected", states.selected, f64::from(SELECTION_STEP)),
+        ("active", states.active, f64::from(ACTIVE_STEP)),
+        ("selected", states.selected, f64::from(HOVER_STEP)),
+        (
+          "selected_hover",
+          states.selected_hover,
+          f64::from(ACTIVE_STEP),
+        ),
       ] {
         let reached = tone_step(layer);
         assert!(
@@ -1379,38 +1286,11 @@ mod tests {
         );
       }
 
-      // Ordered, so a press differs from a hover. A selection is at least as
-      // heavy as a hover: it may share the hover's step, in which case the
-      // selected foreground and the row's own state carry the distinction.
-      let hover = tone_step(states.hover);
-      let active = tone_step(states.active);
-      let selected = tone_step(states.selected);
-      assert!(
-        hover < active && hover <= selected,
-        "{mode}: ordered states ({hover:.1} < {active:.1}, {selected:.1} >= {hover:.1} tones)"
-      );
-
-      // No state re-tints a label.
+      assert!(tone_step(states.hover) < tone_step(states.active));
+      assert_eq!(states.selected, states.hover);
+      assert_eq!(states.selected_hover, states.active);
       assert_eq!(states.hover_foreground, colors.foreground);
       assert_eq!(states.selected_foreground, colors.foreground);
-
-      // Hovering an already-selected row brightens it.
-      let selected_hover = tone_step(states.selected_hover);
-      assert!(
-        selected_hover > selected,
-        "{mode}: selected_hover steps further than selected \
-         ({selected_hover:.1} vs {selected:.1} tones)"
-      );
-      // It is a layer on the same page, so it owes the same direction.
-      let shift = tone_shift(states.selected_hover);
-      assert!(
-        if page_is_light {
-          shift < 0.0
-        } else {
-          shift > 0.0
-        },
-        "{mode}: selected_hover moves away from the page, got {shift:+.2} tones"
-      );
     }
   }
 
@@ -1420,7 +1300,7 @@ mod tests {
   /// The spread is what the layer solved against the page has to survive: the
   /// card sits one [`Contrast::SURFACE`] step away from the page, so the same
   /// alpha steps slightly further on it. Stated as a tone distance because that
-  /// is what the layer is anchored to (see `state_alpha`).
+  /// is what the layer is anchored to (see `layer_solver`).
   #[test]
   fn one_state_layer_works_on_the_page_and_on_a_card() {
     let tone_step = |surface: gpui::Hsla, layer: gpui::Hsla| {
@@ -1672,11 +1552,8 @@ mod tests {
   /// A track is cut into its surface at the same depth in both modes.
   #[test]
   fn track_is_the_same_depth_in_both_modes() {
-    for mode in [false, true] {
-      let theme = crate::Theme {
-        colors: ThemeColors::from_tokens(ThemeTokens::default(), mode),
-        ..crate::Theme::default()
-      };
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+      let theme = Theme::default().with_mode(mode);
       let track = crate::track_color(&theme);
       assert!((track.a - 1.0).abs() < 1e-6, "a track is opaque");
       let on_background = ratio(track, theme.background);
@@ -1695,11 +1572,8 @@ mod tests {
   /// the strong half in both modes.
   #[test]
   fn fill_track_leaves_the_fill_the_strong_half() {
-    for mode in [false, true] {
-      let theme = crate::Theme {
-        colors: ThemeColors::from_tokens(ThemeTokens::default(), mode),
-        ..crate::Theme::default()
-      };
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+      let theme = Theme::default().with_mode(mode);
       let fill = theme.primary;
       let track = crate::fill_track_color(&theme, fill);
       let fill_tone = tone_of_hsla(fill).value();
@@ -1727,11 +1601,8 @@ mod tests {
   /// the same colour while the per-render solves disappear.
   #[test]
   fn track_and_disabled_surface_tokens_alias_their_solves() {
-    for mode in [false, true] {
-      let theme = crate::Theme {
-        colors: ThemeColors::from_tokens(ThemeTokens::default(), mode),
-        ..crate::Theme::default()
-      };
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+      let theme = Theme::default().with_mode(mode);
 
       // `track_color` is the solved `track` token.
       assert_eq!(crate::track_color(&theme), theme.track);
@@ -1759,11 +1630,8 @@ mod tests {
   /// primary fill track matches the function it replaces.
   #[test]
   fn sunken_foreground_and_primary_track_tokens_are_correct() {
-    for mode in [false, true] {
-      let theme = crate::Theme {
-        colors: ThemeColors::from_tokens(ThemeTokens::default(), mode),
-        ..crate::Theme::default()
-      };
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+      let theme = Theme::default().with_mode(mode);
 
       // `sunken_foreground` reaches the body-text ratio against `sunken`.
       let achieved = ratio(theme.sunken, theme.sunken_foreground);
@@ -1772,15 +1640,101 @@ mod tests {
         "sunken foreground reaches {achieved:.2}:1, expected the body ratio"
       );
 
-      // `primary_track` equals the solved `fill_track_color` of the primary
-      // fill (within the Hsla round-trip's float tolerance).
-      let token = theme.primary_track;
-      let solved = crate::fill_track_color(&theme, theme.primary);
-      assert!(
-        (token.l - solved.l).abs() < 1e-3,
-        "primary_track matches fill_track_color: token {token:?} vs solved {solved:?}"
+      assert_eq!(
+        theme.primary_track,
+        crate::fill_track_color(&theme, theme.primary)
       );
     }
+  }
+
+  #[test]
+  fn primary_track_uses_the_realized_page_and_fill() {
+    let themes = [ThemeMode::Light, ThemeMode::Dark].map(|mode| Theme::default().with_mode(mode));
+    for primary in [0.0, 70.0, 145.0, 210.0, 300.0] {
+      for surface_chroma in [0.0, 4.0, 12.0] {
+        for (light_bg_tone, dark_bg_tone) in [(98.0, 12.0), (93.0, 18.0), (100.0, 0.0)] {
+          let tokens = ThemeTokens {
+            primary,
+            surface_chroma,
+            light_bg_tone,
+            dark_bg_tone,
+            ..ThemeTokens::default()
+          };
+          for base in &themes {
+            let theme = base.clone().with_tokens(tokens);
+            assert_eq!(
+              theme.primary_track,
+              crate::fill_track_color(&theme, theme.primary),
+              "{primary}°, surface chroma {surface_chroma}, {:?}, tone {:?}",
+              theme.mode(),
+              tokens.bg_tone(theme.mode().is_dark())
+            );
+          }
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn compatibility_fields_project_surface_and_ink_roles() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(
+        ThemeTokens {
+          primary: 70.0,
+          surface_chroma: 12.0,
+          ..ThemeTokens::default()
+        },
+        is_dark,
+      );
+      let body = colors.raised_body_foreground();
+      assert!((ratio(colors.card, body) - Contrast::BODY_TEXT).abs() < 0.1);
+      assert_ne!(body, colors.card_foreground);
+      assert!(colors.overlay_track().a < colors.track.a);
+      for c in [colors, colors.disabled()] {
+        assert_eq!(c.tab_foreground, c.raised_body_foreground());
+        assert_eq!(c.scrollbar, c.overlay_track());
+        assert_eq!(c.popover, c.card);
+        assert_eq!(c.popover_foreground, c.card_foreground);
+        assert_eq!(c.tab_bar, c.card);
+        assert_eq!(c.title_bar, c.card);
+        assert_eq!(c.tiles, c.card);
+        assert_eq!(c.tab_bar_segmented, c.track);
+        assert_eq!(c.tab_active, c.background);
+        assert_eq!(c.tab_active_foreground, c.foreground);
+        assert_eq!(c.editor_background, c.background);
+        assert_eq!(c.editor_foreground, c.foreground);
+        assert_eq!(c.editor_active_line_number, c.foreground);
+        assert_eq!(c.editor_line_number, c.muted_foreground);
+        assert_eq!(c.placeholder, c.muted_foreground);
+        assert_eq!(c.editor_active_line, c.muted);
+        assert_eq!(c.table_stripe, c.muted);
+        assert_eq!(c.inline_code, c.muted);
+        assert_eq!(c.editor_invisible, c.border);
+        assert_eq!(c.input, c.border);
+      }
+    }
+  }
+
+  #[test]
+  fn with_alpha_preserves_independent_legacy_values_and_layers() {
+    let mut colors = ThemeColors::dark();
+    colors.editor_background = gpui::Hsla {
+      a: 0.25,
+      ..colors.danger
+    };
+    colors.state.selected = colors.drop_target;
+    let scaled = colors.with_alpha(0.5);
+    assert_eq!(
+      scaled.editor_background,
+      gpui::Hsla {
+        a: 0.125,
+        ..colors.danger
+      }
+    );
+    assert_eq!(scaled.background.a, 0.5);
+    assert_eq!(scaled.state.selected.a, 0.5 * DROP_TARGET_ALPHA);
+    assert_eq!(scaled.overlay_track().a, 0.5 * colors.overlay_track().a);
+    assert_eq!(scaled.raised_body_foreground().a, 0.5);
   }
 
   #[test]
@@ -1937,6 +1891,34 @@ mod tests {
             && (expected.l - foreground.l).abs() < 1e-3,
           "{name} foreground was not derived from its own fill (dark: {is_dark})"
         );
+      }
+    }
+  }
+
+  #[test]
+  fn solid_state_inks_clear_body_contrast_on_the_realized_fills() {
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(ThemeTokens::default(), is_dark);
+      for (name, fill, foreground) in [
+        ("primary", colors.primary, colors.primary_foreground),
+        ("success", colors.success, colors.success_foreground),
+        ("warning", colors.warning, colors.warning_foreground),
+        ("info", colors.info, colors.info_foreground),
+        ("danger", colors.danger, colors.danger_foreground),
+      ] {
+        let solid = crate::InteractionColors::solid(colors.background, fill, foreground);
+        let ink = solid.solid_ink();
+        for (state, background, text) in [
+          ("base", solid.base, ink.base),
+          ("hover", solid.hover, ink.hover),
+          ("active", solid.active, ink.active),
+        ] {
+          let achieved = ratio(background, text);
+          assert!(
+            achieved >= Contrast::BODY_TEXT,
+            "{name} {state} only reaches {achieved:.3}:1 (dark: {is_dark})"
+          );
+        }
       }
     }
   }
@@ -2278,7 +2260,7 @@ mod tests {
         };
         let achieved = ratio(color, colors.editor_background);
         assert!(
-          achieved >= Contrast::BODY_TEXT - 0.1,
+          achieved >= Contrast::BODY_TEXT,
           "{name} only reaches {achieved:.2}:1 in the editor (dark: {is_dark})"
         );
       }
@@ -2291,6 +2273,56 @@ mod tests {
       .abs()
         > 5.0
     );
+  }
+
+  #[test]
+  fn syntax_checks_contrast_after_grey_quantization() {
+    let tokens = ThemeTokens {
+      dark_bg_tone: 0.0,
+      chroma: 0.0,
+      ..ThemeTokens::default()
+    };
+    let page = ThemeColors::from_tokens(tokens, true).editor_background;
+    let hue = tokens.syntax.keyword;
+    let chroma = tokens.text_chroma(true);
+    let (syntax, comment) = tokens.syntax_inks(true, Some(page));
+    // The uncorrected continuous solve rounds to #747474, only 4.493:1.
+    for ink in [
+      tokens.syntax_color_with_chroma(hue, chroma, true),
+      tokens.comment_color_with_chroma(hue, chroma, true),
+      syntax(hue),
+      comment(hue),
+    ] {
+      assert!(ratio(ink, page) >= Contrast::BODY_TEXT);
+    }
+  }
+
+  #[test]
+  fn semantic_ink_clears_body_text_on_each_surface() {
+    let tokens = ThemeTokens::default();
+    for is_dark in [false, true] {
+      let colors = ThemeColors::from_tokens(tokens, is_dark);
+      for surface in [colors.background, colors.muted, colors.sunken] {
+        for hue in tokens.fill_hues() {
+          let ink = tokens.semantic_ink_on(hue, surface);
+          assert!(ratio(ink, surface) >= Contrast::BODY_TEXT);
+          assert!((hct_of_hsla(ink).hue() - f64::from(hue)).abs() < 2.0);
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn color_interpolation_preserves_endpoints_and_crosses_the_red_seam() {
+    use crate::Interpolate as _;
+    let from = gpui::hsla(0.99, 1.0, 0.5, 0.25);
+    let to = gpui::hsla(0.01, 1.0, 0.5, 0.75);
+    assert_eq!(from.interpolate(&to, 0.0), from);
+    assert_eq!(from.interpolate(&to, 1.0), to);
+    let middle = from.interpolate(&to, 0.5);
+    assert_eq!(middle.a, 0.5);
+    assert!(middle.s > 0.9);
+    assert!(!(0.05..=0.95).contains(&middle.h));
   }
 
   /// A comment keeps its hue but drops most of the chroma, so it recedes
@@ -2398,7 +2430,7 @@ mod tests {
   /// Every *semantic* fill carries one chroma and one tone, and both are
   /// reachable.
   ///
-  /// A role varies on hue and nothing else: the chroma is solved over the six
+  /// A role varies on hue and nothing else: the chroma is solved over the seven
   /// semantic hues at both modes' tones, so none of them is gamut-mapped. The
   /// wheel roles are aliases of these fills, so they share the tone by being
   /// the same value.
@@ -2563,8 +2595,8 @@ mod tests {
     }
   }
 
-  /// The semantic hues are distinguishable at the shared chroma: six roles, one
-  /// tone, one chroma, so hue is the only axis they have.
+  /// The semantic hues are distinguishable at the shared chroma: seven roles,
+  /// one tone, one chroma, so hue is the only axis they have.
   #[test]
   fn semantic_fills_are_apart_at_the_shared_chroma() {
     use woocraft_colors::Hct;
@@ -2572,23 +2604,34 @@ mod tests {
     let tokens = ThemeTokens::default();
     let tone = tokens.fill_tone(false);
     let chroma = tokens.fill_chroma(false);
-    let hues = [
-      ("primary", tokens.primary),
-      ("info", tokens.info),
-      ("warning", tokens.warning),
-      ("danger", tokens.error),
-      ("secondary", tokens.secondary),
-      ("accent", tokens.accent),
-    ];
-
-    for (index, (name_a, a)) in hues.iter().enumerate() {
-      for (name_b, b) in hues.iter().skip(index + 1) {
+    let hues = tokens.fill_hues();
+    for (index, a) in hues.iter().enumerate() {
+      for b in hues.iter().skip(index + 1) {
         let distance =
           Hct::new(f64::from(*a), chroma, tone).distance(Hct::new(f64::from(*b), chroma, tone));
         assert!(
           distance >= 4.5,
-          "{name_a} and {name_b} are only {distance:.1} apart"
+          "{a}° and {b}° are only {distance:.1} apart"
         );
+      }
+    }
+  }
+
+  #[test]
+  fn success_can_limit_the_shared_fill_chroma() {
+    let tokens = ThemeTokens {
+      success: 180.0,
+      chroma: 80.0,
+      ..ThemeTokens::default()
+    };
+    let wall =
+      [false, true].map(|dark| Hct::max_chroma(f64::from(tokens.success), tokens.fill_tone(dark)));
+    let expected = wall[0].min(wall[1]) - super::CHROMA_MARGIN;
+    for is_dark in [false, true] {
+      assert!((tokens.fill_chroma(is_dark) - expected).abs() < 1e-9);
+      let colors = ThemeColors::from_tokens(tokens, is_dark);
+      for fill in [colors.primary, colors.success] {
+        assert!((hct_of_hsla(fill).chroma() - expected).abs() < 0.8);
       }
     }
   }
@@ -2605,20 +2648,13 @@ mod tests {
       let tone = tokens.fill_tone(is_dark);
       let chroma = tokens.fill_chroma(is_dark);
 
-      for (name, hue) in [
-        ("primary", tokens.primary),
-        ("info", tokens.info),
-        ("warning", tokens.warning),
-        ("danger", tokens.error),
-        ("secondary", tokens.secondary),
-        ("accent", tokens.accent),
-      ] {
+      for hue in tokens.fill_hues() {
         let achieved = HctSolver::solve_to_cam(f64::from(hue), chroma, tone.value()).chroma();
         // A chroma read back out of an 8-bit sRGB color carries about half a
         // unit of quantisation noise, so that is the resolution of this check.
         assert!(
           achieved >= chroma - 0.6,
-          "{name} at {hue}° only holds {achieved:.2} of {chroma:.2} (dark: {is_dark})"
+          "{hue}° only holds {achieved:.2} of {chroma:.2} (dark: {is_dark})"
         );
       }
     }
@@ -2804,7 +2840,7 @@ mod tests {
       ("light", ThemeColors::light()),
       ("dark", ThemeColors::dark()),
     ] {
-      let track = colors.scrollbar;
+      let track = colors.overlay_track();
       assert!(
         track.a > 0.0 && track.a < 1.0,
         "{mode}: the scrollbar track is translucent, got alpha {}",
@@ -2814,9 +2850,9 @@ mod tests {
       let page_tone = hct_of_hsla(colors.background).tone();
       let shift = hct_of_hsla(colors.background.blend(track)).tone().value() - page_tone.value();
       assert!(
-        (shift.abs() - f64::from(SCROLLBAR_STEP)).abs() < 0.6,
+        (shift.abs() - f64::from(OVERLAY_TRACK_STEP)).abs() < 0.6,
         "{mode}: the track steps {} tones, got {shift:+.2}",
-        SCROLLBAR_STEP
+        OVERLAY_TRACK_STEP
       );
       // Away from the page, like every other layer.
       assert!(

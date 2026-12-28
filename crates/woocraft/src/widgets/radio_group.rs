@@ -8,7 +8,8 @@
 //!
 //! Only leaf options hold state: the selection is a single leaf value. A
 //! parent radio is checked when the selected leaf lies within its subtree.
-//! Clicking a parent selects the first leaf of its subtree (in tree order).
+//! Clicking a parent selects the first enabled leaf of its subtree (in tree
+//! order).
 //!
 //! # Example
 //! ```no_run
@@ -31,14 +32,12 @@
 use std::rc::Rc;
 
 use gpui::{
-  AnyElement, App, Axis, IntoElement, ParentElement, RenderOnce, SharedString, StyleRefinement,
-  Styled, Window, prelude::FluentBuilder as _,
+  AnyElement, App, Axis, ElementId, IntoElement, ParentElement, RenderOnce, SharedString,
+  StyleRefinement, Window, prelude::FluentBuilder as _,
 };
 
-use super::selection_tree::{
-  NodeIds, OptionNode, SubtreeSelection, first_leaf, layout_option_node,
-};
-use crate::{Disableable, Radio, Sizable, Size, StyledExt, h_flex, v_flex};
+use super::selection_tree::{OptionNode, OptionTree, SubtreeSelection, option_group};
+use crate::{Disableable, Radio, Sizable, Size, StyledExt};
 
 type RadioGroupChangeHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
 
@@ -57,7 +56,8 @@ pub struct RadioOption {
 impl RadioOption {
   /// Create a new option with a value and display label.
   ///
-  /// Leaf values must be unique within the group.
+  /// Leaf values must be unique within the group. Branch values identify
+  /// branches among their siblings for focus and animation state.
   pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
     Self {
       value: value.into(),
@@ -91,6 +91,10 @@ impl OptionNode for RadioOption {
     &self.value
   }
 
+  fn is_disabled(&self) -> bool {
+    self.disabled
+  }
+
   fn child_options(&self) -> &[Self] {
     &self.children
   }
@@ -100,8 +104,8 @@ impl OptionNode for RadioOption {
 /// Group of radios with flat or nested (tree) layout.
 ///
 /// RadioGroup is a controlled component: it renders `selected` and reports
-/// changes through [`RadioGroup::on_change`]. See the [module
-/// documentation](self) for tree semantics.
+/// changes through [`RadioGroup::on_change`]. In a tree, clicking a parent
+/// selects the first enabled leaf in its subtree.
 pub struct RadioGroup {
   name: SharedString,
   style: StyleRefinement,
@@ -172,31 +176,24 @@ impl RadioGroup {
     self
   }
 
-  fn render_option(&self, ids: &mut NodeIds, option: &RadioOption, cx: &App) -> AnyElement {
-    let id = ids.next();
+  fn render_option(
+    &self, option: &RadioOption, id: ElementId, enabled: &[SharedString],
+  ) -> AnyElement {
     let checked = SubtreeSelection::of(option, self.selected.as_slice()).any_selected();
-    let target = first_leaf(option);
-    let disabled = self.disabled || option.disabled;
+    let target = enabled.first();
 
-    let radio = Radio::new(id)
+    Radio::new(id)
       .checked(checked)
-      .disabled(disabled)
+      .disabled(target.is_none())
       .with_size(self.size)
       .label(option.label.clone())
       .when_some(
-        self.on_change.clone().filter(|_| !disabled),
-        |radio, on_change| {
+        self.on_change.clone().zip(target.cloned()),
+        |radio, (on_change, target)| {
           radio.on_click(move |_next: &bool, window, cx| on_change(&target, window, cx))
         },
-      );
-
-    let children = option
-      .children
-      .iter()
-      .map(|child| self.render_option(ids, child, cx))
-      .collect();
-
-    layout_option_node(self.size, cx, radio.into_any_element(), children)
+      )
+      .into_any_element()
   }
 }
 
@@ -206,18 +203,13 @@ impl_styled!(RadioGroup);
 
 impl RenderOnce for RadioGroup {
   fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let mut ids = NodeIds::new(self.name.clone());
-    match self.layout {
-      Axis::Vertical => v_flex(),
-      Axis::Horizontal => h_flex().flex_wrap(),
-    }
-    .gap(self.size.em(0.75))
-    .children(
-      self
-        .options
-        .iter()
-        .map(|option| self.render_option(&mut ids, option, cx)),
-    )
-    .refine_style(&self.style)
+    let tree = OptionTree::new(self.name.clone(), self.size, cx);
+    option_group(self.layout, self.size)
+      .children(
+        tree.render(&self.options, self.disabled, |option, id, enabled| {
+          self.render_option(option, id, enabled)
+        }),
+      )
+      .refine_style(&self.style)
   }
 }

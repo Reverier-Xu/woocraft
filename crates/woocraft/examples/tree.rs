@@ -63,7 +63,6 @@ fn demo_tree(
 struct TreeWindow {
   tree_state: Entity<TreeState>,
   last_event: String,
-  multi_select: bool,
   drag_enabled: bool,
   loading_item_id: Option<String>,
   extra_children: Vec<(String, String)>,
@@ -99,7 +98,6 @@ impl TreeWindow {
       Self {
         tree_state,
         last_event: "Ready".to_string(),
-        multi_select: false,
         drag_enabled: false,
         loading_item_id: None,
         extra_children: Vec::new(),
@@ -111,10 +109,11 @@ impl TreeWindow {
 
 impl Render for TreeWindow {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let multi_select = self.tree_state.read(cx).multi_selectable;
     let selected_info = {
       let state = self.tree_state.read(cx);
-      if self.multi_select {
-        let indices = state.model().selected_indices();
+      if multi_select {
+        let indices = state.selected_indices();
         if indices.is_empty() {
           "none".to_string()
         } else {
@@ -188,20 +187,16 @@ impl Render for TreeWindow {
                 )
                 .child(
                   Button::new("tree-toggle-multi")
-                    .label(if self.multi_select {
+                    .label(if multi_select {
                       "Multi-Select: ON"
                     } else {
                       "Multi-Select: OFF"
                     })
                     .small()
-                    .when(self.multi_select, |this| this.primary())
+                    .when(multi_select, |this| this.primary())
                     .on_click(cx.listener(|this, _, _, cx| {
-                      this.multi_select = !this.multi_select;
-                      let enabled = this.multi_select;
                       this.tree_state.update(cx, |state, cx| {
-                        state.multi_selectable = enabled;
-                        state.model_mut().set_multi_selectable(enabled);
-                        state.clear_selection(cx);
+                        state.set_multi_selectable(!state.multi_selectable, cx);
                       });
                       cx.notify();
                     })),

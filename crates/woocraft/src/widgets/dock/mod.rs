@@ -16,7 +16,7 @@ use gpui::{
   AnyElement, AnyView, App, AppContext, Bounds, Context, Edges, Empty, Entity, EntityId,
   EventEmitter, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
   Point, Render, SharedString, Styled, Subscription, WeakEntity, Window, actions, div,
-  prelude::FluentBuilder, px,
+  prelude::FluentBuilder,
 };
 pub(crate) use layout::{
   DockLayout, EditResult, InsertTarget, NodeId, PaneRef, PaneTree, PanelId, RootKind,
@@ -28,7 +28,7 @@ pub use state::*;
 pub use tab_panel::*;
 pub use tiles::{AnyDrag, DragDrop, DragMoving, DragResizing, TileItem, Tiles};
 
-use crate::{ActiveTheme as _, ElementExt, Placement};
+use crate::{ActiveTheme as _, Divider, ElementExt, Placement};
 
 pub(crate) fn init(cx: &mut App) {
   PanelRegistry::init(cx);
@@ -92,6 +92,7 @@ pub struct DockArea {
 
   _subscriptions: Vec<Subscription>,
   subscribed_panel_ids: HashSet<EntityId>,
+  layout_generation: u64,
   pending_layout_change: bool,
 
   /// Tracks which [`TabPanel`] drop zone the mouse was over during the last
@@ -156,28 +157,14 @@ impl DockArea {
       center_placeholder: None,
       _subscriptions: vec![],
       subscribed_panel_ids: HashSet::new(),
+      layout_generation: 0,
       pending_layout_change: false,
       last_drag_hover: None,
       pending_drag_position: None,
     };
 
-    for mirror in created {
-      match mirror {
-        CreatedMirror::Tab(tp) => this.subscribe_panel(&tp, window, cx),
-        CreatedMirror::Split(sp) => this.subscribe_panel(&sp, window, cx),
-      }
-    }
-    // The dock/center dividers depend on each dock's collapsed state, so the
-    // area re-renders whenever a dock changes.
-    for dock in [
-      this.left_dock.clone(),
-      this.right_dock.clone(),
-      this.bottom_dock.clone(),
-    ] {
-      this
-        ._subscriptions
-        .push(cx.observe(&dock, |_, _, cx| cx.notify()));
-    }
+    this.subscribe_created(created, window, cx);
+    this.subscribe_docks(window, cx);
     this.update_toggle_button_tab_panels(window, cx);
 
     this
@@ -406,19 +393,7 @@ impl DockArea {
     cx: &mut Context<Self>,
   ) {
     let region = Self::region_of_placement(placement);
-    let panel_id = PanelId::from(panel.view().entity_id());
-    let holds = match region {
-      RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-      _ => self
-        .dock(region)
-        .read(cx)
-        .region
-        .tree
-        .contains_panel(panel_id),
-    };
-    if holds {
-      self.close_panel(region, panel, window, cx);
-    }
+    self.close_panel(region, panel, window, cx);
     cx.notify();
   }
 
@@ -426,25 +401,13 @@ impl DockArea {
   pub fn remove_panel_from_all_docks(
     &mut self, panel: Arc<dyn PanelView>, window: &mut Window, cx: &mut Context<Self>,
   ) {
-    let panel_id = PanelId::from(panel.view().entity_id());
     for region in [
       RegionKind::Center,
       RegionKind::Left,
       RegionKind::Right,
       RegionKind::Bottom,
     ] {
-      let holds = match region {
-        RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-        _ => self
-          .dock(region)
-          .read(cx)
-          .region
-          .tree
-          .contains_panel(panel_id),
-      };
-      if holds {
-        self.close_panel(region, panel.clone(), window, cx);
-      }
+      self.close_panel(region, panel.clone(), window, cx);
     }
   }
 
@@ -460,8 +423,11 @@ impl DockArea {
   /// deferred to the next frame render via
   /// [`DockArea::apply_pending_drag_move`].
   fn handle_drag_move(
-    &mut self, drag: &gpui::DragMoveEvent<DragPanel>, _window: &mut Window, _cx: &mut Context<Self>,
+    &mut self, drag: &gpui::DragMoveEvent<DragPanel>, _window: &mut Window, cx: &mut Context<Self>,
   ) {
+    if !drag.drag(cx).belongs_to(self, cx.entity_id(), cx) {
+      return;
+    }
     let position = drag.event.position;
     if self.pending_drag_position != Some(position) {
       self.pending_drag_position = Some(position);
@@ -507,16 +473,7 @@ impl DockArea {
     }
 
     if self.last_drag_hover != hovered {
-      if let Some((last_panel, last_zone)) = self.last_drag_hover.take()
-        && let Some(last_panel) = last_panel.upgrade()
-      {
-        last_panel.update(cx, |panel, cx| match last_zone {
-          TabPanelDropZone::TabBar | TabPanelDropZone::VerticalTabBar => {
-            panel.clear_tab_drop_preview();
-          }
-          TabPanelDropZone::PanelContent => panel.clear_split_preview(cx),
-        });
-      }
+      self.clear_drag_hover(cx);
       self.last_drag_hover = hovered.clone();
     }
 
@@ -537,9 +494,9 @@ impl DockArea {
           return;
         };
         match zone {
-          TabPanelDropZone::TabBar => panel.on_tab_bar_drag_move(position, bounds, cx),
-          TabPanelDropZone::VerticalTabBar => {
-            panel.on_vertical_tab_bar_drag_move(position, bounds, cx)
+          TabPanelDropZone::TabBar | TabPanelDropZone::VerticalTabBar => {
+            panel.clear_split_preview(cx);
+            panel.set_tab_drop_active(true, cx);
           }
           TabPanelDropZone::PanelContent => {
             if panel.allows_split_drop() {
@@ -549,6 +506,19 @@ impl DockArea {
             }
           }
         }
+      });
+    }
+  }
+
+  fn clear_drag_hover(&mut self, cx: &mut App) {
+    if let Some((last_panel, last_zone)) = self.last_drag_hover.take()
+      && let Some(last_panel) = last_panel.upgrade()
+    {
+      last_panel.update(cx, |panel, cx| match last_zone {
+        TabPanelDropZone::TabBar | TabPanelDropZone::VerticalTabBar => {
+          panel.set_tab_drop_active(false, cx);
+        }
+        TabPanelDropZone::PanelContent => panel.clear_split_preview(cx),
       });
     }
   }
@@ -647,8 +617,18 @@ impl DockArea {
   ///
   /// See also [DockArea::dump].
   pub fn load(&mut self, state: DockAreaState, window: &mut Window, cx: &mut Context<Self>) {
+    self.layout_generation += 1;
+    self.pending_drag_position = None;
+    self.clear_drag_hover(cx);
+    self.pending_layout_change = false;
     self._subscriptions.clear();
     self.subscribed_panel_ids.clear();
+    if let Some(view) = self.zoom_view.take()
+      && let Ok(tab) = view.downcast::<TabPanel>()
+    {
+      // A side dock omitted from the saved state keeps its tab mirrors.
+      tab.update(cx, |tab, cx| tab.reset_zoom(cx));
+    }
     self.version = state.version;
     self.center_enabled = state.center_enabled;
     let weak_self = cx.entity().downgrade();
@@ -671,8 +651,9 @@ impl DockArea {
       DockRegion::from_panel_state(&state.center, RootKind::Split, &weak_self, window, cx);
     let created = self.center_region.sync(&weak_self, window, cx);
     self.subscribe_created(created, window, cx);
-
+    self.subscribe_docks(window, cx);
     self.update_toggle_button_tab_panels(window, cx);
+    cx.notify();
   }
 
   /// Dump the dock panels layout to PanelState.
@@ -689,6 +670,35 @@ impl DockArea {
     }
   }
 
+  fn side_docks(&self) -> [&Entity<Dock>; 3] {
+    [&self.left_dock, &self.right_dock, &self.bottom_dock]
+  }
+
+  /// Observe the current docks and their mirrors together, including any
+  /// retained side docks when loading a partial layout.
+  fn subscribe_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    for dock in self.side_docks().map(Clone::clone) {
+      self
+        ._subscriptions
+        .push(cx.observe(&dock, |_, _, cx| cx.notify()));
+      let region = &dock.read(cx).region;
+      let mirrors = region
+        .tab_mirrors
+        .values()
+        .cloned()
+        .map(CreatedMirror::Tab)
+        .chain(
+          region
+            .split_mirrors
+            .values()
+            .cloned()
+            .map(CreatedMirror::Split),
+        )
+        .collect();
+      self.subscribe_created(mirrors, window, cx);
+    }
+  }
+
   /// Subscribe zoom event on the panel
   pub(crate) fn subscribe_panel<P: Panel>(
     &mut self, view: &Entity<P>, window: &mut Window, cx: &mut Context<DockArea>,
@@ -697,43 +707,33 @@ impl DockArea {
       return;
     }
 
-    let subscription =
-      cx.subscribe_in(
-        view,
-        window,
-        move |this, panel, event, window, cx| match event {
-          PanelEvent::ZoomIn => {
-            let panel = panel.clone();
+    let generation = self.layout_generation;
+    let subscription = cx.subscribe_in(view, window, move |this, panel, event, window, cx| {
+      if this.layout_generation != generation {
+        return;
+      }
+      // The callback already owns the area update. Never enqueue a zoom
+      // that could reattach an old mirror after `load`.
+      match event {
+        PanelEvent::ZoomIn => this.set_zoomed_in(panel.clone(), window, cx),
+        PanelEvent::ZoomOut => this.set_zoomed_out(window, cx),
+        PanelEvent::LayoutChanged => {
+          if !this.pending_layout_change {
+            this.pending_layout_change = true;
             cx.spawn_in(window, async move |view, window| {
               _ = view.update_in(window, |view, window, cx| {
-                view.set_zoomed_in(panel, window, cx);
-                cx.notify();
+                if view.layout_generation == generation {
+                  view.pending_layout_change = false;
+                  view.update_toggle_button_tab_panels(window, cx);
+                }
               });
             })
             .detach();
+            cx.emit(DockEvent::LayoutChanged);
           }
-          PanelEvent::ZoomOut => cx
-            .spawn_in(window, async move |view, window| {
-              _ = view.update_in(window, |view, window, cx| {
-                view.set_zoomed_out(window, cx);
-              });
-            })
-            .detach(),
-          PanelEvent::LayoutChanged => {
-            if !this.pending_layout_change {
-              this.pending_layout_change = true;
-              cx.spawn_in(window, async move |view, window| {
-                _ = view.update_in(window, |view, window, cx| {
-                  view.pending_layout_change = false;
-                  view.update_toggle_button_tab_panels(window, cx);
-                });
-              })
-              .detach();
-              cx.emit(DockEvent::LayoutChanged);
-            }
-          }
-        },
-      );
+        }
+      }
+    });
 
     self._subscriptions.push(subscription);
   }
@@ -826,6 +826,17 @@ impl DockArea {
     }
   }
 
+  fn region<'a>(&'a self, region: RegionKind, cx: &'a App) -> &'a DockRegion {
+    match region {
+      RegionKind::Center => &self.center_region,
+      _ => &self.dock(region).read(cx).region,
+    }
+  }
+
+  fn region_tree<'a>(&'a self, region: RegionKind, cx: &'a App) -> &'a PaneTree {
+    &self.region(region, cx).tree
+  }
+
   /// Inserts `panel` into the region at `target`. If the panel lives in
   /// another region, it is detached there first (a drag is not a close, so
   /// no `on_removed` hook fires). A panel already in the target region moves
@@ -842,10 +853,7 @@ impl DockArea {
       let target_node = match &target {
         InsertTarget::Tabs { node, .. } | InsertTarget::Split { node, .. } => *node,
       };
-      let tree = match region {
-        RegionKind::Center => &self.center_region.tree,
-        _ => &self.dock(region).read(cx).region.tree,
-      };
+      let tree = self.region_tree(region, cx);
       if tree.path_of_node(target_node).is_none() {
         match tree.tab_groups().first().copied() {
           Some(node) => InsertTarget::Tabs {
@@ -862,16 +870,7 @@ impl DockArea {
 
     // A panel already in the target region moves atomically; otherwise
     // detach it from whichever region currently holds it.
-    let in_target = match region {
-      RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-      _ => self
-        .dock(region)
-        .read(cx)
-        .region
-        .tree
-        .contains_panel(panel_id),
-    };
-    if in_target {
+    if self.region_tree(region, cx).contains_panel(panel_id) {
       self.edit_region(region, window, cx, |tree| tree.move_panel(panel_id, target));
     } else {
       for kind in [
@@ -883,16 +882,7 @@ impl DockArea {
         if kind == region {
           continue;
         }
-        let holds = match kind {
-          RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
-          _ => self
-            .dock(kind)
-            .read(cx)
-            .region
-            .tree
-            .contains_panel(panel_id),
-        };
-        if holds {
+        if self.region_tree(kind, cx).contains_panel(panel_id) {
           self.detach_panel(kind, panel.clone(), window, cx);
         }
       }
@@ -930,18 +920,20 @@ impl DockArea {
     &mut self, region: RegionKind, panel: Arc<dyn PanelView>, window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    panel.on_removed(window, cx);
+    // A deferred close may arrive after another close or a move.
     let panel_id = PanelId::from(panel.view().entity_id());
-    self.edit_region(region, window, cx, |tree| tree.remove_panel(panel_id));
-    // Dock regions collapse once empty; the center keeps its placeholder.
-    if region != RegionKind::Center {
-      let dock = self.dock(region).clone();
-      let empty = !dock.read(cx).region.has_real_panels();
-      if empty {
-        dock.update(cx, |dock, cx| {
-          dock.set_collapsed(true, window, cx);
-        });
-      }
+    let holds = match region {
+      RegionKind::Center => self.center_region.tree.contains_panel(panel_id),
+      _ => self
+        .dock(region)
+        .read(cx)
+        .region
+        .tree
+        .contains_panel(panel_id),
+    };
+    if holds {
+      panel.on_removed(window, cx);
+      self.detach_panel(region, panel, window, cx);
     }
   }
 
@@ -1059,7 +1051,7 @@ impl Render for DockArea {
                 } else {
                   cx.theme().border
                 };
-                this.child(div().flex_none().w(px(1.)).h_full().bg(color))
+                this.child(Divider::vertical().flex_none().color(color))
               })
               // Center column
               .child(
@@ -1085,7 +1077,7 @@ impl Render for DockArea {
                     } else {
                       cx.theme().border
                     };
-                    this.child(div().flex_none().h(px(1.)).w_full().bg(color))
+                    this.child(Divider::horizontal().flex_none().color(color))
                   })
                   // Bottom Dock (always present)
                   .child(bottom_dock.clone()),
@@ -1098,7 +1090,7 @@ impl Render for DockArea {
                 } else {
                   cx.theme().border
                 };
-                this.child(div().flex_none().w(px(1.)).h_full().bg(color))
+                this.child(Divider::vertical().flex_none().color(color))
               })
               // Right Dock (always present)
               .child(div().flex().flex_none().child(right_dock.clone())),

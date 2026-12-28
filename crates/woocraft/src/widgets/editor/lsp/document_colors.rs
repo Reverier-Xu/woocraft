@@ -5,14 +5,14 @@ use gpui::{App, Context, Hsla, Task, Window};
 use lsp_types::ColorInformation;
 use ropey::Rope;
 
-use crate::widgets::editor::{InputState, Lsp, RopeExt};
+use crate::widgets::editor::{InputState, Lsp, rope_ext::lsp_range_to_bytes};
 
 pub trait DocumentColorProvider {
   /// Fetches document colors for the specified range.
   ///
   /// textDocument/documentColor
   ///
-  /// https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_documentColor
+  /// <https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_documentColor>
   fn document_colors(
     &self, _text: &Rope, window: &mut Window, cx: &mut App,
   ) -> Task<Result<Vec<ColorInformation>>>;
@@ -35,10 +35,7 @@ impl Lsp {
           return None;
         }
 
-        let start = text.position_to_offset(&range.start);
-        let end = text.position_to_offset(&range.end);
-
-        Some((start..end, *color))
+        Some((lsp_range_to_bytes(text, *range)?, *color))
       })
       .collect()
   }

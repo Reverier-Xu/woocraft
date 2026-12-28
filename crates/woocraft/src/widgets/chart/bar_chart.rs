@@ -9,8 +9,8 @@ use super::axes::{XTickAlign, paint_axes};
 use crate::{
   ActiveTheme,
   plot::{
-    AXIS_GAP, Plot,
-    label::PlotText,
+    AXIS_GAP, Plot, PlotAxis,
+    label::{PlotText, TEXT_GAP, TEXT_HEIGHT},
     scale::{Scale, ScaleBand, ScaleLinear, Sealed},
     shape::Bar,
   },
@@ -101,15 +101,26 @@ where
       .padding_outer(0.2);
     let band_width = x.band_width();
 
-    let y = ScaleLinear::new(
-      self
-        .data
-        .iter()
-        .map(|v| y_fn(v))
-        .chain(Some(Y::zero()))
-        .collect(),
-      vec![height, 10.],
-    );
+    let domain: Vec<_> = self
+      .data
+      .iter()
+      .map(|v| y_fn(v))
+      .chain([Y::zero()])
+      .collect();
+    // Negative labels sit below the bar, not on the category labels.
+    let mut bottom = height;
+    let mut top = 10.;
+    if self.label.is_some() {
+      let rem = window.rem_size();
+      top = TEXT_HEIGHT.to_pixels(rem).as_f32();
+      if domain.iter().any(|&value| value < Y::zero()) {
+        bottom -= top + TEXT_GAP.to_pixels(rem).as_f32();
+      }
+    }
+    if bottom <= top {
+      return;
+    }
+    let y = ScaleLinear::new(domain, vec![bottom, top]);
 
     paint_axes(
       self.data.len(),
@@ -125,6 +136,17 @@ where
       cx,
     );
 
+    // The x labels stay below the plot, but signed bars extend from the
+    // projected zero. An all-zero domain has no extent to draw.
+    let Some(baseline) = y.tick(&Y::zero()) else {
+      return;
+    };
+    if baseline < height {
+      PlotAxis::new()
+        .x(baseline)
+        .stroke(cx.theme().border)
+        .paint(&bounds, window, cx);
+    }
     let x_fn = x_fn.clone();
     let y_fn = y_fn.clone();
     let default_fill = cx.theme().primary;
@@ -134,7 +156,7 @@ where
       .data(&self.data)
       .band_width(band_width)
       .x(move |d| x.tick(&x_fn(d)))
-      .y0(move |_| height)
+      .y0(move |_| baseline)
       .y1(move |d| y.tick(&y_fn(d)))
       .fill(move |d| fill.as_ref().map(|f| f(d)).unwrap_or(default_fill));
 
